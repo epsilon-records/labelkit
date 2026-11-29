@@ -376,6 +376,19 @@ components:
         duration: { type: string, description: 'Optional mm:ss length; blank means unknown.' }
         genre: { type: string }
         subgenre: { type: string }
+        ai_use:
+          type: [string, 'null']
+          enum: [none, partly, all, null]
+          description: >-
+            Declare generative-AI use: `none`, `partly` or `all`. Leave it out or send `null`
+            for not declared.
+        ai_use_parts:
+          type: array
+          items: { $ref: '#/components/schemas/AiUsePart' }
+          description: Only with `partly` or `all`.
+    AiUsePart:
+      type: string
+      enum: [vocals, instruments, post_production]
     CreateArtist:
       type: object
       additionalProperties: false
@@ -404,6 +417,16 @@ components:
             duration: { type: string, description: 'Optional mm:ss length; blank means unknown.' }
             genre: { type: string }
             subgenre: { type: string }
+            ai_use:
+              type: [string, 'null']
+              enum: [none, partly, all, null]
+              description: >-
+                Declare generative-AI use: `none`, `partly` or `all`. Leave it out or send `null`
+                for not declared.
+            ai_use_parts:
+              type: array
+              items: { $ref: '#/components/schemas/AiUsePart' }
+              description: Only with `partly` or `all`.
             disc: { type: integer, minimum: 1, maximum: 2147483647 }
             position: { type: integer, minimum: 1, maximum: 2147483647 }
     ReleaseSummary:
@@ -422,7 +445,8 @@ components:
         updated_at: { $ref: '#/components/schemas/Timestamp' }
     RecordingSummary:
       type: object
-      required: [id, isrc, title, version_title, duration_ms, genre, updated_at]
+      required:
+        [id, isrc, title, version_title, duration_ms, genre, ai_use, ai_use_parts, updated_at]
       properties:
         id: { $ref: '#/components/schemas/Id' }
         isrc: { type: string }
@@ -430,11 +454,34 @@ components:
         version_title: { type: [string, 'null'] }
         duration_ms: { type: [integer, 'null'] }
         genre: { type: [string, 'null'] }
+        ai_use:
+          type: [string, 'null']
+          enum: [none, partly, all, null]
+          description: >-
+            The label's own declaration of generative-AI use. `none` is made without,
+            `partly` and `all` are made partly or entirely with. `null` means not declared,
+            which is not the same as `none`.
+        ai_use_parts:
+          type: array
+          items: { $ref: '#/components/schemas/AiUsePart' }
+          description: Which parts used generative AI. Empty unless `ai_use` is `partly` or `all`.
         updated_at: { $ref: '#/components/schemas/Timestamp' }
     Recording:
       type: object
       required:
-        [id, isrc, title, version_title, duration_ms, genre, subgenre, created_at, updated_at]
+        [
+          id,
+          isrc,
+          title,
+          version_title,
+          duration_ms,
+          genre,
+          subgenre,
+          ai_use,
+          ai_use_parts,
+          created_at,
+          updated_at
+        ]
       properties:
         id: { $ref: '#/components/schemas/Id' }
         isrc: { type: string }
@@ -443,6 +490,17 @@ components:
         duration_ms: { type: [integer, 'null'] }
         genre: { type: [string, 'null'] }
         subgenre: { type: [string, 'null'] }
+        ai_use:
+          type: [string, 'null']
+          enum: [none, partly, all, null]
+          description: >-
+            The label's own declaration of generative-AI use. `none` is made without,
+            `partly` and `all` are made partly or entirely with. `null` means not declared,
+            which is not the same as `none`.
+        ai_use_parts:
+          type: array
+          items: { $ref: '#/components/schemas/AiUsePart' }
+          description: Which parts used generative AI. Empty unless `ai_use` is `partly` or `all`.
         created_at: { $ref: '#/components/schemas/Timestamp' }
         updated_at: { $ref: '#/components/schemas/Timestamp' }
     ReleaseDetail:

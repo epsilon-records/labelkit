@@ -311,6 +311,12 @@ export const recordings = pgTable(
 		durationMs: integer('duration_ms'),
 		genre: text('genre'),
 		subgenre: text('subgenre'),
+		/** The label's own generative-AI declaration (shared 0110). Null means not declared, never "no AI". */
+		aiUse: text('ai_use'),
+		aiUseParts: text('ai_use_parts')
+			.array()
+			.notNull()
+			.default(sql`'{}'::text[]`),
 		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 		updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 	},
@@ -319,7 +325,17 @@ export const recordings = pgTable(
 		unique('recordings_org_id_key').on(t.orgId, t.id),
 		// Same rules as identifiers.ts; the app validates first, the database is the backstop.
 		check('recordings_isrc_format', sql`${t.isrc} ~ '^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$'`),
-		check('recordings_duration_positive', sql`${t.durationMs} IS NULL OR ${t.durationMs} > 0`)
+		check('recordings_duration_positive', sql`${t.durationMs} IS NULL OR ${t.durationMs} > 0`),
+		check(
+			'recordings_ai_use_values',
+			sql`${t.aiUse} IS NULL OR ${t.aiUse} IN ('none', 'partly', 'all')`
+		),
+		// Parts say where AI was used, so they only make sense for a partly or fully AI recording.
+		check(
+			'recordings_ai_use_parts_values',
+			sql`${t.aiUseParts} <@ ARRAY['vocals', 'instruments', 'post_production']::text[]
+				AND (${t.aiUse} IN ('partly', 'all') OR cardinality(${t.aiUseParts}) = 0)`
+		)
 	]
 );
 

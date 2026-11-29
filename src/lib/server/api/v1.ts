@@ -119,6 +119,8 @@ export async function listRecordingsPage(
 			version_title: recordings.versionTitle,
 			duration_ms: recordings.durationMs,
 			genre: recordings.genre,
+			ai_use: recordings.aiUse,
+			ai_use_parts: recordings.aiUseParts,
 			updated_at: recordings.updatedAt
 		})
 		.from(recordings)

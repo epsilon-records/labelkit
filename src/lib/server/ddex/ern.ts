@@ -64,6 +64,8 @@ export type ErnSnapshot = {
 			genre: string | null;
 			subgenre: string | null;
 			recordingType?: ErnRecordingType | null;
+			/** The label's AI-use declaration; null or absent means not declared and nothing is exported. */
+			aiUse?: 'none' | 'partly' | 'all' | null;
 		})[];
 	parties: (Entity & { displayName: string })[];
 	credits: (Entity & {
@@ -97,6 +99,7 @@ const RECORDING_TYPES = new Set([
 	'NonMusicalWorkSoundRecording',
 	'SpokenWordSoundRecording'
 ]);
+const AI_USE_ERN: Record<string, string> = { none: 'None', partly: 'Partly', all: 'All' };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const validText = (value: unknown): value is string =>
 	typeof value === 'string' &&
@@ -314,6 +317,8 @@ export function generateErn(
 				`${path}.recordingType`,
 				'Recording type is missing from the catalogue.'
 			);
+		if (recording.aiUse != null && !AI_USE_ERN[recording.aiUse])
+			add('invalid', `${path}.aiUse`, 'The AI-use declaration is not none, partly or all.');
 		if (recording.genre || recording.subgenre)
 			add(
 				'unmapped',
@@ -418,6 +423,8 @@ export function generateErn(
 			}
 			recording.ele('Duration').txt(duration(row.durationMs!));
 			recording.ele('ParentalWarningType').txt(row.parentalWarning!);
+			// Only a declared value is exported. Not declared stays absent, never "None".
+			if (row.aiUse) recording.ele('ContainsAI').txt(AI_USE_ERN[row.aiUse]);
 		}
 		const release = root.ele('ReleaseList').ele('Release');
 		release.ele('ReleaseReference').txt(anchor('R', snapshot.release.id));

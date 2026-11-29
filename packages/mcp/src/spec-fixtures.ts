@@ -81,7 +81,12 @@ export function flatten(
 		path,
 		types.sort().join('|') || 'any',
 		s.format ?? '',
-		s.enum ? [...s.enum].sort().join(',') : '',
+		s.enum
+			? s.enum
+					.filter((v: unknown) => v !== null)
+					.sort()
+					.join(',')
+			: '',
 		required ? 'required' : 'optional'
 	].join(' ; ');
 	out.push(line);
