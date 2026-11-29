@@ -334,7 +334,7 @@ export const recordings = pgTable(
 		check(
 			'recordings_ai_use_parts_values',
 			sql`${t.aiUseParts} <@ ARRAY['vocals', 'instruments', 'post_production']::text[]
-				AND (${t.aiUse} IN ('partly', 'all') OR cardinality(${t.aiUseParts}) = 0)`
+				AND (COALESCE(${t.aiUse} IN ('partly', 'all'), false) OR cardinality(${t.aiUseParts}) = 0)`
 		)
 	]
 );

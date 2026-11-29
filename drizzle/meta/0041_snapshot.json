@@ -1,5 +1,5 @@
 {
-  "id": "70bd4456-27b1-464e-88cf-7459910f9656",
+  "id": "4b725aa9-0387-470d-ae9d-af5b52fdd7e5",
   "prevId": "434e0b66-9b0a-41e5-91d6-b333acfc58d7",
   "version": "7",
   "dialect": "postgresql",
@@ -3167,7 +3167,7 @@
         },
         "recordings_ai_use_parts_values": {
           "name": "recordings_ai_use_parts_values",
-          "value": "\"recordings\".\"ai_use_parts\" <@ ARRAY['vocals', 'instruments', 'post_production']::text[]\n\t\t\t\tAND (\"recordings\".\"ai_use\" IN ('partly', 'all') OR cardinality(\"recordings\".\"ai_use_parts\") = 0)"
+          "value": "\"recordings\".\"ai_use_parts\" <@ ARRAY['vocals', 'instruments', 'post_production']::text[]\n\t\t\t\tAND (COALESCE(\"recordings\".\"ai_use\" IN ('partly', 'all'), false) OR cardinality(\"recordings\".\"ai_use_parts\") = 0)"
         }
       },
       "isRLSEnabled": false
