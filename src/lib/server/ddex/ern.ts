@@ -426,7 +426,7 @@ export function generateErn(
 		titles(release, snapshot.release);
 		artists(release, snapshot.release, creditsFor(snapshot.release.id, true));
 		release.ele('ReleaseLabelReference').txt(anchor('Plabel', snapshot.label.id));
-		const genre = release.ele('Genre');
+		const genre = release.ele('DisplayGenre');
 		genre.ele('GenreText').txt(snapshot.release.genre!);
 		if (snapshot.release.subgenre) genre.ele('SubGenre').txt(snapshot.release.subgenre);
 		if (snapshot.release.releaseDate) release.ele('ReleaseDate').txt(snapshot.release.releaseDate);
