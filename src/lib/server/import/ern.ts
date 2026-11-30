@@ -114,7 +114,7 @@ function title(node: Element) {
 }
 
 function genre(node: Element) {
-	const composite = child(node, 'Genre');
+	const composite = child(node, 'DisplayGenre') ?? child(node, 'Genre');
 	return {
 		genre: text(composite, 'GenreText') || null,
 		subgenre: text(composite, 'SubGenre') || null
@@ -172,7 +172,7 @@ function losses(root: Element, report: (code: string, message: string) => void) 
 			report('ern.unmapped', path + '/Type was not imported.');
 		}
 		const items = elements(node);
-		for (const tag of ['DisplayTitle', 'Genre', 'PartyName', 'ReleaseDate']) {
+		for (const tag of ['DisplayTitle', 'Genre', 'DisplayGenre', 'PartyName', 'ReleaseDate']) {
 			if (items.filter((item) => item.localName === tag).length > 1) {
 				report(
 					'ern.unmapped',
@@ -226,7 +226,7 @@ function parseDocument(document: ErnDocument, plan: ImportPlan) {
 		throw new InvalidErn('The XML could not be parsed.');
 	}
 	if (root?.localName !== 'NewReleaseMessage' || root.namespaceURI !== ERN_NAMESPACE) {
-		throw new InvalidErn('Expected a DDEX ERN 4.3 NewReleaseMessage.');
+		throw new InvalidErn('Expected a DDEX ERN 4.3.2 NewReleaseMessage.');
 	}
 
 	const warn = (code: string, message: string) => {

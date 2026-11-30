@@ -1,14 +1,14 @@
 {
-	"ern_version": "4.3",
-	"namespace": "http://ddex.net/xml/ern/43",
+	"ern_version": "4.3.2",
+	"namespace": "http://ddex.net/xml/ern/432",
 	"avs_version": "12",
-	"checked_on": "2026-11-17",
+	"checked_on": "2026-11-30",
 	"licensing": "Evaluation development/testing only; schemas downloaded outside the repository. Production licensing remains with Nate/Oracle.",
 	"files": [
 		{
 			"name": "release-notification.xsd",
-			"url": "https://service.ddex.net/xml/ern/43/release-notification.xsd",
-			"sha256": "186d9ce6e9401c0bf47b63b7ae6dead01bf48324ba7308ec3074b32b7853f5e9"
+			"url": "https://service.ddex.net/xml/ern/432/release-notification.xsd",
+			"sha256": "36110e2149336d35e90ea4822daca72961c121dcc6b5cf5b794048b50f6c1e8a"
 		},
 		{
 			"name": "allowed-value-sets.xsd",

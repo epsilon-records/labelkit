@@ -15,7 +15,7 @@
 	<a href="/releases/{data.release.id}">← {data.release.title}</a>
 	<h1>Export ERN</h1>
 	<p class="alert">
-		{data.notice}. This checks ERN 4.3 metadata only. Nothing is sent to a partner.
+		{data.notice}. This checks ERN 4.3.2 metadata only. Nothing is sent to a partner.
 	</p>
 	<p>
 		Enter the context for this export. The test sender is a placeholder, not a registered DDEX ID.
