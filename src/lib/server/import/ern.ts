@@ -226,7 +226,7 @@ function parseDocument(document: ErnDocument, plan: ImportPlan) {
 		throw new InvalidErn('The XML could not be parsed.');
 	}
 	if (root?.localName !== 'NewReleaseMessage' || root.namespaceURI !== ERN_NAMESPACE) {
-		throw new InvalidErn('Expected a DDEX ERN 4.3 NewReleaseMessage.');
+		throw new InvalidErn('Expected a DDEX ERN 4.3.2 NewReleaseMessage.');
 	}
 
 	const warn = (code: string, message: string) => {

@@ -16,7 +16,7 @@ describe('ERN development generator', () => {
 		const xml = result.xml!;
 		expect(xml).toContain(NOT_FOR_DELIVERY);
 		const root = create(xml).root().node;
-		expect('namespaceURI' in root && root.namespaceURI).toBe('http://ddex.net/xml/ern/43');
+		expect('namespaceURI' in root && root.namespaceURI).toBe('http://ddex.net/xml/ern/432');
 		const header = elements(xml, 'MessageHeader')[0].node;
 		expect('namespaceURI' in header && header.namespaceURI).toBeNull();
 		expect(elements(xml, 'MessageControlType')[0].node.textContent).toBe('TestMessage');
