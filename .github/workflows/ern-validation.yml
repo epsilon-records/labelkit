@@ -28,6 +28,23 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install the offline XML schema validator
         run: sudo apt-get update && sudo apt-get install --yes libxml2-utils
+      - name: Probe official ERN 4.3.2 schema sources (temporary; prints digests and namespaces only)
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/probe"
+          for v in 432 431 43; do
+            f="$RUNNER_TEMP/probe/rn-$v.xsd"
+            if curl --fail --silent --show-error --location --max-redirs 5 --proto '=https' --proto-redir '=https' --max-time 60 "https://service.ddex.net/xml/ern/$v/release-notification.xsd" --output "$f"; then
+              echo "ern/$v sha256=$(sha256sum "$f" | cut -d' ' -f1) bytes=$(wc -c < "$f")"
+              grep -o 'targetNamespace="[^"]*"' "$f" | head -1
+              grep -o 'schemaLocation="[^"]*allowed-value-sets[^"]*"' "$f" | head -2
+              echo "ContainsAI occurrences: $(grep -c 'ContainsAI' "$f")"
+              grep -o 'MessageSchemaVersionId[^>]*' "$f" | head -2
+            else
+              echo "ern/$v not available"
+            fi
+          done
+          curl --fail --silent --show-error --location --proto '=https' --max-time 60 https://service.ddex.net/xml/allowed-value-sets/allowed-value-sets.xsd --output "$RUNNER_TEMP/probe/avs.xsd" && echo "avs sha256=$(sha256sum "$RUNNER_TEMP/probe/avs.xsd" | cut -d' ' -f1)"
       - name: Exercise every mapping rule and generate development fixtures
         run: ERN_FIXTURE_DIR="$RUNNER_TEMP/ern-fixtures" pnpm exec vitest run --project unit src/lib/server/ddex/ern-mapping.test.ts
       - name: Check official checksum-pinned ERN and AVS schemas, including negative controls
