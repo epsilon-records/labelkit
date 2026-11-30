@@ -68,6 +68,38 @@
 		</aside>
 
 		<section class="main" aria-label="Tracklist">
+			<section class="stack" aria-labelledby="readiness-h" style="margin-bottom: 32px">
+				<h2 id="readiness-h" class="h2">
+					Delivery readiness
+					<span class="tag" role="status">{data.readiness.ready ? 'Ready' : 'Not ready'}</span>
+				</h2>
+				<ul class="stack" style="list-style: none; padding: 0; margin: 0">
+					{#each data.readiness.checks as c (c.id)}
+						<li data-check={c.id} data-status={c.status}>
+							<strong>
+								<span aria-hidden="true">
+									{c.status === 'pass' ? '✓' : c.status === 'fail' ? '✗' : '?'}
+								</span>
+								{c.title}
+							</strong>
+							<span class="muted">
+								<span class="sr-only">
+									{c.status === 'pass' ? 'Passed:' : c.status === 'fail' ? 'Failed:' : 'Unknown:'}
+								</span>
+								{c.summary}
+							</span>
+							{#if c.problems.length}
+								<ul style="margin: 4px 0 0; padding-left: 20px">
+									{#each c.problems as p (p.href + p.message)}
+										<li>{p.message} <a href={p.href}>Fix</a></li>
+									{/each}
+								</ul>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			</section>
+
 			<div class="table-wrap">
 				<table class="data roomy" style="min-width: 680px">
 					<thead>
