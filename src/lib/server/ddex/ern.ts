@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { create } from 'xmlbuilder2';
 import { z } from 'zod';
 
-export const ERN_NAMESPACE = 'http://ddex.net/xml/ern/43';
+export const ERN_NAMESPACE = 'http://ddex.net/xml/ern/432';
 export const ERN_AVS_VERSION = '12';
 export const TEST_SENDER_DPID = 'PADPIDATESTONLY';
 export const NOT_FOR_DELIVERY = 'Development export — not for delivery';
@@ -426,7 +426,7 @@ export function generateErn(
 		titles(release, snapshot.release);
 		artists(release, snapshot.release, creditsFor(snapshot.release.id, true));
 		release.ele('ReleaseLabelReference').txt(anchor('Plabel', snapshot.label.id));
-		const genre = release.ele('Genre');
+		const genre = release.ele('DisplayGenre');
 		genre.ele('GenreText').txt(snapshot.release.genre!);
 		if (snapshot.release.subgenre) genre.ele('SubGenre').txt(snapshot.release.subgenre);
 		if (snapshot.release.releaseDate) release.ele('ReleaseDate').txt(snapshot.release.releaseDate);

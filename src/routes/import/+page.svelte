@@ -20,7 +20,7 @@
 
 <div class="container">
 	<section class="stack">
-		<div class="eyebrow"><span>DDEX ERN 4.3</span></div>
+		<div class="eyebrow"><span>DDEX ERN 4.3.2</span></div>
 		<h1 class="title">Import</h1>
 	</section>
 

@@ -62,7 +62,7 @@ it('blocks conflicting catalogue records, broken references and unsupported XML'
 	const source = xml();
 	const cases = [
 		[{ name: 'invalid.xml', text: '<!DOCTYPE ern>' + source }],
-		[{ name: 'invalid.xml', text: source.replaceAll('xml/ern/43', 'xml/ern/42') }],
+		[{ name: 'invalid.xml', text: source.replaceAll('xml/ern/432', 'xml/ern/42') }],
 		[
 			{
 				name: 'invalid.xml',
