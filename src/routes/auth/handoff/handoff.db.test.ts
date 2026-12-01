@@ -62,7 +62,12 @@ describe('label handoff routes (database)', () => {
 
 	const asMember = (userId: string, orgIds: string[]) => ({
 		user: { id: userId },
-		memberships: orgIds.map((orgId) => ({ orgId, orgName: 'x', role: 'viewer' }))
+		memberships: orgIds.map((orgId) => ({
+			orgId,
+			orgName: 'x',
+			role: 'viewer',
+			onboardedAt: new Date('2026-11-26T08:00:00Z')
+		}))
 	});
 
 	/** Run /go as a signed-in person and return the ticket from the redirect. */
