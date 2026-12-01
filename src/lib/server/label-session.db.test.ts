@@ -48,9 +48,9 @@ describe('label sessions (database)', () => {
 			.values({ name: 'Other', slug: 'other', customDomain: HOST_B, domainStatus: 'active' })
 			.returning();
 		await db.insert(memberships).values([
-			{ orgId: orgA, userId: MEMBER, role: 'catalog_manager' },
-			{ orgId: orgB, userId: MEMBER, role: 'viewer' },
-			{ orgId: orgB, userId: OTHER, role: 'owner' }
+			{ orgId: orgA, userId: MEMBER, role: 'catalog_manager', onboardedAt: T0 },
+			{ orgId: orgB, userId: MEMBER, role: 'viewer', onboardedAt: T0 },
+			{ orgId: orgB, userId: OTHER, role: 'owner', onboardedAt: T0 }
 		]);
 	});
 
@@ -107,6 +107,20 @@ describe('label sessions (database)', () => {
 			expect(await exchangeHandoff(db, { ticket, host: HOST, now: T0 })).toBeNull();
 		});
 
+		it('is refused for a membership the person has not opened yet', async () => {
+			const NEW = '00000000-0000-7000-8000-0000000000a3';
+			await db.insert(memberships).values({ orgId: orgA, userId: NEW, role: 'viewer' });
+			const ticket = await mintHandoff(db, { userId: NEW, orgId: orgA, host: HOST, now: T0 });
+			expect(await exchangeHandoff(db, { ticket, host: HOST, now: T0 })).toBeNull();
+			// Once they have opened it, a new ticket works.
+			await db
+				.update(memberships)
+				.set({ onboardedAt: T0 })
+				.where(and(eq(memberships.userId, NEW), eq(memberships.orgId, orgA)));
+			const again = await mintHandoff(db, { userId: NEW, orgId: orgA, host: HOST, now: T0 });
+			expect(await exchangeHandoff(db, { ticket: again, host: HOST, now: T0 })).not.toBeNull();
+		});
+
 		it('is refused for a value that is not a ticket', async () => {
 			expect(await exchangeHandoff(db, { ticket: 'nope', host: HOST, now: T0 })).toBeNull();
 		});
@@ -122,6 +136,19 @@ describe('label sessions (database)', () => {
 			});
 			expect(await resolveLabelSession(db, { sessionId, host: HOST_B, now: T0 })).toBeNull();
 			expect(await resolveLabelSession(db, { sessionId: 'nope', host: HOST, now: T0 })).toBeNull();
+		});
+
+		it('ends when the membership goes back to unopened', async () => {
+			const { sessionId } = await open();
+			await db
+				.update(memberships)
+				.set({ onboardedAt: null })
+				.where(and(eq(memberships.userId, MEMBER), eq(memberships.orgId, orgA)));
+			expect(await resolveLabelSession(db, { sessionId, host: HOST, now: T0 })).toBeNull();
+			await db
+				.update(memberships)
+				.set({ onboardedAt: T0 })
+				.where(and(eq(memberships.userId, MEMBER), eq(memberships.orgId, orgA)));
 		});
 
 		it('never reaches a second label the person also belongs to', async () => {
@@ -215,7 +242,9 @@ describe('label sessions (database)', () => {
 		});
 
 		it('removing a member ends their session on the next request, even if nothing revoked it', async () => {
-			await db.insert(memberships).values({ orgId: orgA, userId: OTHER, role: 'viewer' });
+			await db
+				.insert(memberships)
+				.values({ orgId: orgA, userId: OTHER, role: 'viewer', onboardedAt: T0 });
 			const { sessionId } = await open(OTHER);
 			expect(await resolveLabelSession(db, { sessionId, host: HOST, now: T0 })).not.toBeNull();
 			await db

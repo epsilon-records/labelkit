@@ -87,6 +87,7 @@ function setup(
 		handleSendEmailHook(req, {
 			config: { ...CONFIG, ...config },
 			memberOrgIds,
+			confirmedMemberOrgIds: memberOrgIds,
 			fetcher: fetcher as unknown as typeof fetch,
 			now: opts.clock ?? (() => NOW),
 			log: (l) => logs.push(l)

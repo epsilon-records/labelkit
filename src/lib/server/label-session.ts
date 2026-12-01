@@ -111,7 +111,11 @@ export async function exchangeHandoff(
 			.from(orgs)
 			.innerJoin(
 				memberships,
-				and(eq(memberships.orgId, orgs.id), eq(memberships.userId, used.userId))
+				and(
+					eq(memberships.orgId, orgs.id),
+					eq(memberships.userId, used.userId),
+					isNotNull(memberships.onboardedAt)
+				)
 			)
 			.where(and(eq(orgs.id, used.orgId), isNull(orgs.closedAt), eq(orgs.customDomain, host)));
 		if (!live) return null;
@@ -135,7 +139,7 @@ export type ResolvedLabelSession = { userId: string; orgId: string; role: string
 
 /**
  * The session behind a cookie value on `host`, or null. It must be on this host, not revoked, within
- * both lifetimes, and its person must still belong to the label, which must be open and still own
+ * both lifetimes, and its person must still belong to the label (a membership they have opened), which must be open and still own
  * `host` as its custom domain. Those last checks make removal, closing and a domain change end
  * a session on the next request even before anything revokes it. A hit refreshes `lastUsedAt`.
  */
@@ -158,7 +162,11 @@ export async function resolveLabelSession(
 		.from(labelSessions)
 		.innerJoin(
 			memberships,
-			and(eq(memberships.orgId, labelSessions.orgId), eq(memberships.userId, labelSessions.userId))
+			and(
+				eq(memberships.orgId, labelSessions.orgId),
+				eq(memberships.userId, labelSessions.userId),
+				isNotNull(memberships.onboardedAt)
+			)
 		)
 		.innerJoin(orgs, eq(orgs.id, labelSessions.orgId))
 		.where(

@@ -28,7 +28,12 @@ const ORG_A = '019a0000-0000-7000-8000-00000000000a';
 const ORG_B = '019a0000-0000-7000-8000-00000000000b';
 const HOST = 'music.example.test';
 
-const member = (orgId: string) => ({ orgId, orgName: 'x', role: 'viewer' as const });
+const member = (orgId: string, onboardedAt: Date | null = new Date('2026-01-01T00:00:00Z')) => ({
+	orgId,
+	orgName: 'x',
+	role: 'viewer' as const,
+	onboardedAt
+});
 async function call(
 	host: string,
 	opts: { user?: boolean; memberships?: ReturnType<typeof member>[] } = {}
@@ -88,6 +93,13 @@ describe('GET /go/[host]', () => {
 		state.orgRows = [{ id: ORG_B }];
 		const res = await refusal(call(HOST, { memberships: [member(ORG_A)] }));
 		expect(res.status).toBe(404);
+		expect(state.mint).not.toHaveBeenCalled();
+	});
+
+	it('refuses a membership the person has not opened yet, the same way as no membership', async () => {
+		const notMember = await refusal(call(HOST, { memberships: [member(ORG_B)] }));
+		const unopened = await refusal(call(HOST, { memberships: [member(ORG_A, null)] }));
+		expect(unopened).toEqual(notMember);
 		expect(state.mint).not.toHaveBeenCalled();
 	});
 

@@ -49,6 +49,13 @@ export const POST: RequestHandler = ({ request, locals }) =>
 				)) as { id: string }[];
 				return rows.map((r) => r.id);
 			}),
+		confirmedMemberOrgIds: (userId) =>
+			locals.db(async (tx) => {
+				const rows = (await tx.execute(
+					sql`select unnest(app_auth_email.confirmed_member_org_ids(${userId}::uuid))::text as id`
+				)) as { id: string }[];
+				return rows.map((r) => r.id);
+			}),
 		orgBrand: (lookup: BrandLookup) =>
 			locals.db(async (tx): Promise<OrgBrand | null> => {
 				const rows = (await tx.execute(
