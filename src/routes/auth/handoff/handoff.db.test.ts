@@ -37,9 +37,19 @@ describe('label handoff routes (database)', () => {
 			.values({ name: 'Other', slug: 'other', customDomain: HOST_B, domainStatus: 'active' })
 			.returning();
 		await db.insert(memberships).values([
-			{ orgId: orgA, userId: MEMBER, role: 'catalog_manager' },
-			{ orgId: orgB, userId: MEMBER, role: 'viewer' },
-			{ orgId: orgB, userId: OTHER, role: 'owner' }
+			{
+				orgId: orgA,
+				userId: MEMBER,
+				role: 'catalog_manager',
+				onboardedAt: new Date('2026-11-26T08:00:00Z')
+			},
+			{
+				orgId: orgB,
+				userId: MEMBER,
+				role: 'viewer',
+				onboardedAt: new Date('2026-11-26T08:00:00Z')
+			},
+			{ orgId: orgB, userId: OTHER, role: 'owner', onboardedAt: new Date('2026-11-26T08:00:00Z') }
 		]);
 	});
 
@@ -174,7 +184,12 @@ describe('label handoff routes (database)', () => {
 
 	it('is refused when the person has left the label since the ticket was minted', async () => {
 		const leaver = '00000000-0000-7000-8000-0000000000c3';
-		await db.insert(memberships).values({ orgId: orgA, userId: leaver, role: 'viewer' });
+		await db.insert(memberships).values({
+			orgId: orgA,
+			userId: leaver,
+			role: 'viewer',
+			onboardedAt: new Date('2026-11-26T08:00:00Z')
+		});
 		const ticket = await ticketFor(HOST_A, leaver, [orgA]);
 		await db.delete(memberships).where(eq(memberships.userId, leaver));
 		expect(await open(HOST_A, ticket)).toEqual({
