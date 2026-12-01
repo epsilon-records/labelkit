@@ -30,7 +30,8 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 		.from(orgs)
 		.where(and(eq(orgs.customDomain, host), isNull(orgs.closedAt)))
 		.limit(1);
-	if (!label || !locals.memberships.some((m) => m.orgId === label.id)) error(404, 'Not found.');
+	if (!label || !locals.memberships.some((m) => m.orgId === label.id && m.onboardedAt))
+		error(404, 'Not found.');
 
 	const ticket = await mintHandoff(db(), { userId: locals.user.id, orgId: label.id, host });
 	return noStoreRedirect(handoffUrl(host, ticket));

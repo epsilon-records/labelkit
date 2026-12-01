@@ -98,8 +98,13 @@ export type HookConfig = {
 
 export type HookDeps = {
 	config: HookConfig;
-	/** Every org id the account belongs to. */
+	/** Every org id the account belongs to. Used for the sender choice. */
 	memberOrgIds: (userId: string) => Promise<string[]>;
+	/**
+	 * The org ids of the memberships the person has opened themselves (migration 0041). Only these
+	 * count when a label's own domain is the return address.
+	 */
+	confirmedMemberOrgIds: (userId: string) => Promise<string[]>;
 	fetcher: typeof fetch;
 	/** The org an email is for (migration 0033 functions), or null. Absent: branding is off. */
 	orgBrand?: (lookup: BrandLookup) => Promise<OrgBrand | null>;
@@ -205,12 +210,13 @@ export async function handleSendEmailHook(request: Request, deps: HookDeps): Pro
 	const lookups: HookDeps = {
 		...deps,
 		memberOrgIds: once(deps.memberOrgIds, () => ''),
+		confirmedMemberOrgIds: once(deps.confirmedMemberOrgIds, () => ''),
 		orgBrand: deps.orgBrand
 			? once(deps.orgBrand, (l) => ('orgId' in l ? `id:${l.orgId}` : `host:${l.host}`))
 			: undefined
 	};
 
-	// A link may carry a label's own domain as its return address only for a member of that label.
+	// A link may carry a label's own domain as its return address only for a member of that label who has opened the membership.
 	// An invite's link never uses it: with the inviting org known, the check is skipped and the
 	// lookups are left for branding.
 	const skipCheck = type === 'invite' && invitedOrgId !== null;
@@ -308,7 +314,7 @@ export async function handleSendEmailHook(request: Request, deps: HookDeps): Pro
 
 /**
  * The return address the link may carry. LabelKit's own hosts, and no address at all, pass as they
- * are. Any other address must be the active domain of a label the recipient belongs to; otherwise,
+ * are. Any other address must be the active domain of a label the recipient has joined (opened the membership); otherwise,
  * or when either lookup fails or runs out of budget, it is dropped and Supabase sends the person to
  * its Site URL (labelkit.co). The email itself still goes out.
  */
@@ -341,7 +347,7 @@ async function checkReturnAddress(
 	// read still lets the label's own branding through as before (the link just loses its address).
 	const [found, member] = await Promise.allSettled([
 		withinBudget(deps.orgBrand({ host }), allowance),
-		withinBudget(deps.memberOrgIds(userId), allowance)
+		withinBudget(deps.confirmedMemberOrgIds(userId), allowance)
 	]);
 	if (found.status === 'rejected') return drop('lookup_failed');
 	const brand = found.value;

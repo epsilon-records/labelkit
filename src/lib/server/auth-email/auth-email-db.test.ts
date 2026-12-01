@@ -37,6 +37,32 @@ describe('labelkit_auth_email', () => {
 		expect(await ids(NOBODY)).toEqual([]);
 	});
 
+	it('confirmed_member_org_ids counts only memberships the person has opened', async () => {
+		const { db, client } = await createTestDb();
+		const [a] = await db.insert(orgs).values({ name: 'Epsilon', slug: 'epsilon' }).returning();
+		const [b] = await db.insert(orgs).values({ name: 'Label B', slug: 'b' }).returning();
+		await db.insert(memberships).values([
+			{ orgId: a.id, userId: U1, role: 'owner', onboardedAt: new Date('2026-11-01T00:00:00Z') },
+			{ orgId: b.id, userId: U1, role: 'viewer' },
+			{ orgId: b.id, userId: U2, role: 'owner' }
+		]);
+		const ids = (user: string) =>
+			client.begin(async (tx) => {
+				await tx`set local role labelkit_auth_email`;
+				const rows =
+					await tx`select unnest(app_auth_email.confirmed_member_org_ids(${user}::uuid))::text as id`;
+				return rows.map((r) => r.id);
+			});
+		expect(await ids(U1)).toEqual([a.id]);
+		expect(await ids(U2)).toEqual([]);
+		expect(await ids(NOBODY)).toEqual([]);
+		for (const role of ['anon', 'authenticated', 'service_role', 'labelkit_app']) {
+			const [row] =
+				await client`select has_function_privilege(${role}, 'app_auth_email.confirmed_member_org_ids(uuid)', 'execute') as ok`;
+			expect(row.ok, role).toBe(false);
+		}
+	});
+
 	it('has no table rights of its own', async () => {
 		const { client } = await createTestDb();
 		for (const probe of [

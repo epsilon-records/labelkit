@@ -82,6 +82,8 @@ const CONFIG: HookConfig = {
 type Opts = {
 	/** The orgs the recipient belongs to. */
 	members?: string[] | Error;
+	/** Of those, the ones the recipient has opened. Default: all of them. */
+	confirmed?: string[];
 	/** Orgs by custom domain host. */
 	hosts?: Record<string, OrgBrand>;
 	flagOn?: string[];
@@ -96,6 +98,10 @@ function setup(o: Opts = {}) {
 		if (o.members instanceof Error) throw o.members;
 		return o.members ?? [];
 	});
+	const confirmedMemberOrgIds = vi.fn(async () => {
+		if (o.members instanceof Error) throw o.members;
+		return o.confirmed ?? o.members ?? [];
+	});
 	const orgBrand = vi.fn(async (l: BrandLookup) => {
 		if (o.lookupFails) throw new Error('lookup failed');
 		return 'host' in l ? (o.hosts?.[l.host] ?? null) : null;
@@ -106,6 +112,7 @@ function setup(o: Opts = {}) {
 		handleSendEmailHook(signed(body), {
 			config: CONFIG,
 			memberOrgIds,
+			confirmedMemberOrgIds,
 			...(o.unwired ? {} : { orgBrand, brandingEnabled }),
 			fetcher: fetcher as unknown as typeof fetch,
 			now: () => NOW,
@@ -116,7 +123,7 @@ function setup(o: Opts = {}) {
 			const [, init] = call as unknown as [string, RequestInit];
 			return JSON.parse(init.body as string) as { from: string; subject: string; text: string };
 		});
-	return { run, fetcher, memberOrgIds, orgBrand, logs, mails };
+	return { run, fetcher, memberOrgIds, confirmedMemberOrgIds, orgBrand, logs, mails };
 }
 
 /** The verify links in a message's plain text, parsed. */
@@ -285,6 +292,7 @@ describe('a label domain as the return address', () => {
 			const run = handleSendEmailHook(signed(payload('magiclink', BACK_B)), {
 				config: CONFIG,
 				memberOrgIds: slowFail,
+				confirmedMemberOrgIds: slowFail,
 				orgBrand: t.orgBrand,
 				brandingEnabled: async (id) => id === LABEL_B,
 				fetcher: t.fetcher as unknown as typeof fetch,
@@ -316,6 +324,7 @@ describe('a label domain as the return address', () => {
 			const run = handleSendEmailHook(signed(payload('magiclink', BACK_B)), {
 				config: CONFIG,
 				memberOrgIds: neverAnswers,
+				confirmedMemberOrgIds: neverAnswers,
 				orgBrand: t.orgBrand,
 				brandingEnabled: async (id) => id === LABEL_B,
 				fetcher: t.fetcher as unknown as typeof fetch,
@@ -349,6 +358,7 @@ describe('a label domain as the return address', () => {
 		const res = await handleSendEmailHook(req, {
 			config: CONFIG,
 			memberOrgIds: t.memberOrgIds,
+			confirmedMemberOrgIds: t.confirmedMemberOrgIds,
 			orgBrand: t.orgBrand,
 			brandingEnabled: async () => false,
 			fetcher: t.fetcher as unknown as typeof fetch,
@@ -366,6 +376,33 @@ describe('a label domain as the return address', () => {
 		const [mail] = t.mails();
 		expect(mail.from).toBe('LabelKit <no-reply@auth.labelkit.co>');
 		expect(mail.subject).toBe('Your LabelKit sign-in link');
+	});
+
+	it('a membership the person has not opened yet gets no return address, and no label branding', async () => {
+		const t = setup({
+			members: [LABEL_B],
+			confirmed: [],
+			hosts: { [HOST_B]: B },
+			flagOn: [LABEL_B]
+		});
+		await t.run(payload('magiclink', BACK_B));
+		const [mail] = t.mails();
+		expect(links(mail.text)[0].searchParams.has('redirect_to')).toBe(false);
+		expect(t.logs).toContainEqual(
+			expect.objectContaining({ outcome: 'return_address_dropped', reason: 'not_a_member' })
+		);
+		expect(t.confirmedMemberOrgIds).toHaveBeenCalledWith(USER);
+	});
+
+	it('only the label they have opened counts when they belong to two', async () => {
+		const t = setup({
+			members: [LABEL_B, LABEL_C],
+			confirmed: [LABEL_C],
+			hosts: { [HOST_B]: B },
+			flagOn: [LABEL_B]
+		});
+		await t.run(payload('magiclink', BACK_B));
+		expect(links(t.mails()[0].text)[0].searchParams.has('redirect_to')).toBe(false);
 	});
 
 	it('a member still gets the label’s branding and return address', async () => {
