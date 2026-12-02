@@ -11,3 +11,7 @@ auditConfig:
     # and no request handler passes untrusted input to picomatch. Remove this entry once a
     # patched picomatch ships.
     - GHSA-fc5q-39xc-vjpf
+
+# Keep the Sentry glob chain on the patched minimatch release.
+overrides:
+  minimatch@>=11.0.0 <11.0.7: 11.0.7
