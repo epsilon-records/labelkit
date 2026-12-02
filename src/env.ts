@@ -30,7 +30,8 @@ export const variables = defineEnvVars({
 		description:
 			'Cloudflare Web Analytics site token for labelkit.co (public); set in the production context only'
 	},
-	// Self-serve signup (EPSILON-130). Off by default: open it once plans and billing exist.
+	// Self-serve signup (EPSILON-130). Off by default: open it once plans and billing exist. Creating a
+	// label also needs the database's label creation switch (app.settings, migration 0043) on.
 	SIGNUP_ENABLED: {
 		schema: z
 			.string()

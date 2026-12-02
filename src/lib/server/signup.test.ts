@@ -2,7 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { auditLog, memberships, orgs } from './db/schema';
 import { asUser } from './db/scoped';
-import { createLabel, labelForm } from './signup';
+import { createLabel, labelCreationOpen, labelForm } from './signup';
 import { slugFromName } from '../slug';
 import { createTestDb } from './test-db';
 
@@ -38,6 +38,7 @@ describe('self-serve label creation (EPSILON-130)', () => {
 
 	beforeAll(async () => {
 		({ db } = await createTestDb());
+		await setLabelCreation(db, true);
 	});
 
 	it('creates the org, makes the caller its owner and audits it', async () => {
@@ -127,3 +128,70 @@ describe('self-serve label creation (EPSILON-130)', () => {
 		}
 	});
 });
+
+describe('label creation switch (labelkit#291)', () => {
+	let db: Awaited<ReturnType<typeof createTestDb>>['db'];
+	const carol = '00000000-0000-7000-8000-00000000c0c1';
+
+	beforeAll(async () => {
+		({ db } = await createTestDb());
+	});
+
+	it('starts closed: a signed-in account with no label cannot create one', async () => {
+		expect(await asUser(db, carol, labelCreationOpen)).toBe(false);
+		expect(
+			await asUser(db, carol, (tx) => createLabel(tx, { name: 'Carol Cuts', slug: 'carol' }))
+		).toEqual({ ok: false, reason: 'closed' });
+		expect(await db.select().from(orgs).where(eq(orgs.slug, 'carol'))).toEqual([]);
+		expect(await db.select().from(memberships).where(eq(memberships.userId, carol))).toEqual([]);
+	});
+
+	it('opens and closes with a row in the database', async () => {
+		await setLabelCreation(db, true);
+		expect(await asUser(db, carol, labelCreationOpen)).toBe(true);
+		const created = await asUser(db, carol, (tx) =>
+			createLabel(tx, { name: 'Carol Cuts', slug: 'carol' })
+		);
+		expect(created.ok).toBe(true);
+
+		await setLabelCreation(db, false);
+		expect(await asUser(db, carol, labelCreationOpen)).toBe(false);
+		expect(
+			await asUser(db, carol, (tx) => createLabel(tx, { name: 'Carol Two', slug: 'carol-2' }))
+		).toEqual({ ok: false, reason: 'closed' });
+	});
+
+	it('counts a missing row as closed', async () => {
+		await db.execute(sql`delete from app.settings where key = 'label_creation'`);
+		expect(await asUser(db, carol, labelCreationOpen)).toBe(false);
+		expect(
+			await asUser(db, carol, (tx) => createLabel(tx, { name: 'Carol Three', slug: 'carol-3' }))
+		).toEqual({ ok: false, reason: 'closed' });
+		await db.execute(sql`insert into app.settings (key, enabled) values ('label_creation', false)`);
+	});
+
+	it('cannot be changed or read directly by the app role', async () => {
+		for (const probe of [
+			sql`update app.settings set enabled = true`,
+			sql`select enabled from app.settings`
+		]) {
+			const err = await asUser(db, carol, (tx) => tx.execute(probe)).then(
+				() => null,
+				(e) => e as { cause?: { code?: string } }
+			);
+			expect(err?.cause?.code).toBe('42501');
+		}
+		for (const role of ['anon', 'authenticated']) {
+			const [row] = await db.execute<{ ok: boolean }>(
+				sql`select has_function_privilege(${role}, 'app.label_creation_open()', 'execute') as ok`
+			);
+			expect(row.ok, role).toBe(false);
+		}
+	});
+});
+
+async function setLabelCreation(db: Awaited<ReturnType<typeof createTestDb>>['db'], on: boolean) {
+	await db.execute(
+		sql`update app.settings set enabled = ${on}, updated_at = now() where key = 'label_creation'`
+	);
+}
