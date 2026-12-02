@@ -6,7 +6,8 @@ import { uuidv7 } from './db/uuidv7';
 /**
  * Self-serve label creation (EPSILON-130). The database function app.create_org does the work in
  * the caller's own RLS-scoped transaction: it creates the org, makes the caller (always
- * app.current_user_id()) its owner and writes the audit entry.
+ * app.current_user_id()) its owner and writes the audit entry. It refuses while label creation is
+ * closed, a switch in the database (app.settings, labelkit#291) that labelCreationOpen reads too.
  */
 
 export const labelForm = z.object({
@@ -28,7 +29,14 @@ export const labelForm = z.object({
 export { slugFromName } from '../slug';
 
 export type CreateLabelResult =
-	{ ok: true; orgId: string } | { ok: false; reason: 'slug_taken' | 'limit' | 'invalid' };
+	| { ok: true; orgId: string }
+	| { ok: false; reason: 'closed' | 'slug_taken' | 'limit' | 'invalid' };
+
+/** Whether label creation is open: the database's switch, read in the scoped transaction. */
+export async function labelCreationOpen(tx: Database): Promise<boolean> {
+	const rows = await tx.execute<{ open: boolean }>(sql`select app.label_creation_open() as open`);
+	return (rows as unknown as Array<{ open: boolean }>)[0]?.open === true;
+}
 
 /** Create a label owned by the scoped user. `tx` must be an labelkit_app transaction (locals.db). */
 export async function createLabel(
@@ -44,6 +52,7 @@ export async function createLabel(
 		return { ok: true, orgId };
 	} catch (err) {
 		const code = pgCode(err);
+		if (code === '55000') return { ok: false, reason: 'closed' };
 		if (code === '23505') return { ok: false, reason: 'slug_taken' };
 		if (code === '54000') return { ok: false, reason: 'limit' };
 		if (code === '22023') return { ok: false, reason: 'invalid' };
