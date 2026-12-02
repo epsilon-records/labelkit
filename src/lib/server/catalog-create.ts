@@ -9,6 +9,7 @@ import {
 	RecordingForm,
 	type EditCtx
 } from './catalog-edit';
+import { parseAiUse } from './ai-use';
 import { credits, labels, parties, recordings, releases, releaseTracks } from './db/schema';
 import { deriveReleaseType, type PlannedRecording } from './import/symphonic';
 import { partyMatchKey } from './import/identifiers';
@@ -172,6 +173,8 @@ export async function createRecording(
 ) {
 	const parsed = RecordingForm.safeParse(input);
 	if (!parsed.success) throw new EditError(issuesToFields(parsed.error));
+	const ai = parseAiUse(input);
+	if (ai && 'errors' in ai) throw new EditError(ai.errors);
 	const { duration, ...fields } = parsed.data;
 	return withAudit(db, ctx, async (tx, audit) => {
 		if (limits) {
@@ -187,7 +190,7 @@ export async function createRecording(
 			throw new EditError({ isrc: 'ISRC already exists; choose the existing recording' });
 		const [recording] = await tx
 			.insert(recordings)
-			.values({ ...fields, durationMs: duration, orgId: ctx.orgId })
+			.values({ ...fields, ...ai, durationMs: duration, orgId: ctx.orgId })
 			.onConflictDoNothing({ target: [recordings.orgId, recordings.isrc] })
 			.returning();
 		if (!recording)

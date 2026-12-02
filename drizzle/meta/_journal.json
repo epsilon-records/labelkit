@@ -297,6 +297,13 @@
       "breakpoints": true
     },
     {
+      "idx": 42,
+      "version": "7",
+      "when": 1796196200404,
+      "tag": "0042_recording_ai_use",
+      "breakpoints": true
+    },
+    {
       "idx": 43,
       "version": "7",
       "when": 1796196221011,

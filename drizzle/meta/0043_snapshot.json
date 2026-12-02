@@ -1,6 +1,6 @@
 {
   "id": "74878df9-c4ba-4a3b-9b52-53889f318988",
-  "prevId": "0fce6b77-8984-4352-a3e7-3ce8366f44b4",
+  "prevId": "a2ea0a06-55fd-4871-9d1b-032661d2d0b1",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -129,65 +129,65 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "agreements_org_id_orgs_id_fk": {
           "name": "agreements_org_id_orgs_id_fk",
           "tableFrom": "agreements",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "agreements_label_same_org_fk": {
           "name": "agreements_label_same_org_fk",
           "tableFrom": "agreements",
+          "tableTo": "labels",
           "columnsFrom": [
             "org_id",
             "label_id"
           ],
-          "tableTo": "labels",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "agreements_counterparty_same_org_fk": {
           "name": "agreements_counterparty_same_org_fk",
           "tableFrom": "agreements",
+          "tableTo": "parties",
           "columnsFrom": [
             "org_id",
             "counterparty_id"
           ],
-          "tableTo": "parties",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "agreements_org_id_key": {
           "name": "agreements_org_id_key",
+          "nullsNotDistinct": false,
           "columns": [
             "org_id",
             "id"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -260,15 +260,15 @@
         "api_create_requests_org_id_orgs_id_fk": {
           "name": "api_create_requests_org_id_orgs_id_fk",
           "tableFrom": "api_create_requests",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -371,9 +371,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "api_keys_prefix_key": {
           "name": "api_keys_prefix_key",
@@ -386,9 +386,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "api_keys_sha256_key": {
           "name": "api_keys_sha256_key",
@@ -401,9 +401,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "api_keys_org_idx": {
           "name": "api_keys_org_idx",
@@ -422,24 +422,24 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "api_keys_org_id_orgs_id_fk": {
           "name": "api_keys_org_id_orgs_id_fk",
           "tableFrom": "api_keys",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -612,9 +612,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "audiokit_jobs_master_idx": {
           "name": "audiokit_jobs_master_idx",
@@ -627,9 +627,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "audiokit_jobs_status_idx": {
           "name": "audiokit_jobs_status_idx",
@@ -648,9 +648,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "audiokit_jobs_provider_idx": {
           "name": "audiokit_jobs_provider_idx",
@@ -663,80 +663,80 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "audiokit_jobs_org_id_orgs_id_fk": {
           "name": "audiokit_jobs_org_id_orgs_id_fk",
           "tableFrom": "audiokit_jobs",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "audiokit_jobs_client_id_audiokit_label_clients_client_id_fk": {
           "name": "audiokit_jobs_client_id_audiokit_label_clients_client_id_fk",
           "tableFrom": "audiokit_jobs",
+          "tableTo": "audiokit_label_clients",
           "columnsFrom": [
             "client_id"
           ],
-          "tableTo": "audiokit_label_clients",
           "columnsTo": [
             "client_id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "audiokit_jobs_recording_same_org_fk": {
           "name": "audiokit_jobs_recording_same_org_fk",
           "tableFrom": "audiokit_jobs",
+          "tableTo": "recordings",
           "columnsFrom": [
             "org_id",
             "recording_id"
           ],
-          "tableTo": "recordings",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "audiokit_jobs_master_fk": {
           "name": "audiokit_jobs_master_fk",
           "tableFrom": "audiokit_jobs",
+          "tableTo": "masters",
           "columnsFrom": [
             "master_id"
           ],
-          "tableTo": "masters",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "audiokit_jobs_authorization_same_org_fk": {
           "name": "audiokit_jobs_authorization_same_org_fk",
           "tableFrom": "audiokit_jobs",
+          "tableTo": "authorization_decisions",
           "columnsFrom": [
             "org_id",
             "authorization_id"
           ],
-          "tableTo": "authorization_decisions",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -841,9 +841,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "audiokit_label_clients_org_idx": {
           "name": "audiokit_label_clients_org_idx",
@@ -856,9 +856,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "audiokit_label_clients_one_active": {
           "name": "audiokit_label_clients_one_active",
@@ -871,10 +871,10 @@
             }
           ],
           "isUnique": true,
-          "with": {},
-          "method": "btree",
           "where": "\"audiokit_label_clients\".\"status\" = 'active'",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         },
         "audiokit_label_clients_one_pending": {
           "name": "audiokit_label_clients_one_pending",
@@ -887,25 +887,25 @@
             }
           ],
           "isUnique": true,
-          "with": {},
-          "method": "btree",
           "where": "\"audiokit_label_clients\".\"status\" = 'pending'",
-          "concurrently": false
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
         "audiokit_label_clients_org_id_orgs_id_fk": {
           "name": "audiokit_label_clients_org_id_orgs_id_fk",
           "tableFrom": "audiokit_label_clients",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1010,9 +1010,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "audit_log_at_idx": {
           "name": "audit_log_at_idx",
@@ -1031,24 +1031,24 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "audit_log_org_id_orgs_id_fk": {
           "name": "audit_log_org_id_orgs_id_fk",
           "tableFrom": "audit_log",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1149,50 +1149,50 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "authorization_decisions_org_id_orgs_id_fk": {
           "name": "authorization_decisions_org_id_orgs_id_fk",
           "tableFrom": "authorization_decisions",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "authorization_decisions_recording_same_org_fk": {
           "name": "authorization_decisions_recording_same_org_fk",
           "tableFrom": "authorization_decisions",
+          "tableTo": "recordings",
           "columnsFrom": [
             "org_id",
             "recording_id"
           ],
-          "tableTo": "recordings",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "authorization_decisions_org_id_id_key": {
           "name": "authorization_decisions_org_id_id_key",
+          "nullsNotDistinct": false,
           "columns": [
             "org_id",
             "id"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -1265,54 +1265,54 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "composition_writers_org_id_orgs_id_fk": {
           "name": "composition_writers_org_id_orgs_id_fk",
           "tableFrom": "composition_writers",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "composition_writers_composition_same_org_fk": {
           "name": "composition_writers_composition_same_org_fk",
           "tableFrom": "composition_writers",
+          "tableTo": "compositions",
           "columnsFrom": [
             "org_id",
             "composition_id"
           ],
-          "tableTo": "compositions",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "composition_writers_party_same_org_fk": {
           "name": "composition_writers_party_same_org_fk",
           "tableFrom": "composition_writers",
+          "tableTo": "parties",
           "columnsFrom": [
             "org_id",
             "party_id"
           ],
-          "tableTo": "parties",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1387,35 +1387,35 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "compositions_org_id_orgs_id_fk": {
           "name": "compositions_org_id_orgs_id_fk",
           "tableFrom": "compositions",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "compositions_org_id_key": {
           "name": "compositions_org_id_key",
+          "nullsNotDistinct": false,
           "columns": [
             "org_id",
             "id"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -1518,69 +1518,69 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "consents_org_id_orgs_id_fk": {
           "name": "consents_org_id_orgs_id_fk",
           "tableFrom": "consents",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "consents_party_same_org_fk": {
           "name": "consents_party_same_org_fk",
           "tableFrom": "consents",
+          "tableTo": "parties",
           "columnsFrom": [
             "org_id",
             "party_id"
           ],
-          "tableTo": "parties",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "consents_recording_same_org_fk": {
           "name": "consents_recording_same_org_fk",
           "tableFrom": "consents",
+          "tableTo": "recordings",
           "columnsFrom": [
             "org_id",
             "recording_id"
           ],
-          "tableTo": "recordings",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "consents_agreement_same_org_fk": {
           "name": "consents_agreement_same_org_fk",
           "tableFrom": "consents",
+          "tableTo": "agreements",
           "columnsFrom": [
             "org_id",
             "agreement_id"
           ],
-          "tableTo": "agreements",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1685,9 +1685,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "credits_release_party_role_key": {
           "name": "credits_release_party_role_key",
@@ -1712,9 +1712,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "credits_party_idx": {
           "name": "credits_party_idx",
@@ -1727,9 +1727,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "credits_org_recording_idx": {
           "name": "credits_org_recording_idx",
@@ -1748,9 +1748,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "credits_org_release_idx": {
           "name": "credits_org_release_idx",
@@ -1769,69 +1769,69 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "credits_org_id_orgs_id_fk": {
           "name": "credits_org_id_orgs_id_fk",
           "tableFrom": "credits",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "credits_recording_same_org_fk": {
           "name": "credits_recording_same_org_fk",
           "tableFrom": "credits",
+          "tableTo": "recordings",
           "columnsFrom": [
             "org_id",
             "recording_id"
           ],
-          "tableTo": "recordings",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "credits_release_same_org_fk": {
           "name": "credits_release_same_org_fk",
           "tableFrom": "credits",
+          "tableTo": "releases",
           "columnsFrom": [
             "org_id",
             "release_id"
           ],
-          "tableTo": "releases",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "credits_party_same_org_fk": {
           "name": "credits_party_same_org_fk",
           "tableFrom": "credits",
+          "tableTo": "parties",
           "columnsFrom": [
             "org_id",
             "party_id"
           ],
-          "tableTo": "parties",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1921,24 +1921,24 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "import_runs_org_id_orgs_id_fk": {
           "name": "import_runs_org_id_orgs_id_fk",
           "tableFrom": "import_runs",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -2012,24 +2012,24 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "label_handoffs_org_id_orgs_id_fk": {
           "name": "label_handoffs_org_id_orgs_id_fk",
           "tableFrom": "label_handoffs",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -2114,9 +2114,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "label_sessions_org_idx": {
           "name": "label_sessions_org_idx",
@@ -2129,9 +2129,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "label_sessions_host_idx": {
           "name": "label_sessions_host_idx",
@@ -2144,9 +2144,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "label_sessions_expires_idx": {
           "name": "label_sessions_expires_idx",
@@ -2159,24 +2159,24 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "label_sessions_org_id_orgs_id_fk": {
           "name": "label_sessions_org_id_orgs_id_fk",
           "tableFrom": "label_sessions",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -2242,35 +2242,35 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "labels_org_id_orgs_id_fk": {
           "name": "labels_org_id_orgs_id_fk",
           "tableFrom": "labels",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "labels_org_id_key": {
           "name": "labels_org_id_key",
+          "nullsNotDistinct": false,
           "columns": [
             "org_id",
             "id"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -2401,9 +2401,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "masters_org_recording_idx": {
           "name": "masters_org_recording_idx",
@@ -2428,39 +2428,39 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "masters_org_id_orgs_id_fk": {
           "name": "masters_org_id_orgs_id_fk",
           "tableFrom": "masters",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "masters_recording_same_org_fk": {
           "name": "masters_recording_same_org_fk",
           "tableFrom": "masters",
+          "tableTo": "recordings",
           "columnsFrom": [
             "org_id",
             "recording_id"
           ],
-          "tableTo": "recordings",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -2547,24 +2547,24 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "memberships_org_id_orgs_id_fk": {
           "name": "memberships_org_id_orgs_id_fk",
           "tableFrom": "memberships",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -2623,24 +2623,24 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "org_auth_senders_org_id_orgs_id_fk": {
           "name": "org_auth_senders_org_id_orgs_id_fk",
           "tableFrom": "org_auth_senders",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -2770,9 +2770,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "orgs_custom_domain_key": {
           "name": "orgs_custom_domain_key",
@@ -2785,9 +2785,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -2888,35 +2888,35 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "parties_org_id_orgs_id_fk": {
           "name": "parties_org_id_orgs_id_fk",
           "tableFrom": "parties",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "parties_org_id_key": {
           "name": "parties_org_id_key",
+          "nullsNotDistinct": false,
           "columns": [
             "org_id",
             "id"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -2958,54 +2958,54 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "recording_compositions_org_id_orgs_id_fk": {
           "name": "recording_compositions_org_id_orgs_id_fk",
           "tableFrom": "recording_compositions",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "recording_compositions_recording_same_org_fk": {
           "name": "recording_compositions_recording_same_org_fk",
           "tableFrom": "recording_compositions",
+          "tableTo": "recordings",
           "columnsFrom": [
             "org_id",
             "recording_id"
           ],
-          "tableTo": "recordings",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "recording_compositions_composition_same_org_fk": {
           "name": "recording_compositions_composition_same_org_fk",
           "tableFrom": "recording_compositions",
+          "tableTo": "compositions",
           "columnsFrom": [
             "org_id",
             "composition_id"
           ],
-          "tableTo": "compositions",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -3074,6 +3074,19 @@
           "primaryKey": false,
           "notNull": false
         },
+        "ai_use": {
+          "name": "ai_use",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ai_use_parts": {
+          "name": "ai_use_parts",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -3107,35 +3120,35 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "recordings_org_id_orgs_id_fk": {
           "name": "recordings_org_id_orgs_id_fk",
           "tableFrom": "recordings",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "recordings_org_id_key": {
           "name": "recordings_org_id_key",
+          "nullsNotDistinct": false,
           "columns": [
             "org_id",
             "id"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -3147,6 +3160,14 @@
         "recordings_duration_positive": {
           "name": "recordings_duration_positive",
           "value": "\"recordings\".\"duration_ms\" IS NULL OR \"recordings\".\"duration_ms\" > 0"
+        },
+        "recordings_ai_use_values": {
+          "name": "recordings_ai_use_values",
+          "value": "\"recordings\".\"ai_use\" IS NULL OR \"recordings\".\"ai_use\" IN ('none', 'partly', 'all')"
+        },
+        "recordings_ai_use_parts_values": {
+          "name": "recordings_ai_use_parts_values",
+          "value": "\"recordings\".\"ai_use_parts\" <@ ARRAY['vocals', 'instruments', 'post_production']::text[]\n\t\t\t\tAND (COALESCE(\"recordings\".\"ai_use\" IN ('partly', 'all'), false) OR cardinality(\"recordings\".\"ai_use_parts\") = 0)"
         }
       },
       "isRLSEnabled": false
@@ -3199,54 +3220,54 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "release_tracks_org_id_orgs_id_fk": {
           "name": "release_tracks_org_id_orgs_id_fk",
           "tableFrom": "release_tracks",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "release_tracks_release_same_org_fk": {
           "name": "release_tracks_release_same_org_fk",
           "tableFrom": "release_tracks",
+          "tableTo": "releases",
           "columnsFrom": [
             "org_id",
             "release_id"
           ],
-          "tableTo": "releases",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "release_tracks_recording_same_org_fk": {
           "name": "release_tracks_recording_same_org_fk",
           "tableFrom": "release_tracks",
+          "tableTo": "recordings",
           "columnsFrom": [
             "org_id",
             "recording_id"
           ],
-          "tableTo": "recordings",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -3373,9 +3394,9 @@
             }
           ],
           "isUnique": true,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "releases_org_date_idx": {
           "name": "releases_org_date_idx",
@@ -3394,50 +3415,50 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "releases_org_id_orgs_id_fk": {
           "name": "releases_org_id_orgs_id_fk",
           "tableFrom": "releases",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "releases_label_same_org_fk": {
           "name": "releases_label_same_org_fk",
           "tableFrom": "releases",
+          "tableTo": "labels",
           "columnsFrom": [
             "org_id",
             "label_id"
           ],
-          "tableTo": "labels",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "releases_org_id_key": {
           "name": "releases_org_id_key",
+          "nullsNotDistinct": false,
           "columns": [
             "org_id",
             "id"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -3541,9 +3562,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "rights_shares_org_composition_idx": {
           "name": "rights_shares_org_composition_idx",
@@ -3562,99 +3583,99 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "rights_shares_org_id_orgs_id_fk": {
           "name": "rights_shares_org_id_orgs_id_fk",
           "tableFrom": "rights_shares",
+          "tableTo": "orgs",
           "columnsFrom": [
             "org_id"
           ],
-          "tableTo": "orgs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "rights_shares_recording_same_org_fk": {
           "name": "rights_shares_recording_same_org_fk",
           "tableFrom": "rights_shares",
+          "tableTo": "recordings",
           "columnsFrom": [
             "org_id",
             "recording_id"
           ],
-          "tableTo": "recordings",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "rights_shares_composition_same_org_fk": {
           "name": "rights_shares_composition_same_org_fk",
           "tableFrom": "rights_shares",
+          "tableTo": "compositions",
           "columnsFrom": [
             "org_id",
             "composition_id"
           ],
-          "tableTo": "compositions",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "cascade"
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         },
         "rights_shares_label_same_org_fk": {
           "name": "rights_shares_label_same_org_fk",
           "tableFrom": "rights_shares",
+          "tableTo": "labels",
           "columnsFrom": [
             "org_id",
             "holder_label_id"
           ],
-          "tableTo": "labels",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "rights_shares_party_same_org_fk": {
           "name": "rights_shares_party_same_org_fk",
           "tableFrom": "rights_shares",
+          "tableTo": "parties",
           "columnsFrom": [
             "org_id",
             "holder_party_id"
           ],
-          "tableTo": "parties",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "rights_shares_agreement_same_org_fk": {
           "name": "rights_shares_agreement_same_org_fk",
           "tableFrom": "rights_shares",
+          "tableTo": "agreements",
           "columnsFrom": [
             "org_id",
             "agreement_id"
           ],
-          "tableTo": "agreements",
           "columnsTo": [
             "org_id",
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -3722,9 +3743,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "webhook_events_received_idx": {
           "name": "webhook_events_received_idx",
@@ -3737,24 +3758,24 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "webhook_events_job_id_audiokit_jobs_id_fk": {
           "name": "webhook_events_job_id_audiokit_jobs_id_fk",
           "tableFrom": "webhook_events",
+          "tableTo": "audiokit_jobs",
           "columnsFrom": [
             "job_id"
           ],
-          "tableTo": "audiokit_jobs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -3904,10 +3925,10 @@
     }
   },
   "schemas": {},
-  "views": {},
   "sequences": {},
   "roles": {},
   "policies": {},
+  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},
