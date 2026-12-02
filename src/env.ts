@@ -30,13 +30,24 @@ export const variables = defineEnvVars({
 		description:
 			'Cloudflare Web Analytics site token for labelkit.co (public); set in the production context only'
 	},
-	// Self-serve signup (EPSILON-130). Off by default: open it once plans and billing exist.
+	// Self-serve signup (EPSILON-130). Off by default: open it once plans and billing exist. Creating a
+	// label also needs the database's label creation switch (app.settings, migration 0043) on.
 	SIGNUP_ENABLED: {
 		schema: z
 			.string()
 			.default('false')
 			.transform((v) => v === 'true'),
 		description: 'Lets anyone create an account and a label from /signup; off unless "true"'
+	},
+	// Label-only sessions (knowledge labelkit 0051, 0054; epsilon-records/labelkit#258). Off by
+	// default: with it off, every host is served exactly as before and /go and /auth/handoff do nothing.
+	LABEL_SESSIONS: {
+		schema: z
+			.string()
+			.default('false')
+			.transform((v) => v === 'true'),
+		description:
+			'Sessions on a label\'s own domain reach that label only, entered by a one-time handoff from labelkit.co; off unless "true"'
 	},
 	PUBLIC_SUPABASE_URL: {
 		public: true,

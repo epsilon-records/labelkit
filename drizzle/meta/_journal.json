@@ -274,6 +274,41 @@
       "when": 1794984000000,
       "tag": "0038_api_keys_closed_org",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1795677890700,
+      "tag": "0039_label_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1795764258808,
+      "tag": "0040_rls_pin_functions",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1795764259808,
+      "tag": "0041_confirmed_member_org_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796196200404,
+      "tag": "0042_recording_ai_use",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796196221011,
+      "tag": "0043_label_creation_switch",
+      "breakpoints": true
     }
   ]
 }

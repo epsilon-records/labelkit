@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { create } from 'xmlbuilder2';
 import { z } from 'zod';
 
-export const ERN_NAMESPACE = 'http://ddex.net/xml/ern/43';
+export const ERN_NAMESPACE = 'http://ddex.net/xml/ern/432';
 export const ERN_AVS_VERSION = '12';
 export const TEST_SENDER_DPID = 'PADPIDATESTONLY';
 export const NOT_FOR_DELIVERY = 'Development export — not for delivery';
@@ -64,6 +64,8 @@ export type ErnSnapshot = {
 			genre: string | null;
 			subgenre: string | null;
 			recordingType?: ErnRecordingType | null;
+			/** The label's AI-use declaration; null or absent means not declared and nothing is exported. */
+			aiUse?: 'none' | 'partly' | 'all' | null;
 		})[];
 	parties: (Entity & { displayName: string })[];
 	credits: (Entity & {
@@ -97,6 +99,10 @@ const RECORDING_TYPES = new Set([
 	'NonMusicalWorkSoundRecording',
 	'SpokenWordSoundRecording'
 ]);
+const AI_USE_ERN: Record<string, string> = { none: 'None', partly: 'Partly', all: 'All' };
+// ERN 4.3 LanguageAndScriptCode pattern from the release-notification schema.
+const LANGUAGE_AND_SCRIPT =
+	/^[a-zA-Z]{2,3}(?:-[a-zA-Z]+)?(?:-[a-zA-Z]{2}|-[0-9]{3})?(?:-[a-zA-Z][a-zA-Z0-9]{4,})?$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const validText = (value: unknown): value is string =>
 	typeof value === 'string' &&
@@ -111,8 +117,11 @@ const validText = (value: unknown): value is string =>
 		);
 	});
 const anchor = (prefix: string, id: string) => `${prefix}${id}`;
-const displayTitle = (row: Title) =>
-	row.versionTitle ? `${row.title} (${row.versionTitle})` : row.title;
+const displayTitle = (row: Title) => {
+	if (!row.versionTitle) return row.title;
+	const suffix = ` (${row.versionTitle})`;
+	return row.title.trimEnd().endsWith(suffix) ? row.title : row.title + suffix;
+};
 const duration = (ms: number) =>
 	`PT${Math.floor(ms / 1000)}${ms % 1000 ? `.${String(ms % 1000).padStart(3, '0')}` : ''}S`;
 
@@ -265,12 +274,12 @@ export function generateErn(
 			add('invalid', `${path}.title`, 'Valid title and version text are required.');
 		if (
 			(path === 'release' || row.metadataLanguage) &&
-			(!row.metadataLanguage || !/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(row.metadataLanguage))
+			(!row.metadataLanguage || !LANGUAGE_AND_SCRIPT.test(row.metadataLanguage))
 		)
 			add(
 				'missing_required',
 				`${path}.metadataLanguage`,
-				'Metadata language is missing from the catalogue.'
+				'Metadata language is missing or does not match ERN 4.3.'
 			);
 		if (!row.parentalWarning || !WARNINGS.has(row.parentalWarning))
 			add(
@@ -314,6 +323,8 @@ export function generateErn(
 				`${path}.recordingType`,
 				'Recording type is missing from the catalogue.'
 			);
+		if (recording.aiUse != null && !AI_USE_ERN[recording.aiUse])
+			add('invalid', `${path}.aiUse`, 'The AI-use declaration is not none, partly or all.');
 		if (recording.genre || recording.subgenre)
 			add(
 				'unmapped',
@@ -348,7 +359,12 @@ export function generateErn(
 			`rights.${right.id}`,
 			'Ownership and its territorial scope need an agreed rights-controller mapping; no deal is inferred.'
 		);
-	if (context.success && (context.data.dealScope.trim() || context.data.territoryScope.trim()))
+	const rawScope = input as Partial<ErnContext> | null | undefined;
+	if (
+		[rawScope?.dealScope, rawScope?.territoryScope].some(
+			(value) => typeof value === 'string' && value.trim() !== ''
+		)
+	)
 		add(
 			'unmapped',
 			'context.scope',
@@ -418,6 +434,8 @@ export function generateErn(
 			}
 			recording.ele('Duration').txt(duration(row.durationMs!));
 			recording.ele('ParentalWarningType').txt(row.parentalWarning!);
+			// Only a declared value is exported. Not declared stays absent, never "None".
+			if (row.aiUse) recording.ele('ContainsAI').txt(AI_USE_ERN[row.aiUse]);
 		}
 		const release = root.ele('ReleaseList').ele('Release');
 		release.ele('ReleaseReference').txt(anchor('R', snapshot.release.id));
@@ -426,7 +444,7 @@ export function generateErn(
 		titles(release, snapshot.release);
 		artists(release, snapshot.release, creditsFor(snapshot.release.id, true));
 		release.ele('ReleaseLabelReference').txt(anchor('Plabel', snapshot.label.id));
-		const genre = release.ele('Genre');
+		const genre = release.ele('DisplayGenre');
 		genre.ele('GenreText').txt(snapshot.release.genre!);
 		if (snapshot.release.subgenre) genre.ele('SubGenre').txt(snapshot.release.subgenre);
 		if (snapshot.release.releaseDate) release.ele('ReleaseDate').txt(snapshot.release.releaseDate);

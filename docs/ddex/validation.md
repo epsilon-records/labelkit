@@ -1,6 +1,6 @@
 # ERN development validation
 
-The [mapping](ern-4.3-mapping.md) is exercised against the [generator](generator.md) and the official ERN 4.3 NewReleaseMessage XSD plus AVS 12. [schema-lock.json](schema-lock.json) records the two official HTTPS sources and SHA-256 digests checked on 17 November 2026. Schemas are downloaded outside the checkout for evaluation development/testing; they are not vendored. Production licensing and DPID registration remain with Nate/Oracle.
+The [mapping](ern-4.3-mapping.md) is exercised against the [generator](generator.md) and the official ERN 4.3.2 NewReleaseMessage XSD plus AVS 12. [schema-lock.json](schema-lock.json) records the two official HTTPS sources and SHA-256 digests checked on 30 November 2026 (the ERN 4.3.2 digest was first read from DDEX's URL by CI on that date; the AVS digest is unchanged from 17 November). Schemas are downloaded outside the checkout for evaluation development/testing; they are not vendored. Production licensing and DPID registration remain with Nate/Oracle.
 
 The `ERN schema validation` workflow runs the actual generator against explicitly fictional in-memory snapshots, then validates every successful XML result. These fixtures are never inserted into the catalogue. CI downloads the locked schemas, rejects changed digests, rewrites only the expected AVS import to its verified local copy, and runs `xmllint --nonet`. Required-header removal and an invalid release type must both fail, proving required fields and the AVS dependency are checked. Empty fixture directories fail. There is no partner or delivery network call.
 
@@ -19,6 +19,7 @@ The `ERN schema validation` workflow runs the actual generator against explicitl
 | M11          | Linked ISWC preserved; missing work ID and writer-share mapping block                            |
 | M12–M14      | Ownership remains distinct from commercial deals; WW/GB and supplied deal scope block            |
 | M15          | Metadata-only XML has no file package, technical details or delivery locations                   |
+| M16          | Declared AI use becomes `SoundRecording/ContainsAI` (None, Partly, All); not declared omits it   |
 
 The generator tests additionally cover XML escaping/illegal characters, cross-tenant snapshots and unknown roles. Request tests deny every non-owner role before reading the database, reject durable-fact overrides and repeat preflight on download. Svelte SSR tests render the context, findings and ready states. Real Supabase tests cover the selected-release SQL snapshot and RLS in the regular CI workflow; these database tests run in CI only when no local stack is available.
 

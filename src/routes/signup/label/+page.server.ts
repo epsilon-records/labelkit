@@ -1,14 +1,19 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { SIGNUP_ENABLED } from '$app/env/private';
 import { ORG_COOKIE } from '#lib/server/org.js';
-import { createLabel, labelForm } from '#lib/server/signup.js';
+import { createLabel, labelCreationOpen, labelForm } from '#lib/server/signup.js';
 import type { Actions, PageServerLoad } from './$types';
 
-/** Self-serve signup, step 2 (EPSILON-130): a signed-in user with no label names one. */
-export const load: PageServerLoad = ({ locals }) => {
+/**
+ * Self-serve signup, step 2 (EPSILON-130): a signed-in user with no label names one. Open only while
+ * both SIGNUP_ENABLED and the database's label creation switch (labelkit#291) are on; app.create_org
+ * checks the database switch again, so the page is not the guard.
+ */
+export const load: PageServerLoad = async ({ locals }) => {
 	if (!locals.user) redirect(303, '/signup');
 	if (locals.membership) redirect(303, '/');
-	return { open: SIGNUP_ENABLED, email: locals.user.email ?? null };
+	const open = SIGNUP_ENABLED && (await locals.db(labelCreationOpen));
+	return { open, email: locals.user.email ?? null };
 };
 
 const MESSAGES = {
@@ -36,6 +41,7 @@ export const actions: Actions = {
 
 		const result = await locals.db((tx) => createLabel(tx, parsed.data));
 		if (!result.ok) {
+			if (result.reason === 'closed') return fail(403, { error: 'Signup is closed.' });
 			const { field, error } = MESSAGES[result.reason];
 			return fail(400, { values, field, error });
 		}
