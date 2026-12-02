@@ -38,6 +38,14 @@ const ReleaseSummary = z.object({
 	updated_at: Timestamp
 });
 
+const AiUse = z
+	.enum(['none', 'partly', 'all'])
+	.nullable()
+	.describe('The label\'s declaration of generative-AI use. Null means not declared, not "none".');
+const AiUseParts = z
+	.array(z.enum(['vocals', 'instruments', 'post_production']))
+	.describe('Which parts used generative AI.');
+
 const RecordingSummary = z.object({
 	id: Id,
 	isrc: Text,
@@ -45,6 +53,8 @@ const RecordingSummary = z.object({
 	version_title: MaybeText,
 	duration_ms: z.number().int().nullable(),
 	genre: MaybeText,
+	ai_use: AiUse,
+	ai_use_parts: AiUseParts,
 	updated_at: Timestamp
 });
 
@@ -56,6 +66,8 @@ const Recording = z.object({
 	duration_ms: z.number().int().nullable(),
 	genre: MaybeText,
 	subgenre: MaybeText,
+	ai_use: AiUse,
+	ai_use_parts: AiUseParts,
 	created_at: Timestamp,
 	updated_at: Timestamp
 });

@@ -19,6 +19,7 @@ The `ERN schema validation` workflow runs the actual generator against explicitl
 | M11          | Linked ISWC preserved; missing work ID and writer-share mapping block                            |
 | M12–M14      | Ownership remains distinct from commercial deals; WW/GB and supplied deal scope block            |
 | M15          | Metadata-only XML has no file package, technical details or delivery locations                   |
+| M16          | Declared AI use becomes `SoundRecording/ContainsAI` (None, Partly, All); not declared omits it   |
 
 The generator tests additionally cover XML escaping/illegal characters, cross-tenant snapshots and unknown roles. Request tests deny every non-owner role before reading the database, reject durable-fact overrides and repeat preflight on download. Svelte SSR tests render the context, findings and ready states. Real Supabase tests cover the selected-release SQL snapshot and RLS in the regular CI workflow; these database tests run in CI only when no local stack is available.
 

@@ -251,6 +251,33 @@ it('uses the same escaping for copyright text and attributes without adding new 
 	expect(serializeErnXml(numeric)).toContain('&amp;#65;');
 });
 
+it('M16: a declared AI use becomes ContainsAI on the sound recording; not declared exports nothing', () => {
+	for (const [aiUse, ern] of [
+		['none', 'None'],
+		['partly', 'Partly'],
+		['all', 'All']
+	] as const) {
+		const snapshot = completeErnFixture();
+		snapshot.recordings[0].aiUse = aiUse;
+		const result = run(snapshot);
+		expect(result.findings).toEqual([]);
+		expect(text(result.xml!, 'ContainsAI')).toBe(ern);
+		// The element follows ParentalWarningType inside the sound recording.
+		expect(result.xml!).toMatch(
+			/<ParentalWarningType>NotExplicit<\/ParentalWarningType>\s*<ContainsAI>/
+		);
+	}
+	for (const aiUse of [undefined, null]) {
+		const snapshot = completeErnFixture();
+		snapshot.recordings[0].aiUse = aiUse;
+		const xml = run(snapshot).xml!;
+		expect(xml).not.toContain('ContainsAI');
+	}
+	blocked((s) => {
+		(s.recordings[0] as { aiUse: string }).aiUse = 'unknown';
+	}, 'aiUse');
+});
+
 it('does not duplicate a version already in the display title', () => {
 	const snapshot = completeErnFixture();
 	snapshot.release.title = 'Release (Radio Edit)';

@@ -4,6 +4,9 @@ import { ERN_NAMESPACE } from '../ddex/ern';
 import { canonicalGtin, isValidIsrc, normalizeIsrc, partyMatchKey } from './identifiers';
 import type { ImportPlan, PlannedCredit, PlannedRecording, PlannedRelease } from './symphonic';
 
+/** Import reads ERN 4.3 and 4.3.2 messages; export writes 4.3.2 only. */
+const ERN_IMPORT_NAMESPACES = new Set(['http://ddex.net/xml/ern/43', ERN_NAMESPACE]);
+
 export type ErnDocument = { name: string; text: string };
 
 /** Budgets for one ERN message, enforced while its XML streams. */
@@ -42,7 +45,7 @@ const elements = (node: Element | undefined) =>
 const children = (node: Element | undefined, tag?: string) =>
 	elements(node).filter(
 		(child) =>
-			(!child.namespaceURI || child.namespaceURI === ERN_NAMESPACE) &&
+			(!child.namespaceURI || ERN_IMPORT_NAMESPACES.has(child.namespaceURI)) &&
 			(!tag || child.localName === tag)
 	);
 const child = (node: Element | undefined, tag: string) => children(node, tag)[0];
@@ -225,8 +228,11 @@ function parseDocument(document: ErnDocument, plan: ImportPlan) {
 		if (e instanceof InvalidErn) throw e;
 		throw new InvalidErn('The XML could not be parsed.');
 	}
-	if (root?.localName !== 'NewReleaseMessage' || root.namespaceURI !== ERN_NAMESPACE) {
-		throw new InvalidErn('Expected a DDEX ERN 4.3.2 NewReleaseMessage.');
+	if (
+		root?.localName !== 'NewReleaseMessage' ||
+		!ERN_IMPORT_NAMESPACES.has(root.namespaceURI ?? '')
+	) {
+		throw new InvalidErn('Expected a DDEX ERN 4.3 or 4.3.2 NewReleaseMessage.');
 	}
 
 	const warn = (code: string, message: string) => {
