@@ -39,6 +39,8 @@ drizzle/                    SQL migrations (RLS, append-only audit log, same-org
 
 ## Development
 
+Use Node.js 22.15.0 or later on the 22 line, or 23.5.0 or later (23.0 to 23.4 lack `registerHooks`). The cold-start budget probe uses Node’s synchronous module hooks.
+
 ```bash
 pnpm install
 cp .env.example .env        # enough for `pnpm build`; sign-in needs the real publishable key

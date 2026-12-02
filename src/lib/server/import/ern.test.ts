@@ -33,6 +33,20 @@ it('reads the exported UPC, ISRC, fractional duration, artists and disc position
 	});
 });
 
+it('still reads ERN 4.3 files, with the same result as 4.3.2', () => {
+	const current = xml();
+	const legacy = current.replaceAll('xml/ern/432', 'xml/ern/43');
+	expect(legacy).not.toBe(current);
+	expect(legacy).toContain('xmlns:ern="http://ddex.net/xml/ern/43"');
+	const plan = parseErnDocuments([{ name: 'legacy.xml', text: legacy }]);
+	expect(plan.issues.filter((issue) => issue.level === 'error')).toEqual([]);
+	expect(plan.recordings.get('ZZTST2600001')).toMatchObject({ title: 'Fixture & <sound>' });
+	expect(plan.releases.get('012345678905')?.tracks).toHaveLength(2);
+	const reference = parseErnDocuments([{ name: 'legacy.xml', text: current }]);
+	expect(plan.releases).toEqual(reference.releases);
+	expect(plan.recordings).toEqual(reference.recordings);
+});
+
 it('reports individual rights, territories, shares and deal paths without importing them', () => {
 	const source = xml()
 		.replace(

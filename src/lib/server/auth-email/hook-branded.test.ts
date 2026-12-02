@@ -126,11 +126,13 @@ function setup(o: Opts = {}) {
 	const memberOrgIds = vi.fn(
 		async () => o.members ?? Object.values(o.hosts ?? {}).map((b) => b.orgId)
 	);
+	const confirmedMemberOrgIds = vi.fn(memberOrgIds);
 	const logs: Record<string, unknown>[] = [];
 	const run = (req: Request) =>
 		handleSendEmailHook(req, {
 			config: { ...CONFIG, ...o.config },
 			memberOrgIds,
+			confirmedMemberOrgIds,
 			...(o.unwired ? {} : { orgBrand, brandingEnabled }),
 			fetcher: fetcher as unknown as typeof fetch,
 			now: () => NOW,
@@ -142,7 +144,16 @@ function setup(o: Opts = {}) {
 			const headers = init.headers as Record<string, string>;
 			return { auth: headers.authorization, body: JSON.parse(init.body as string) };
 		});
-	return { run, fetcher, orgBrand, brandingEnabled, memberOrgIds, logs, sent };
+	return {
+		run,
+		fetcher,
+		orgBrand,
+		brandingEnabled,
+		memberOrgIds,
+		confirmedMemberOrgIds,
+		logs,
+		sent
+	};
 }
 
 const hostERMS = { 'erms.epsilonrecords.com': ERMS };
@@ -377,6 +388,7 @@ describe('Send Email hook, branded per label (EPSILON-146)', () => {
 				const run = handleSendEmailHook(signed(payload()), {
 					config: CONFIG,
 					memberOrgIds: t.memberOrgIds,
+					confirmedMemberOrgIds: t.confirmedMemberOrgIds,
 					orgBrand: t.orgBrand,
 					brandingEnabled: t.brandingEnabled,
 					fetcher: t.fetcher as unknown as typeof fetch,
@@ -409,6 +421,7 @@ describe('Send Email hook, branded per label (EPSILON-146)', () => {
 			const res = await handleSendEmailHook(req, {
 				config: CONFIG,
 				memberOrgIds: t.memberOrgIds,
+				confirmedMemberOrgIds: t.confirmedMemberOrgIds,
 				orgBrand: t.orgBrand,
 				brandingEnabled: t.brandingEnabled,
 				fetcher: t.fetcher as unknown as typeof fetch,
