@@ -215,6 +215,32 @@ export const memberships = pgTable(
 	(t) => [primaryKey({ columns: [t.orgId, t.userId] }), index('memberships_user_idx').on(t.userId)]
 );
 
+/**
+ * A pending invitation to join a label (migration 0044, labelkit#288). It is not a membership: the
+ * invited account accepts or declines through app.accept_org_invitation / app.decline_org_invitation.
+ * One row per (org, account); never an `agent`, which is created directly with an API key.
+ */
+export const orgInvitations = pgTable(
+	'org_invitations',
+	{
+		id: uuid('id').primaryKey().defaultRandom(),
+		orgId: uuid('org_id')
+			.notNull()
+			.references(() => orgs.id, { onDelete: 'cascade' }),
+		userId: uuid('user_id').notNull(),
+		role: roleEnum('role').notNull(),
+		invitedBy: uuid('invited_by').notNull(),
+		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+	},
+	(t) => [
+		unique('org_invitations_org_user_key').on(t.orgId, t.userId),
+		index('org_invitations_user_idx').on(t.userId),
+		check('org_invitations_not_agent', sql`${t.role} <> 'agent'`)
+	]
+);
+
+export type OrgInvitation = typeof orgInvitations.$inferSelect;
+
 /** Append-only. Written in the same transaction as the change it describes. */
 export const auditLog = pgTable(
 	'audit_log',
