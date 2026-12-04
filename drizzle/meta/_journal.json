@@ -309,6 +309,13 @@
       "when": 1796196221011,
       "tag": "0043_label_creation_switch",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1796282652206,
+      "tag": "0044_org_invitations",
+      "breakpoints": true
     }
   ]
 }
