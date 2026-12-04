@@ -241,6 +241,21 @@ export const orgInvitations = pgTable(
 
 export type OrgInvitation = typeof orgInvitations.$inferSelect;
 
+/**
+ * The request limiter's counters (migration 0045, labelkit#292): one row per bucket, a fixed window.
+ * Nothing reads or writes it directly: only app.hit_rate_limit() does, as its owner (RLS on, no
+ * grants), so it is not queried through Drizzle. Declared here so migrations and the schema agree.
+ */
+export const requestLimits = pgTable(
+	'request_limits',
+	{
+		bucket: text('bucket').primaryKey(),
+		windowStart: timestamp('window_start', { withTimezone: true }).notNull().defaultNow(),
+		hits: integer('hits').notNull()
+	},
+	(t) => [check('request_limits_hits_positive', sql`${t.hits} > 0`)]
+);
+
 /** Append-only. Written in the same transaction as the change it describes. */
 export const auditLog = pgTable(
 	'audit_log',
