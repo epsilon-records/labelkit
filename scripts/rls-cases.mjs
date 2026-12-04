@@ -1026,6 +1026,38 @@ inv(
 	`WITH d AS (DELETE FROM org_invitations WHERE id = '${INV.toB}' RETURNING 1) SELECT count(*) FROM d`,
 	'0'
 );
+// The invite check answers owners of that org only (review of #298): nobody else can use it to learn
+// who belongs to a label.
+inv(
+	'an owner can ask whether an account is in their own org',
+	IDS.u1,
+	`SELECT app.is_member_of_org_as('${IDS.orgA}', '${IDS.u4}')::text`,
+	'true'
+);
+inv(
+	'an owner asking about a non-member gets false',
+	IDS.u1,
+	`SELECT app.is_member_of_org_as('${IDS.orgA}', '${IDS.u3}')::text`,
+	'false'
+);
+inv(
+	'a non-owner member always gets false from the membership check',
+	IDS.u4,
+	`SELECT app.is_member_of_org_as('${IDS.orgA}', '${IDS.u1}')::text`,
+	'false'
+);
+inv(
+	'another label’s owner always gets false from the membership check',
+	IDS.u2,
+	`SELECT app.is_member_of_org_as('${IDS.orgA}', '${IDS.u1}')::text`,
+	'false'
+);
+inv(
+	'an account in no label always gets false from the membership check',
+	IDS.u3,
+	`SELECT app.is_member_of_org_as('${IDS.orgA}', '${IDS.u1}')::text`,
+	'false'
+);
 inv(
 	'an owner invites into their own org',
 	IDS.u1,
@@ -1242,7 +1274,7 @@ RLS_CASES.push(
 // The audit of every place that reads `memberships` directly (labelkit#258, step 2). Only the
 // functions below do; no policy does. A new one fails here until it is read, and either made to honour
 // app.pinned_org or listed with the reason it need not. accept_org_invitation honours it;
-// is_member_of_org_as only answers an owner's invite check, after has_role (which honours it) has passed.
+// is_member_of_org_as answers owners of the org only, through has_role (which honours the pin).
 RLS_CASES.push(
 	{
 		name: 'audit: no policy reads memberships directly',

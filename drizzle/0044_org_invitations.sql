@@ -24,10 +24,12 @@ REVOKE ALL ON TABLE org_invitations FROM PUBLIC, anon, authenticated, service_ro
 GRANT SELECT, INSERT, DELETE ON org_invitations TO labelkit_app;--> statement-breakpoint
 
 -- Whether an account already has a membership in an org. SECURITY DEFINER so the insert policy can
--- ask about any account without the caller reading memberships beyond their own view.
+-- ask about any account without the caller reading memberships beyond their own view. It answers
+-- only an owner of that org (honouring the label session pin, as has_role does); everyone else gets
+-- false, so the function cannot be called directly to learn who belongs to a label.
 CREATE FUNCTION app.is_member_of_org_as(target_org uuid, target_user uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
-	SELECT EXISTS (
+	SELECT app.has_role(target_org, ARRAY['owner']) AND EXISTS (
 		SELECT 1 FROM public.memberships m WHERE m.org_id = target_org AND m.user_id = target_user
 	)
 $$;--> statement-breakpoint
