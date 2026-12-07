@@ -31,8 +31,8 @@
 		<div class="spread">
 			<h1 class="display">
 				{r.title}{#if r.versionTitle}<span class="muted" style="font-size: 0.4em; font-weight: 500">
-						{r.versionTitle}</span
-					>{/if}
+						{r.versionTitle}
+					</span>{/if}
 			</h1>
 			{#if data.can.edit}
 				<div class="btn-group">
@@ -68,6 +68,38 @@
 		</aside>
 
 		<section class="main" aria-label="Tracklist">
+			<section class="stack" aria-labelledby="readiness-h" style="margin-bottom: 32px">
+				<h2 id="readiness-h" class="h2">
+					Delivery readiness
+					<span class="tag" role="status">{data.readiness.ready ? 'Ready' : 'Not ready'}</span>
+				</h2>
+				<ul class="stack" style="list-style: none; padding: 0; margin: 0">
+					{#each data.readiness.checks as c (c.id)}
+						<li data-check={c.id} data-status={c.status}>
+							<strong>
+								<span aria-hidden="true">
+									{c.status === 'pass' ? '✓' : c.status === 'fail' ? '✗' : '?'}
+								</span>
+								{c.title}
+							</strong>
+							<span class="muted">
+								<span class="sr-only">
+									{c.status === 'pass' ? 'Passed:' : c.status === 'fail' ? 'Failed:' : 'Unknown:'}
+								</span>
+								{c.summary}
+							</span>
+							{#if c.problems.length}
+								<ul style="margin: 4px 0 0; padding-left: 20px">
+									{#each c.problems as p (p.href + p.message)}
+										<li>{p.message} <a href={p.href}>Fix</a></li>
+									{/each}
+								</ul>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			</section>
+
 			<div class="table-wrap">
 				<table class="data roomy" style="min-width: 680px">
 					<thead>
@@ -88,16 +120,16 @@
 									<div class="muted" style="margin-top: 4px; font-size: 14px">
 										{#if t.recording.versionTitle}{`${t.recording.versionTitle} — `}{/if}{#each t.credits as c, i (c.id)}{#if i},
 											{/if}{#if c.role !== 'main'}<span>{c.role}</span>
-											{/if}<a href="/artists/{c.partyId}" class="plain soft">{c.name}</a
-											>{#if !c.approvedAt}
+											{/if}<a href="/artists/{c.partyId}" class="plain soft">
+												{c.name}
+											</a>{#if !c.approvedAt}
 												<span class="pending">pending</span>{/if}{/each}
 									</div>
 								</td>
 								<td>
-									<span class="bar" aria-hidden="true"
-										><span style:width="{((t.recording.durationMs ?? 0) / longest) * 100}%"
-										></span></span
-									>
+									<span class="bar" aria-hidden="true">
+										<span style:width="{((t.recording.durationMs ?? 0) / longest) * 100}%"></span>
+									</span>
 								</td>
 								<td class="mono soft">{t.recording.isrc}</td>
 								<td class="mono num">{fmt(t.recording.durationMs)}</td>

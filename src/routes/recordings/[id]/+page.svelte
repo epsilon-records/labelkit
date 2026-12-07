@@ -7,6 +7,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as NativeSelect from '#lib/components/ui/native-select/index.js';
+	import { aiUseText } from '#lib/ai-use.js';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -33,7 +34,16 @@
 		return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 	}
 	/** A save error that names a field, shown under that field; the rest go under the form. */
-	const FIELDS = ['title', 'versionTitle', 'isrc', 'duration', 'genre', 'subgenre'];
+	const FIELDS = [
+		'title',
+		'versionTitle',
+		'isrc',
+		'duration',
+		'genre',
+		'subgenre',
+		'aiUse',
+		'aiUseParts'
+	];
 	const saveFormErrors = $derived(
 		failed('save')
 			? Object.entries(errors)
@@ -80,15 +90,21 @@
 	</section>
 
 	<div class="split">
-		<section class="side" aria-labelledby="on-releases">
-			<h2 id="on-releases" class="h2">On releases</h2>
-			<dl class="facts">
-				{#each data.releases as r (r.id)}
-					<dt class="mono">{r.releaseDate ?? '—'} · #{r.position}</dt>
-					<dd><a href="/releases/{r.id}" class="plain" style="font-weight: 600">{r.title}</a></dd>
-				{/each}
-			</dl>
-		</section>
+		<div class="side stack">
+			<section aria-labelledby="on-releases">
+				<h2 id="on-releases" class="h2">On releases</h2>
+				<dl class="facts">
+					{#each data.releases as r (r.id)}
+						<dt class="mono">{r.releaseDate ?? '—'} · #{r.position}</dt>
+						<dd><a href="/releases/{r.id}" class="plain" style="font-weight: 600">{r.title}</a></dd>
+					{/each}
+				</dl>
+			</section>
+			<section aria-labelledby="ai-use">
+				<h2 id="ai-use" class="h2">Generative AI</h2>
+				<p>{aiUseText(rec.aiUse, rec.aiUseParts)}</p>
+			</section>
+		</div>
 
 		<div class="main">
 			{#if data.can.edit}
@@ -153,9 +169,9 @@
 								<NativeSelect.Root id="comp-link" name="compositionId" required size="sm">
 									<NativeSelect.Option value="">Link existing…</NativeSelect.Option>
 									{#each data.compositionChoices.filter((c) => !data.compositions.some((x) => x.id === c.id)) as c (c.id)}
-										<NativeSelect.Option value={c.id}
-											>{c.title}{c.iswc ? ` (${c.iswc})` : ''}</NativeSelect.Option
-										>
+										<NativeSelect.Option value={c.id}>
+											{c.title}{c.iswc ? ` (${c.iswc})` : ''}
+										</NativeSelect.Option>
 									{/each}
 								</NativeSelect.Root>
 								<Button type="submit" size="small">Link</Button>

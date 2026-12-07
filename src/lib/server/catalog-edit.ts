@@ -11,6 +11,7 @@ import {
 	releaseTypeEnum
 } from './db/schema';
 import { uuidv7 } from './db/uuidv7';
+import { parseAiUse } from './ai-use';
 import {
 	isValidGtin,
 	isValidIsrc,
@@ -51,7 +52,11 @@ function diff<T extends Record<string, unknown>>(current: T, next: Partial<T>) {
 	for (const [k, v] of Object.entries(next)) {
 		const cur = current[k];
 		const same =
-			cur instanceof Date && v instanceof Date ? cur.getTime() === v.getTime() : cur === v;
+			cur instanceof Date && v instanceof Date
+				? cur.getTime() === v.getTime()
+				: Array.isArray(cur) && Array.isArray(v)
+					? cur.length === v.length && cur.every((x, i) => x === v[i])
+					: cur === v;
 		if (!same) {
 			before[k] = cur;
 			after[k] = v;
@@ -175,8 +180,10 @@ export async function updateRecording(
 ) {
 	const parsed = RecordingForm.safeParse(input);
 	if (!parsed.success) throw new EditError(issuesToFields(parsed.error));
+	const ai = parseAiUse(input);
+	if (ai && 'errors' in ai) throw new EditError(ai.errors);
 	const { duration, ...rest } = parsed.data;
-	const next = { ...rest, durationMs: duration };
+	const next = { ...rest, durationMs: duration, ...ai };
 
 	return withAudit(db, ctx, async (tx, audit) => {
 		const [cur] = await tx
