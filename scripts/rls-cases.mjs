@@ -924,9 +924,357 @@ RLS_CASES.push(
 	}
 );
 
+// Label invitations, step 1 (labelkit#288, migration 0044). An invitation is not a membership: the
+// invited account reads its own row and a summary through app.my_org_invitations(), accepts or
+// declines through functions that act for the signed-in account only, and an owner reads and
+// withdraws their own org's pending invitations. Each case seeds on the owner connection, then acts
+// as the case's role and claim.
+const INV = {
+	// u5 is invited to A as a viewer; u3 is invited to B as a catalog manager.
+	toA: '1a000000-0000-4000-8000-0000000000a5',
+	toB: '1b000000-0000-4000-8000-0000000000b3',
+	// u5 is invited to A as an owner (last-owner cases).
+	ownerToA: '1c000000-0000-4000-8000-0000000000c5'
+};
+/**
+ * @param {string} claim the account the case then acts as
+ * @param {string[]} [extra] statements run as that account after the seed
+ */
+const invited = (claim, extra = []) => [
+	"SELECT set_config('role', 'postgres', true)",
+	`INSERT INTO org_invitations (id, org_id, user_id, role, invited_by) VALUES
+		('${INV.toA}', '${IDS.orgA}', '${IDS.u5}', 'viewer', '${IDS.u1}'),
+		('${INV.toB}', '${IDS.orgB}', '${IDS.u3}', 'catalog_manager', '${IDS.u2}')`,
+	`SELECT set_config('role', 'labelkit_app', true), set_config('request.jwt.claim.sub', '${claim}', true)`,
+	...extra
+];
+/** @type {(name: string, claim: string, probe: string, expect: string, extra?: object) => unknown} */
+const inv = (name, claim, probe, expect, extra = {}) =>
+	RLS_CASES.push({
+		name: `invitations: ${name}`,
+		role: 'labelkit_app',
+		claim,
+		setup: invited(claim),
+		probe,
+		expect,
+		...extra
+	});
+const countAs = (/** @type {string} */ what) => `SELECT count(*) FROM ${what}`;
+
+inv('the invitee reads only their own row', IDS.u5, countAs('org_invitations'), '1');
+inv(
+	'the summary is label name, role and inviter, for the invitee only',
+	IDS.u5,
+	"SELECT label_name || ':' || role::text || ':' || invited_by::text FROM app.my_org_invitations()",
+	`Alpha Records:viewer:${IDS.u1}`
+);
+inv(
+	'the summary lists nothing for an account with no invitation',
+	IDS.u1,
+	countAs('app.my_org_invitations()'),
+	'0'
+);
+inv('the invitee cannot read the org before accepting', IDS.u5, countAs('orgs'), '0');
+inv('the invitee cannot read memberships before accepting', IDS.u5, countAs('memberships'), '0');
+inv(
+	'the invitee is not a member before accepting',
+	IDS.u5,
+	`SELECT app.is_member('${IDS.orgA}')::text`,
+	'false'
+);
+inv(
+	'the invitee cannot withdraw their own invitation',
+	IDS.u5,
+	`WITH d AS (DELETE FROM org_invitations WHERE id = '${INV.toA}' RETURNING 1) SELECT count(*) FROM d`,
+	'0'
+);
+inv(
+	'the invitee cannot invite anyone',
+	IDS.u5,
+	`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+		VALUES ('${IDS.orgA}', '${IDS.u3}', 'viewer', '${IDS.u5}')`,
+	'error',
+	{ errorCode: '42501' }
+);
+inv(
+	'an owner reads their own org’s pending invitations only',
+	IDS.u1,
+	countAs('org_invitations'),
+	'1'
+);
+inv(
+	'another label’s owner sees nothing of this org’s invitation',
+	IDS.u2,
+	`SELECT count(*) FROM org_invitations WHERE id = '${INV.toA}'`,
+	'0'
+);
+inv(
+	'another label’s owner cannot withdraw it',
+	IDS.u2,
+	`WITH d AS (DELETE FROM org_invitations WHERE id = '${INV.toA}' RETURNING 1) SELECT count(*) FROM d`,
+	'0'
+);
+inv(
+	'an owner withdraws their own org’s pending invitation',
+	IDS.u1,
+	`WITH d AS (DELETE FROM org_invitations WHERE id = '${INV.toA}' RETURNING 1) SELECT count(*) FROM d`,
+	'1'
+);
+inv(
+	'an owner cannot withdraw another org’s invitation',
+	IDS.u1,
+	`WITH d AS (DELETE FROM org_invitations WHERE id = '${INV.toB}' RETURNING 1) SELECT count(*) FROM d`,
+	'0'
+);
+// The invite check answers owners of that org only (review of #298): nobody else can use it to learn
+// who belongs to a label.
+inv(
+	'an owner can ask whether an account is in their own org',
+	IDS.u1,
+	`SELECT app.is_member_of_org_as('${IDS.orgA}', '${IDS.u4}')::text`,
+	'true'
+);
+inv(
+	'an owner asking about a non-member gets false',
+	IDS.u1,
+	`SELECT app.is_member_of_org_as('${IDS.orgA}', '${IDS.u3}')::text`,
+	'false'
+);
+inv(
+	'a non-owner member always gets false from the membership check',
+	IDS.u4,
+	`SELECT app.is_member_of_org_as('${IDS.orgA}', '${IDS.u1}')::text`,
+	'false'
+);
+inv(
+	'another label’s owner always gets false from the membership check',
+	IDS.u2,
+	`SELECT app.is_member_of_org_as('${IDS.orgA}', '${IDS.u1}')::text`,
+	'false'
+);
+inv(
+	'an account in no label always gets false from the membership check',
+	IDS.u3,
+	`SELECT app.is_member_of_org_as('${IDS.orgA}', '${IDS.u1}')::text`,
+	'false'
+);
+inv(
+	'an owner invites into their own org',
+	IDS.u1,
+	`WITH ins AS (
+		INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+		VALUES ('${IDS.orgA}', '${IDS.u3}', 'viewer', '${IDS.u1}') RETURNING 1
+	) SELECT count(*) FROM ins`,
+	'1'
+);
+inv(
+	'an owner cannot invite into another org',
+	IDS.u1,
+	`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+		VALUES ('${IDS.orgB}', '${IDS.u5}', 'viewer', '${IDS.u1}')`,
+	'error',
+	{ errorCode: '42501' }
+);
+inv(
+	'an owner cannot invite as someone else',
+	IDS.u1,
+	`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+		VALUES ('${IDS.orgA}', '${IDS.u3}', 'viewer', '${IDS.u2}')`,
+	'error',
+	{ errorCode: '42501' }
+);
+inv(
+	'an owner cannot invite an existing member',
+	IDS.u1,
+	`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+		VALUES ('${IDS.orgA}', '${IDS.u4}', 'viewer', '${IDS.u1}')`,
+	'error',
+	{ errorCode: '42501' }
+);
+inv(
+	'an invitation cannot carry the agent role',
+	IDS.u1,
+	`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+		VALUES ('${IDS.orgA}', '${IDS.u3}', 'agent', '${IDS.u1}')`,
+	'error',
+	{ errorCode: '23514' }
+);
+inv(
+	'an account is invited to an org once',
+	IDS.u1,
+	`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+		VALUES ('${IDS.orgA}', '${IDS.u5}', 'owner', '${IDS.u1}')`,
+	'error',
+	{ errorCode: '23505' }
+);
+
+/** The owner connection's view after the setup ran as the invited account. */
+const afterAs = (
+	/** @type {string} */ claim,
+	/** @type {string[]} */ steps,
+	/** @type {string} */ probe
+) => ({
+	claim,
+	setup: invited(claim, steps),
+	probeAsOwner: true,
+	probe
+});
+const accept = (/** @type {string} */ id) => `SELECT app.accept_org_invitation('${id}')`;
+const decline = (/** @type {string} */ id) => `SELECT app.decline_org_invitation('${id}')`;
+const state = (/** @type {string} */ org, /** @type {string} */ user, /** @type {string} */ id) =>
+	`SELECT (SELECT count(*) FROM memberships WHERE org_id = '${org}' AND user_id = '${user}')::text
+		|| ':' || coalesce((SELECT role::text FROM memberships WHERE org_id = '${org}' AND user_id = '${user}'), '-')
+		|| ':' || (SELECT count(*) FROM org_invitations WHERE id = '${id}')::text`;
+for (const [name, c, expect] of /** @type {[string, ReturnType<typeof afterAs>, string][]} */ ([
+	[
+		'accept makes exactly one membership with the invited role and removes the invitation',
+		afterAs(IDS.u5, [accept(INV.toA)], state(IDS.orgA, IDS.u5, INV.toA)),
+		'1:viewer:0'
+	],
+	[
+		'accept keeps the role it was given, not a default',
+		afterAs(IDS.u3, [accept(INV.toB)], state(IDS.orgB, IDS.u3, INV.toB)),
+		'1:catalog_manager:0'
+	],
+	[
+		'accepting twice adds nothing',
+		afterAs(IDS.u5, [accept(INV.toA), accept(INV.toA)], state(IDS.orgA, IDS.u5, INV.toA)),
+		'1:viewer:0'
+	],
+	[
+		'accepting someone else’s invitation does nothing',
+		afterAs(IDS.u3, [accept(INV.toA)], state(IDS.orgA, IDS.u3, INV.toA)),
+		'0:-:1'
+	],
+	[
+		'an owner cannot accept for the invitee',
+		afterAs(IDS.u1, [accept(INV.toA)], state(IDS.orgA, IDS.u5, INV.toA)),
+		'0:-:1'
+	],
+	[
+		'accepting an unknown invitation does nothing',
+		afterAs(
+			IDS.u5,
+			[accept('00000000-0000-4000-8000-000000000000')],
+			state(IDS.orgA, IDS.u5, INV.toA)
+		),
+		'0:-:1'
+	],
+	[
+		'decline removes the invitation and makes no membership',
+		afterAs(IDS.u5, [decline(INV.toA)], state(IDS.orgA, IDS.u5, INV.toA)),
+		'0:-:0'
+	],
+	[
+		'declining someone else’s invitation does nothing',
+		afterAs(IDS.u3, [decline(INV.toA)], state(IDS.orgA, IDS.u5, INV.toA)),
+		'0:-:1'
+	],
+	[
+		'accept and decline are audited without an address',
+		afterAs(
+			IDS.u5,
+			[accept(INV.toA)],
+			`SELECT action || ':' || actor_id || ':' || (after::text !~ '@')::text FROM audit_log WHERE entity = 'org_invitation' AND entity_id = '${INV.toA}'`
+		),
+		`invitation_accept:${IDS.u5}:true`
+	]
+])) {
+	RLS_CASES.push({
+		name: `invitations: ${name}`,
+		role: 'labelkit_app',
+		...c,
+		expect
+	});
+}
+RLS_CASES.push(
+	{
+		name: 'invitations: a second accept reports nothing joined',
+		role: 'labelkit_app',
+		claim: IDS.u5,
+		setup: invited(IDS.u5, [accept(INV.toA)]),
+		probe: `${accept(INV.toA)}::text`,
+		expect: 'false'
+	},
+	{
+		name: 'invitations: a signed-out request cannot accept',
+		role: 'labelkit_app',
+		claim: null,
+		setup: [
+			...invited(IDS.u5).slice(0, 2),
+			"SELECT set_config('role', 'labelkit_app', true), set_config('request.jwt.claim.sub', '', true)"
+		],
+		probe: `${accept(INV.toA)}::text`,
+		expect: 'false'
+	},
+	{
+		name: 'invitations: accepting a non-owner invitation leaves the last-owner rule in force',
+		role: 'labelkit_app',
+		...afterAs(
+			IDS.u5,
+			[accept(INV.toA)],
+			`DELETE FROM memberships WHERE org_id = '${IDS.orgA}' AND user_id = '${IDS.u1}'`
+		),
+		expect: 'error',
+		errorCode: '23514',
+		errorMatch: 'at least one owner'
+	},
+	{
+		name: 'invitations: an owner invitation, once accepted, makes a second owner',
+		role: 'labelkit_app',
+		claim: IDS.u5,
+		setup: [
+			...invited(IDS.u5),
+			"SELECT set_config('role', 'postgres', true)",
+			`UPDATE org_invitations SET role = 'owner' WHERE id = '${INV.toA}'`,
+			`SELECT set_config('role', 'labelkit_app', true)`,
+			accept(INV.toA)
+		],
+		probeAsOwner: true,
+		probe: `SELECT count(*) FROM memberships WHERE org_id = '${IDS.orgA}' AND role = 'owner'`,
+		expect: '2'
+	},
+	{
+		name: 'invitations: a pinned session sees only its own label’s invitations',
+		role: 'labelkit_app',
+		claim: IDS.u5,
+		pin: IDS.orgB,
+		setup: invited(IDS.u5),
+		probe: `SELECT (SELECT count(*) FROM org_invitations)::text || ':' || (SELECT count(*) FROM app.my_org_invitations())::text`,
+		expect: '0:0'
+	},
+	{
+		name: 'invitations: authenticated has no rights on the table',
+		role: 'authenticated',
+		claim: IDS.u5,
+		requiresSupabaseRoles: true,
+		probe: countAs('org_invitations'),
+		expect: 'error',
+		errorCode: '42501'
+	},
+	{
+		name: 'invitations: authenticated cannot call accept',
+		role: 'authenticated',
+		claim: IDS.u5,
+		requiresSupabaseRoles: true,
+		probe: accept(INV.toA),
+		expect: 'error',
+		errorCode: '42501'
+	},
+	{
+		name: 'invitations: org_invitations has row-level security enabled',
+		role: 'postgres',
+		claim: null,
+		probe:
+			"SELECT relrowsecurity::text FROM pg_class WHERE oid = 'public.org_invitations'::regclass",
+		expect: 'true'
+	}
+);
+
 // The audit of every place that reads `memberships` directly (labelkit#258, step 2). Only the
 // functions below do; no policy does. A new one fails here until it is read, and either made to honour
-// app.pinned_org or listed with the reason it need not.
+// app.pinned_org or listed with the reason it need not. accept_org_invitation honours it;
+// is_member_of_org_as answers owners of the org only, through has_role (which honours the pin).
 RLS_CASES.push(
 	{
 		name: 'audit: no policy reads memberships directly',
@@ -953,6 +1301,6 @@ RLS_CASES.push(
 			FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 			WHERE n.nspname = 'app' AND p.prokind = 'f' AND p.prosrc ILIKE '%memberships%'`,
 		expect:
-			'authorize,complete_onboarding,create_api_key,create_org,has_role,is_member,keep_one_owner,purge_org,revoke_api_key'
+			'accept_org_invitation,authorize,complete_onboarding,create_api_key,create_org,has_role,is_member,is_member_of_org_as,keep_one_owner,purge_org,revoke_api_key'
 	}
 );
