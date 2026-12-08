@@ -107,11 +107,14 @@ export class StubProvider implements AudioProvider {
 	/** Test helper: succeed a job and produce the signed webhook AudioKit would send. */
 	completeJob<O extends Operation>(providerJobId: string, result: ResultFor<O>) {
 		const stored = this.get(providerJobId);
+		// LabelKit sends a signed link with its sha256; the stub has no stored files to look one up in.
+		const inputSha256 = stored.request.input.sha256;
+		if (!inputSha256) throw new Error('StubProvider: the job input has no sha256');
 		this.finish(stored, {
 			status: 'succeeded',
 			result,
 			provenance: {
-				input_sha256: stored.request.input.sha256.toLowerCase(),
+				input_sha256: inputSha256.toLowerCase(),
 				audiokit_version: this.version,
 				operation: stored.request.operation,
 				params: stored.request.params ?? {}

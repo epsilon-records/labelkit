@@ -132,18 +132,39 @@ export const Capability = z.strictObject({
 });
 export type Capability = z.infer<typeof Capability>;
 
-export const Capabilities = z.strictObject({ operations: z.array(Capability) });
+export const Capabilities = z.strictObject({
+	operations: z.array(Capability),
+	/** Planned in AudioKit and not returned yet: whether this instance accepts stored files. */
+	stored_files: z.boolean().optional()
+});
 export type Capabilities = z.infer<typeof Capabilities>;
 
 // --- Requests -------------------------------------------------------------------------
 
-export const InputFile = z.object({
-	/** Signed GET URL. Never logged. */
-	url: HttpsUrl,
-	sha256: Sha256,
-	/** Original filename, used only as a format hint. */
-	filename: z.string().nullable().optional()
-});
+/**
+ * The job's input: a signed link (`url` and `sha256`), which is what LabelKit sends, or a file
+ * already stored with AudioKit (`provider_file_id`: planned there, off in production). One or the
+ * other, as the contract's if/then says.
+ */
+export const InputFile = z
+	.object({
+		/** Signed GET URL. Never logged. */
+		url: HttpsUrl.optional(),
+		sha256: Sha256.optional(),
+		/** Original filename, used only as a format hint. */
+		filename: z.string().nullable().optional(),
+		provider_file_id: z.string().optional()
+	})
+	.superRefine((input, ctx) => {
+		if (input.provider_file_id !== undefined) {
+			if (input.url !== undefined)
+				ctx.addIssue({ code: 'custom', path: ['url'], message: 'not with provider_file_id' });
+		} else {
+			for (const key of ['url', 'sha256'] as const)
+				if (input[key] === undefined)
+					ctx.addIssue({ code: 'custom', path: [key], message: 'required' });
+		}
+	});
 export type InputFile = z.infer<typeof InputFile>;
 
 /** A signed PUT URL, plus any headers its signature needs (not Content-Type/Length). */
@@ -293,7 +314,9 @@ export const JobRequest = z
 		params: z.record(z.string(), z.unknown()).nullable().optional(),
 		outputs: z.partialRecord(OutputName, OutputTarget).optional(),
 		webhook: WebhookTarget.optional(),
-		authorization: AuthorizationRef.optional()
+		authorization: AuthorizationRef.optional(),
+		/** Planned in AudioKit, off in production: keep the outputs there. LabelKit doesn't set it. */
+		store_outputs: z.boolean().default(false).optional()
 	})
 	.superRefine((req, ctx) => {
 		const op = OPERATIONS[req.operation];
@@ -440,7 +463,10 @@ const AudioOutputFields = {
 	bit_depth: z.int().optional(),
 	bitrate_kbps: z.int().optional(),
 	sha256: Sha256,
-	size_bytes: z.int()
+	size_bytes: z.int(),
+	/** Planned in AudioKit: present only when the job ran with `store_outputs`. */
+	provider_file_id: z.string().optional(),
+	expires_at: z.string().optional()
 };
 const exactlyOneOfDepthOrBitrate = (o: { bit_depth?: number; bitrate_kbps?: number }) =>
 	(o.bit_depth === undefined) !== (o.bitrate_kbps === undefined);
@@ -456,6 +482,9 @@ export const PreviewAudioOutput = z
 export const StemOutput = z.strictObject({
 	sha256: Sha256,
 	size_bytes: z.int().min(1),
+	/** Planned in AudioKit: present only when the job ran with `store_outputs`. */
+	provider_file_id: z.string().optional(),
+	expires_at: z.string().optional(),
 	format: z.string().optional(),
 	content_type: z.string().optional(),
 	sample_rate: z.int().optional(),
