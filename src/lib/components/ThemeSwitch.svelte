@@ -1,34 +1,35 @@
 <script lang="ts">
-	// System / Light / Dark (labelkit 0038), as one small icon button that cycles through the
-	// three. The choice lives in this browser's localStorage under 'theme'; static/theme-init.js
-	// applies it before first paint, this control changes it after.
+	// Light / Dark / System (labelkit 0038, shared 0114), as one small icon button that cycles
+	// through the three. Light is what every visitor gets until they pick; only Dark and System
+	// are kept, in this browser's localStorage under 'theme'. static/theme-init.js applies the
+	// pick before first paint, this control changes it after.
 	import { onMount } from 'svelte';
 	import Monitor from '@lucide/svelte/icons/monitor';
 	import Sun from '@lucide/svelte/icons/sun';
 	import Moon from '@lucide/svelte/icons/moon';
 
-	type Choice = 'system' | 'light' | 'dark';
-	const order: Choice[] = ['system', 'light', 'dark'];
+	type Choice = 'light' | 'dark' | 'system';
+	const order: Choice[] = ['light', 'dark', 'system'];
 	const label: Record<Choice, string> = { system: 'System', light: 'Light', dark: 'Dark' };
-	let choice = $state<Choice>('system');
+	let choice = $state<Choice>('light');
 	const next = $derived(order[(order.indexOf(choice) + 1) % order.length]);
 
 	onMount(() => {
 		try {
 			const saved = localStorage.getItem('theme');
-			if (saved === 'light' || saved === 'dark') choice = saved;
+			if (saved === 'dark' || saved === 'system') choice = saved;
 		} catch {
-			// Storage blocked: stay on System.
+			// Storage blocked: stay on Light.
 		}
 	});
 
 	function pick(value: Choice) {
 		choice = value;
 		const root = document.documentElement;
-		if (value === 'system') delete root.dataset.theme;
+		if (value === 'light') delete root.dataset.theme;
 		else root.dataset.theme = value;
 		try {
-			if (value === 'system') localStorage.removeItem('theme');
+			if (value === 'light') localStorage.removeItem('theme');
 			else localStorage.setItem('theme', value);
 		} catch {
 			// Storage blocked: the choice lasts for this page only.

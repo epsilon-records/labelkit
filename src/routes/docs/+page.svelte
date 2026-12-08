@@ -121,7 +121,7 @@
 		gap: 1rem;
 		margin-block: 2.5rem;
 		padding: 1.5rem;
-		border: 1px solid var(--line);
+		border: var(--border-width) solid var(--line);
 		background: var(--surface);
 	}
 	.contents ul {
@@ -131,7 +131,7 @@
 		padding-left: 1.25rem;
 	}
 	.operation {
-		border-top: 1px solid var(--line);
+		border-top: var(--border-width) solid var(--line);
 		padding-block: 1.5rem 2rem;
 		scroll-margin-top: 1.5rem;
 	}
@@ -156,7 +156,7 @@
 	}
 	.definition {
 		margin-block: 0.75rem;
-		border: 1px solid var(--line);
+		border: var(--border-width) solid var(--line);
 		padding: 0.75rem 1rem;
 	}
 	summary {
@@ -169,14 +169,14 @@
 		overflow-wrap: anywhere;
 		padding: 1rem;
 		background: var(--surface);
-		border: 1px solid var(--line);
+		border: var(--border-width) solid var(--line);
 		font-size: 0.8rem;
 	}
 	code {
 		font-family: var(--mono);
 	}
 	footer {
-		border-top: 1px solid var(--line);
+		border-top: var(--border-width) solid var(--line);
 		margin-top: 2rem;
 		padding-top: 1.5rem;
 	}
