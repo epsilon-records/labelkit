@@ -182,9 +182,27 @@
 	<main id={page.data.landing ? undefined : 'content'} tabindex="-1">
 		{@render children()}
 	</main>
+
+	{#if !data.user && !page.data.landing}
+		<!-- Signed-out pages have no top bar, so the theme switch sits here (labelkit 0038). The
+		     landing page carries its own. -->
+		<footer class="signed-out">
+			<ThemeSwitch />
+		</footer>
+	{/if}
 </div>
 
 <style>
+	.signed-out {
+		display: flex;
+		justify-content: flex-end;
+		padding: 8px 48px 24px;
+	}
+	@media (max-width: 640px) {
+		.signed-out {
+			padding: 8px 20px 24px;
+		}
+	}
 	.topbar {
 		display: flex;
 		flex-wrap: wrap;
