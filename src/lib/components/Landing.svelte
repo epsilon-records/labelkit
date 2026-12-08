@@ -778,6 +778,10 @@
 		padding-top: 72px;
 		padding-bottom: 72px;
 	}
+	/* On the lime band the focus ring takes the band's own ink, in both themes. */
+	.final a:focus-visible {
+		outline-color: var(--on-accent);
+	}
 	.final h2 {
 		color: var(--on-accent);
 		font-size: clamp(26px, 3.5vw, 40px);
