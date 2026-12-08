@@ -49,6 +49,21 @@ describe('rateLimitFromError', () => {
 		expect(rateLimitFromError('LK429')).toBeNull();
 	});
 
+	it('leaves a malformed wait unmasked', () => {
+		const fraction = refusal(0);
+		fraction.message = 'rate_limited retry_after=1.5';
+		expect(rateLimitFromError(fraction)).toBeNull();
+		const huge = refusal(0);
+		huge.message = `rate_limited retry_after=${'9'.repeat(400)}`;
+		expect(rateLimitFromError(huge)).toBeNull();
+		const unsafe = refusal(0);
+		unsafe.message = 'rate_limited retry_after=99999999999999999999';
+		expect(rateLimitFromError(unsafe)).toBeNull();
+		const wrapped = refusal(0);
+		wrapped.message = 'xx rate_limited retry_after=5';
+		expect(rateLimitFromError(wrapped)).toBeNull();
+	});
+
 	it('survives a cause loop', () => {
 		const a: { code?: string; cause?: unknown } = {};
 		a.cause = a;

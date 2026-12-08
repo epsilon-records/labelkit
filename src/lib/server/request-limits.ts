@@ -5,14 +5,14 @@
  * `app.hit_rate_limit(bucket, max_hits, win)` (drizzle/0045_request_limits.sql). No per-process
  * counters. The numbers live here, in config, so they can be tuned without touching call sites.
  *
- * Invitations are enforced inside the database by a trigger on `org_invitations`, so the 20 a day
+ * Invitations are enforced inside the database by a trigger on `org_invitations`, so the 20 in 24 hours
  * per label holds whatever code inserts them; `invite_per_label_per_day` below must match the
  * literal in that trigger (the migration says so, and a new migration changes it). The other
  * numbers are recorded for the later limits (sign-in, uploads) that will call `app.hit_rate_limit`.
  */
 
 export const REQUEST_LIMITS = {
-	/** Invitations a label can send in a day (0061). Mirrored in the trigger of migration 0045. */
+	/** Invitations a label can send in 24 hours (0061). Mirrored in the trigger of migration 0045. */
 	invite_per_label_per_day: 20,
 	/** Sign-in and sign-up forms, per address, an hour (0061). Not wired yet. */
 	signin_per_address_per_hour: 5,
@@ -59,8 +59,9 @@ export function rateLimitFromError(error: unknown): RateLimitedError | null {
 	for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
 		const e = current as PgLike;
 		if (e.code === RATE_LIMIT_SQLSTATE && typeof e.message === 'string') {
-			const match = /retry_after=(\d+)/.exec(e.message);
-			if (match) return new RateLimitedError(Math.max(1, Number(match[1])));
+			const match = /^rate_limited retry_after=(\d+)$/.exec(e.message);
+			const seconds = match ? Number(match[1]) : NaN;
+			if (Number.isSafeInteger(seconds)) return new RateLimitedError(Math.max(1, seconds));
 		}
 		current = e.cause;
 	}
