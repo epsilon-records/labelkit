@@ -4,16 +4,16 @@
 
 	/** Mirrors the existing `.btn` look (44 px touch target, square, Plex 600) so pages can move over one by one. */
 	export const buttonVariants = tv({
-		base: 'inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 border font-sans font-semibold whitespace-nowrap no-underline transition-colors outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50',
+		base: 'inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-sm border-2 font-sans font-bold whitespace-nowrap no-underline transition-[translate,box-shadow,color] duration-100 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50',
 		variants: {
 			variant: {
 				default:
-					'border-border-strong bg-transparent text-foreground hover:border-foreground hover:text-strong',
+					'border-border-strong bg-surface text-foreground hover:text-strong shadow-hard hover:translate-x-[var(--shadow-x)] hover:translate-y-[var(--shadow-y)] hover:shadow-none',
 				primary:
-					'border-accent-border bg-accent font-bold text-on-accent hover:brightness-108 hover:text-on-accent',
+					'border-accent-border bg-accent text-on-accent hover:text-on-accent shadow-hard hover:translate-x-[var(--shadow-x)] hover:translate-y-[var(--shadow-y)] hover:shadow-none',
 				danger:
-					'border-border-strong bg-transparent text-danger hover:border-danger hover:text-danger',
-				ghost: 'border-transparent bg-transparent text-foreground hover:text-strong',
+					'border-border-strong bg-surface text-danger hover:text-danger shadow-hard hover:translate-x-[var(--shadow-x)] hover:translate-y-[var(--shadow-y)] hover:shadow-none',
+				ghost: 'border-transparent bg-transparent font-semibold text-foreground hover:text-strong',
 				/** Inline text action (the old `.linkish`): no box, no touch-target padding. */
 				link: 'border-0 bg-transparent font-normal text-muted hover:text-strong'
 			},
@@ -22,7 +22,15 @@
 				small: 'min-h-8 px-2.5 text-[13px]'
 			}
 		},
-		compoundVariants: [{ variant: 'link', class: 'min-h-0 px-0 text-[length:inherit]' }],
+		compoundVariants: [
+			{ variant: 'link', class: 'min-h-0 px-0 text-[length:inherit]' },
+			/* A small raised button sits on a 2 px shadow, like `.btn.small` (app.css). */
+			{
+				variant: ['default', 'primary', 'danger'],
+				size: 'small',
+				class: 'shadow-[2px_2px_0_0_var(--line-strong)] [--shadow-x:2px] [--shadow-y:2px]'
+			}
+		],
 		defaultVariants: { variant: 'default', size: 'default' }
 	});
 

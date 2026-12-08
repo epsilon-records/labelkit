@@ -191,7 +191,8 @@
 		align-items: stretch;
 		gap: 0 32px;
 		padding: 0 48px;
-		border-bottom: 1px solid var(--line);
+		border-bottom: var(--border-width) solid var(--line);
+		background: var(--surface);
 	}
 	@media (max-width: 640px) {
 		.topbar {
@@ -277,11 +278,13 @@
 			margin-left: auto;
 			min-height: 44px;
 			padding: 0 16px;
-			border: 1px solid var(--line-control);
-			background: transparent;
+			border: var(--border-width) solid var(--line-control);
+			border-radius: var(--radius-sm);
+			background: var(--surface);
+			box-shadow: var(--shadow);
 			color: var(--text);
 			font: inherit;
-			font-weight: 600;
+			font-weight: 700;
 			cursor: pointer;
 		}
 		.ready .brand {
@@ -309,7 +312,7 @@
 		}
 		.ready.menu-open nav a {
 			min-height: 44px;
-			border-top: 1px solid var(--line);
+			border-top: var(--border-width) solid var(--line);
 		}
 		.ready.menu-open nav a[aria-current='page'] {
 			box-shadow: inset 3px 0 0 var(--accent-ink, var(--accent));

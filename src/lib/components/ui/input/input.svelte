@@ -24,7 +24,7 @@
 	}: Props = $props();
 
 	const base =
-		'min-h-11 w-full min-w-0 rounded-none border border-input bg-surface px-3 font-sans text-[length:inherit] text-foreground placeholder:text-placeholder aria-invalid:border-destructive disabled:cursor-not-allowed disabled:opacity-50';
+		'min-h-11 w-full min-w-0 rounded-sm border-2 border-input bg-surface px-3 font-sans text-[length:inherit] text-foreground placeholder:text-placeholder aria-invalid:border-destructive disabled:cursor-not-allowed disabled:opacity-50';
 </script>
 
 {#if type === 'file'}

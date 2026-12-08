@@ -39,7 +39,7 @@
 		data-slot="native-select"
 		data-size={size}
 		class={cn(
-			'w-full min-w-0 cursor-pointer appearance-none rounded-none border border-input bg-surface font-sans text-[length:inherit] text-foreground aria-invalid:border-destructive disabled:cursor-not-allowed',
+			'w-full min-w-0 cursor-pointer appearance-none rounded-sm border-2 border-input bg-surface font-sans text-[length:inherit] text-foreground aria-invalid:border-destructive disabled:cursor-not-allowed',
 			size === 'sm' ? 'min-h-8 py-0 pr-8 pl-2.5 text-[13px]' : 'min-h-11 py-0 pr-10 pl-3',
 			className
 		)}
