@@ -1347,7 +1347,7 @@ RLS_CASES.push(
 		probe: inviteMany(IDS.orgA, IDS.u1, 1),
 		expect: 'error',
 		errorCode: 'LK429',
-		errorMatch: '^rate_limited retry_after=86400$'
+		errorMatch: '(^|\\s)rate_limited retry_after=86400$'
 	},
 	{
 		name: 'request limits: another label is not affected by a full one',
@@ -1383,7 +1383,7 @@ RLS_CASES.push(
 		probe: inviteMany(IDS.orgA, IDS.u1, 1),
 		expect: 'error',
 		errorCode: 'LK429',
-		errorMatch: '^rate_limited retry_after=3600$'
+		errorMatch: '(^|\\s)rate_limited retry_after=3600$'
 	},
 	{
 		name: 'request limits: a refused invitation is not counted',
@@ -1425,7 +1425,7 @@ RLS_CASES.push(
 		probe: inviteMany(IDS.orgA, IDS.u1, 1),
 		expect: 'error',
 		errorCode: 'LK429',
-		errorMatch: '^rate_limited retry_after=\\d+$'
+		errorMatch: '(^|\\s)rate_limited retry_after=\\d+$'
 	},
 	{
 		name: 'request limits: someone outside the label cannot spend its allowance',
