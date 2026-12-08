@@ -1304,3 +1304,86 @@ RLS_CASES.push(
 			'accept_org_invitation,authorize,complete_onboarding,create_api_key,create_org,has_role,is_member,is_member_of_org_as,keep_one_owner,purge_org,revoke_api_key'
 	}
 );
+
+// Approval inbox, step 1 (labelkit#281, migration 0046): a label's members read its proposed changes,
+// writers propose as themselves and only as pending, and nothing can update or delete one yet. Each
+// case seeds on the owner connection, then acts as the case's role and claim.
+const PROP = {
+	inA: '1d000000-0000-4000-8000-0000000000a1',
+	inB: '1e000000-0000-4000-8000-0000000000b1'
+};
+/** @param {string} claim */
+const proposals = (claim) => [
+	"SELECT set_config('role', 'postgres', true)",
+	`INSERT INTO proposed_changes (id, org_id, entity, entity_id, before, after, risk, proposed_by, proposed_by_kind) VALUES
+		('${PROP.inA}', '${IDS.orgA}', 'release', 'r-a', '{"title":"A"}', '{"title":"A2"}', 'low', '${IDS.u1}', 'user'),
+		('${PROP.inB}', '${IDS.orgB}', 'release', 'r-b', '{"title":"B"}', '{"title":"B2"}', 'low', '${IDS.u2}', 'user')`,
+	`SELECT set_config('role', 'labelkit_app', true), set_config('request.jwt.claim.sub', '${claim}', true)`
+];
+/** @type {(name: string, claim: string, probe: string, expect: string, extra?: object) => unknown} */
+const prop = (name, claim, probe, expect, extra = {}) =>
+	RLS_CASES.push({
+		name: `proposals: ${name}`,
+		role: 'labelkit_app',
+		claim,
+		setup: proposals(claim),
+		probe,
+		expect,
+		...extra
+	});
+/** @param {string} org @param {string} by @param {string} [more] */
+const propose = (org, by, more = '') =>
+	`INSERT INTO proposed_changes (org_id, entity, entity_id, before, after, risk, proposed_by, proposed_by_kind${more ? ', ' + more.split('=')[0] : ''})
+		VALUES ('${org}', 'release', 'r-new', '{"title":"x"}', '{"title":"y"}', 'low', '${by}', 'user'${more ? ', ' + more.split('=')[1] : ''})`;
+
+prop('an owner reads their own label only', IDS.u1, countAs('proposed_changes'), '1');
+prop('a viewer reads their label', IDS.u4, countAs('proposed_changes'), '1');
+prop('another label sees only its own', IDS.u2, countAs('proposed_changes'), '1');
+prop('an account in no label sees nothing', IDS.u3, countAs('proposed_changes'), '0');
+prop(
+	'a session pinned to one label sees that label only',
+	IDS.u7,
+	countAs('proposed_changes'),
+	'1',
+	{
+		pin: IDS.orgA
+	}
+);
+prop(
+	'an owner proposes in their label as themselves',
+	IDS.u1,
+	`WITH ins AS (${propose(IDS.orgA, IDS.u1)} RETURNING 1) SELECT count(*) FROM ins`,
+	'1'
+);
+prop('a viewer cannot propose', IDS.u4, propose(IDS.orgA, IDS.u4), 'error', { errorCode: '42501' });
+prop('no one proposes in another label', IDS.u1, propose(IDS.orgB, IDS.u1), 'error', {
+	errorCode: '42501'
+});
+prop('no one proposes as someone else', IDS.u1, propose(IDS.orgA, IDS.u2), 'error', {
+	errorCode: '42501'
+});
+prop(
+	'a proposal cannot be inserted already decided',
+	IDS.u1,
+	propose(IDS.orgA, IDS.u1, "status='accepted'"),
+	'error',
+	{ errorCode: '42501' }
+);
+prop(
+	'an owner cannot update a proposal yet',
+	IDS.u1,
+	`UPDATE proposed_changes SET status = 'accepted', decided_at = now(), decided_by = '${IDS.u1}'`,
+	'error',
+	{ errorCode: '42501' }
+);
+prop('an owner cannot delete a proposal', IDS.u1, 'DELETE FROM proposed_changes', 'error', {
+	errorCode: '42501'
+});
+RLS_CASES.push({
+	name: 'proposals: proposed_changes has row-level security enabled',
+	role: 'postgres',
+	claim: null,
+	probe:
+		"SELECT relrowsecurity::text FROM pg_class WHERE oid = 'public.proposed_changes'::regclass",
+	expect: 'true'
+});

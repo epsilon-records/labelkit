@@ -241,6 +241,50 @@ export const orgInvitations = pgTable(
 
 export type OrgInvitation = typeof orgInvitations.$inferSelect;
 
+export const proposalRiskEnum = pgEnum('proposal_risk', ['low', 'sensitive']);
+export const proposalStatusEnum = pgEnum('proposal_status', ['pending', 'accepted', 'rejected']);
+
+/**
+ * A change someone or something proposes to a catalogue record, held with its before and after until
+ * a member of the label decides (labelkit#281, knowledge labelkit 0055). Step 1: the table and who may
+ * read and propose. Nothing decides or applies a proposal yet, so rows stay `pending`.
+ *
+ * `before` and `after` are the changed fields only, as the manual edit path would receive them.
+ * `risk` is set by the server when the proposal is made: `sensitive` (rights, dates, delivery,
+ * money) always waits for a person; `low` may later be applied by a label's policy.
+ */
+export const proposedChanges = pgTable(
+	'proposed_changes',
+	{
+		id: uuid('id').primaryKey().$defaultFn(uuidv7),
+		orgId: uuid('org_id')
+			.notNull()
+			.references(() => orgs.id, { onDelete: 'cascade' }),
+		entity: text('entity').notNull(),
+		entityId: text('entity_id').notNull(),
+		before: jsonb('before').notNull(),
+		after: jsonb('after').notNull(),
+		risk: proposalRiskEnum('risk').notNull(),
+		status: proposalStatusEnum('status').notNull().default('pending'),
+		proposedBy: text('proposed_by').notNull(),
+		proposedByKind: actorKindEnum('proposed_by_kind').notNull(),
+		reason: text('reason'),
+		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+		decidedBy: uuid('decided_by'),
+		decidedAt: timestamp('decided_at', { withTimezone: true })
+	},
+	(t) => [
+		index('proposed_changes_org_status_idx').on(t.orgId, t.status, t.createdAt),
+		index('proposed_changes_entity_idx').on(t.orgId, t.entity, t.entityId),
+		check(
+			'proposed_changes_decided_consistent',
+			sql`(${t.status} = 'pending') = (${t.decidedAt} IS NULL AND ${t.decidedBy} IS NULL)`
+		)
+	]
+);
+
+export type ProposedChange = typeof proposedChanges.$inferSelect;
+
 /** Append-only. Written in the same transaction as the change it describes. */
 export const auditLog = pgTable(
 	'audit_log',
