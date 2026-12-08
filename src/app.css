@@ -641,8 +641,10 @@ dl.facts dt {
 	border-color: var(--danger);
 	color: var(--danger);
 }
+/* --surface-2 is the soft accent in light and a dark tint in dark, so the text colour reads on it
+   in both themes. --accent-soft itself stays pale in dark. */
 .alert.ok {
-	background: var(--accent-soft);
+	background: var(--surface-2);
 	color: var(--text);
 }
 .issues {
