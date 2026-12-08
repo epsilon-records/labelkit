@@ -72,6 +72,29 @@ function call(
 	});
 }
 const recordingBody = { title: 'New recording', isrc: 'USAAA2600001', duration: '03:00' };
+it('declares AI use when a recording is created, and a recording without one reads as not declared', async () => {
+	const plain = await (await call('recording', recordingBody)).json();
+	expect(plain.recording.ai_use).toBeNull();
+	expect(plain.recording.ai_use_parts).toEqual([]);
+	const declared = await call('recording', {
+		title: 'Declared',
+		isrc: 'USAAA2600002',
+		ai_use: 'partly',
+		ai_use_parts: ['vocals', 'post_production']
+	});
+	expect(declared.status).toBe(201);
+	const body = await declared.json();
+	expect(body.recording.ai_use).toBe('partly');
+	expect(body.recording.ai_use_parts).toEqual(['vocals', 'post_production']);
+	for (const bad of [
+		{ ai_use: 'yes' },
+		{ ai_use: 'none', ai_use_parts: ['vocals'] },
+		{ ai_use: 'partly', ai_use_parts: ['lyrics'] }
+	])
+		expect((await call('recording', { title: 'Bad', isrc: 'USAAA2600003', ...bad })).status).toBe(
+			400
+		);
+});
 it('creates each entity through the shared audited path, including a track on a release', async () => {
 	const releaseResponse = await call('release', {
 		title: 'New release',

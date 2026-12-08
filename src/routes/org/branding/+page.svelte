@@ -221,9 +221,9 @@
 		{:else}
 			<form method="POST" action="?/requestDomain" class="stack">
 				<Field.Field class="max-w-[480px]">
-					<Field.Label for="domain"
-						>{data.domain.active ? 'Move to another domain' : 'Domain'}</Field.Label
-					>
+					<Field.Label for="domain">
+						{data.domain.active ? 'Move to another domain' : 'Domain'}
+					</Field.Label>
 					<Input
 						id="domain"
 						name="domain"
@@ -277,7 +277,7 @@
 		width: 1.75rem;
 		height: 1.75rem;
 		border-radius: 0.375rem;
-		border: 1px solid var(--line);
+		border: var(--border-width) solid var(--line);
 		flex: none;
 	}
 	.icon {

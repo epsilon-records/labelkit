@@ -118,8 +118,10 @@
 				class="menu-toggle"
 				aria-expanded={menuOpen}
 				aria-controls="topbar-tray"
-				onclick={() => (menuOpen = !menuOpen)}>{menuOpen ? 'Close' : 'Menu'}</button
+				onclick={() => (menuOpen = !menuOpen)}
 			>
+				{menuOpen ? 'Close' : 'Menu'}
+			</button>
 			<div class="tray" id="topbar-tray">
 				{#if data.membership}
 					<nav aria-label="Main">
@@ -127,8 +129,10 @@
 							<a
 								href={item.href}
 								class="plain"
-								aria-current={isCurrent(item.href) ? 'page' : undefined}>{item.label}</a
+								aria-current={isCurrent(item.href) ? 'page' : undefined}
 							>
+								{item.label}
+							</a>
 						{/each}
 					</nav>
 				{/if}
@@ -187,7 +191,8 @@
 		align-items: stretch;
 		gap: 0 32px;
 		padding: 0 48px;
-		border-bottom: 1px solid var(--line);
+		border-bottom: var(--border-width) solid var(--line);
+		background: var(--surface);
 	}
 	@media (max-width: 640px) {
 		.topbar {
@@ -245,8 +250,12 @@
 		font-size: 13px;
 	}
 	/* 44 px touch floor (audit F-11) for the small controls in the bar. */
+	/* As flex boxes, so the link's text centres in its 44 px box like the button's does. */
 	.who :global(.linkish) {
+		display: inline-flex;
+		align-items: center;
 		min-height: 44px;
+		text-decoration: none;
 	}
 	/* Full-width skip target: draw the keyboard ring inside it so it stays on screen. */
 	main:focus-visible {
@@ -269,11 +278,13 @@
 			margin-left: auto;
 			min-height: 44px;
 			padding: 0 16px;
-			border: 1px solid var(--line-control);
-			background: transparent;
+			border: var(--border-width) solid var(--line-control);
+			border-radius: var(--radius-sm);
+			background: var(--surface);
+			box-shadow: var(--shadow);
 			color: var(--text);
 			font: inherit;
-			font-weight: 600;
+			font-weight: 700;
 			cursor: pointer;
 		}
 		.ready .brand {
@@ -301,7 +312,7 @@
 		}
 		.ready.menu-open nav a {
 			min-height: 44px;
-			border-top: 1px solid var(--line);
+			border-top: var(--border-width) solid var(--line);
 		}
 		.ready.menu-open nav a[aria-current='page'] {
 			box-shadow: inset 3px 0 0 var(--accent-ink, var(--accent));

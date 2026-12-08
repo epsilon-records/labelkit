@@ -144,6 +144,79 @@ describe('catalog edits', () => {
 		);
 	});
 
+	it('declares AI use on a recording, audits it, and never defaults to no AI', async () => {
+		const rec = await recording('ZZAA42285966');
+		expect(rec.aiUse).toBeNull();
+		expect(rec.aiUseParts).toEqual([]);
+		const form = (patch: Record<string, unknown>) => ({
+			title: rec.title,
+			versionTitle: '',
+			isrc: rec.isrc,
+			duration: '',
+			genre: '',
+			subgenre: '',
+			...patch
+		});
+		await updateRecording(
+			db,
+			ctx,
+			rec.id,
+			form({ aiUse: 'partly', aiUseParts: ['vocals', 'post_production'] }),
+			rec.updatedAt.toISOString()
+		);
+		const declared = await recording('ZZAA42285966');
+		expect(declared.aiUse).toBe('partly');
+		expect(declared.aiUseParts).toEqual(['vocals', 'post_production']);
+		const trail = await db.select().from(auditLog);
+		expect(JSON.stringify(trail.at(-1))).toContain('post_production');
+
+		// An edit that does not mention AI use leaves the declaration alone.
+		await updateRecording(
+			db,
+			ctx,
+			rec.id,
+			form({ genre: 'Dance' }),
+			declared.updatedAt.toISOString()
+		);
+		expect((await recording('ZZAA42285966')).aiUse).toBe('partly');
+
+		await rejects(
+			updateRecording(
+				db,
+				ctx,
+				rec.id,
+				form({ aiUse: 'none', aiUseParts: ['vocals'] }),
+				(await recording('ZZAA42285966')).updatedAt.toISOString()
+			),
+			'aiUseParts'
+		);
+
+		// An empty value clears it back to not declared.
+		await updateRecording(
+			db,
+			ctx,
+			rec.id,
+			form({ genre: 'Dance', aiUse: '' }),
+			(await recording('ZZAA42285966')).updatedAt.toISOString()
+		);
+		const cleared = await recording('ZZAA42285966');
+		expect(cleared.aiUse).toBeNull();
+		expect(cleared.aiUseParts).toEqual([]);
+	});
+
+	it('the database refuses AI parts without a partly or fully AI declaration', async () => {
+		const rec = await recording('ZZAA42285966');
+		await expect(
+			db
+				.update(recordings)
+				.set({ aiUseParts: ['vocals'] })
+				.where(eq(recordings.id, rec.id))
+		).rejects.toThrow();
+		await expect(
+			db.update(recordings).set({ aiUse: 'maybe' }).where(eq(recordings.id, rec.id))
+		).rejects.toThrow();
+	});
+
 	it('adds a pending credit, creating the artist, then approves it', async () => {
 		const rec = await recording('ZZAA12595068');
 		const credit = await addCredit(

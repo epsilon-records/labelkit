@@ -26,7 +26,7 @@
 		data-slot="checkbox-input"
 		bind:checked
 		bind:indeterminate
-		class="peer col-start-1 row-start-1 m-0 size-5 cursor-pointer appearance-none rounded-none border border-input bg-surface checked:border-accent-border checked:bg-primary indeterminate:border-accent-border indeterminate:bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive"
+		class="peer col-start-1 row-start-1 m-0 size-5 cursor-pointer appearance-none rounded-sm border-2 border-input bg-surface checked:border-accent-border checked:bg-primary indeterminate:border-accent-border indeterminate:bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive"
 		{...restProps}
 	/>
 	<svg
@@ -36,8 +36,10 @@
 		stroke="currentColor"
 		stroke-width="2.25"
 		stroke-linecap="square"
-		aria-hidden="true"><path d="M3 8.5l3.25 3.25L13 5" /></svg
+		aria-hidden="true"
 	>
+		<path d="M3 8.5l3.25 3.25L13 5" />
+	</svg>
 	<svg
 		class="pointer-events-none col-start-1 row-start-1 hidden size-3.5 place-self-center text-primary-foreground peer-indeterminate:block"
 		viewBox="0 0 16 16"
@@ -45,6 +47,8 @@
 		stroke="currentColor"
 		stroke-width="2.25"
 		stroke-linecap="square"
-		aria-hidden="true"><path d="M3.5 8h9" /></svg
+		aria-hidden="true"
 	>
+		<path d="M3.5 8h9" />
+	</svg>
 </span>

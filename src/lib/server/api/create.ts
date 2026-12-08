@@ -107,7 +107,16 @@ export function createEndpoint(operation: Operation) {
 								'subgenre'
 							]
 						: operation === 'recording'
-							? ['title', 'version_title', 'isrc', 'duration', 'genre', 'subgenre']
+							? [
+									'title',
+									'version_title',
+									'isrc',
+									'duration',
+									'genre',
+									'subgenre',
+									'ai_use',
+									'ai_use_parts'
+								]
 							: [
 									'mode',
 									'disc',
@@ -118,7 +127,9 @@ export function createEndpoint(operation: Operation) {
 									'isrc',
 									'duration',
 									'genre',
-									'subgenre'
+									'subgenre',
+									'ai_use',
+									'ai_use_parts'
 								];
 			for (const [key, value] of Object.entries(body)) {
 				if (!allowed.includes(key))

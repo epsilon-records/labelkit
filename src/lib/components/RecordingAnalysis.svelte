@@ -150,9 +150,9 @@
 							<span class="label">True peak</span>
 						</div>
 						<div class="figure">
-							<span class="value"
-								>{num(rec(card.result).loudness_range_lu)?.toFixed(1) ?? '—'} LU</span
-							>
+							<span class="value">
+								{num(rec(card.result).loudness_range_lu)?.toFixed(1) ?? '—'} LU
+							</span>
 							<span class="label">Range</span>
 						</div>
 					</div>
@@ -284,14 +284,14 @@
 	.analysis {
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-		border-top: 1px solid var(--line-strong);
+		border-top: var(--border-width) solid var(--line-strong);
 	}
 	.card {
 		display: flex;
 		flex-direction: column;
 		gap: 12px;
 		padding: 20px 24px 20px 0;
-		border-bottom: 1px solid var(--line);
+		border-bottom: var(--border-width) solid var(--line);
 		min-width: 0;
 	}
 	.card-head {

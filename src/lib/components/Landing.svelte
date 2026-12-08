@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import ThemeSwitch from '#lib/components/ThemeSwitch.svelte';
 	// LabelKit's public homepage at / on LabelKit's own hosts (see #lib/server/landing.ts).
 	// Copy only claims what ships today; store delivery, statements, payouts, the white-label
 	// portal and the public API are marked "Soon" until they exist (gap analysis, EPSILON-128).
@@ -137,8 +138,10 @@
 				class="menu-toggle"
 				aria-expanded={menuOpen}
 				aria-controls="landing-nav"
-				onclick={() => (menuOpen = !menuOpen)}>{menuOpen ? 'Close' : 'Menu'}</button
+				onclick={() => (menuOpen = !menuOpen)}
 			>
+				{menuOpen ? 'Close' : 'Menu'}
+			</button>
 			<!-- Closes the menu after a link is followed; the links themselves handle keys. -->
 			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 			<nav
@@ -234,7 +237,7 @@
 					{#each today as item (item)}<li>{item}</li>{/each}
 				</ul>
 				<ul class="soon">
-					{#each soon as item (item)}<li>{item} <span class="tag">Soon</span></li>{/each}
+					{#each soon as item (item)}<li>{item} <span class="soon-tag">Soon</span></li>{/each}
 				</ul>
 			</div>
 		</section>
@@ -288,9 +291,12 @@
 	<footer class="wrap">
 		<span>© 2015–2026 Epsilon Records · Amsterdam</span>
 		<span class="links">
+			<a href="/docs">API docs</a>
 			<a href="/privacy">Privacy</a>
 			<a href="/terms">Terms</a>
 			<a href="https://epsilonrecords.com">Epsilon Records</a>
+			<!-- Light, Dark or System (shared 0114): the signed-in bar has the same switch. -->
+			<ThemeSwitch />
 		</span>
 	</footer>
 </div>
@@ -306,12 +312,11 @@
 	.landing-body:focus:not(:focus-visible) {
 		outline: none;
 	}
+	/* The landing page takes the theme like every other page (shared 0114): light by default,
+	   colours from the tokens in app.css. */
 	.landing {
-		--lime: #c6f432;
-		--bg: #0e0f11;
-		--line: #2c3036;
 		background: var(--bg);
-		color: #e8eaed;
+		color: var(--text);
 		min-height: 100vh;
 		font-size: 16px;
 		line-height: 1.55;
@@ -333,11 +338,11 @@
 		}
 	}
 	header {
-		border-bottom: 1px solid var(--line);
+		border-bottom: var(--border-width) solid var(--line);
 		position: sticky;
 		top: 0;
 		z-index: 5;
-		background: var(--bg);
+		background: var(--surface);
 	}
 	/* Not .bar: app.css uses that name for 4 px progress bars, which collapsed this row. */
 	.masthead {
@@ -357,7 +362,7 @@
 		font-size: 18px;
 	}
 	.logo svg {
-		color: var(--lime);
+		color: var(--text);
 	}
 	.by,
 	.mono,
@@ -366,12 +371,12 @@
 	.sample-head,
 	dt,
 	.tag {
-		font-family: var(--mono, 'IBM Plex Mono', monospace);
+		font-family: var(--mono);
 	}
 	.by {
 		font-size: 12px;
 		font-weight: 400;
-		color: #a6abb3;
+		color: var(--muted);
 	}
 	nav {
 		display: flex;
@@ -379,7 +384,7 @@
 		align-items: center;
 		gap: 8px 24px;
 		font-size: 15px;
-		color: #c5c9cf;
+		color: var(--soft);
 	}
 	nav a {
 		/* 44 px touch floor (audit F-11). */
@@ -388,7 +393,10 @@
 		min-height: 44px;
 	}
 	nav a:hover {
-		color: #fff;
+		color: var(--text-strong);
+		text-decoration: underline;
+		text-decoration-thickness: 2px;
+		text-underline-offset: 4px;
 	}
 	.menu-toggle {
 		display: none;
@@ -407,8 +415,8 @@
 			left: 0;
 			right: 0;
 			padding: 0 32px 12px;
-			background: var(--bg);
-			border-bottom: 1px solid var(--line);
+			background: var(--surface);
+			border-bottom: var(--border-width) solid var(--line);
 			/* The header is sticky, so on a very short screen the links must scroll inside it. */
 			max-height: calc(100vh - 77px);
 			max-height: calc(100dvh - 77px);
@@ -419,11 +427,13 @@
 			align-items: center;
 			min-height: 44px;
 			padding: 0 16px;
-			border: 1px solid var(--line-control, #646a73);
-			background: transparent;
+			border: var(--border-width) solid var(--line-control);
+			border-radius: var(--radius-sm);
+			background: var(--surface);
+			box-shadow: var(--shadow);
 			color: var(--text);
 			font: inherit;
-			font-weight: 600;
+			font-weight: 700;
 			cursor: pointer;
 		}
 		.ready nav {
@@ -442,7 +452,7 @@
 			overflow-y: auto;
 		}
 		.ready nav a {
-			border-top: 1px solid var(--line);
+			border-top: var(--border-width) solid var(--line);
 		}
 		.ready nav a.cta {
 			justify-content: center;
@@ -470,14 +480,36 @@
 		min-height: 44px;
 		padding: 10px 16px;
 		box-sizing: border-box;
-		font-weight: 600;
+		font-weight: 700;
+		/* Buttons sit on a hard shadow and move into it on hover. */
+		border: var(--border-width) solid var(--line);
+		border-radius: var(--radius-sm);
+		box-shadow: var(--shadow);
+		transition:
+			translate 100ms,
+			box-shadow 100ms;
+	}
+	.cta:hover,
+	.ghost:hover,
+	.dark:hover {
+		translate: var(--shadow-x) var(--shadow-y);
+		box-shadow: none;
+		text-decoration: none;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.cta,
+		.ghost,
+		.dark {
+			transition: none;
+		}
 	}
 	.landing .cta {
-		background: var(--lime);
-		color: var(--bg);
+		background: var(--accent);
+		color: var(--on-accent);
 	}
 	.ghost {
-		border: 1px solid var(--line);
+		background: var(--surface);
+		border-color: var(--line-control);
 	}
 	.big {
 		padding: 14px 22px;
@@ -497,8 +529,15 @@
 		flex-direction: column;
 		gap: 24px;
 	}
+	/* A lime chip under black ink: the accent is never text (shared 0114). */
 	.kicker {
-		color: var(--lime);
+		align-self: flex-start;
+		width: fit-content;
+		padding: 2px 10px;
+		background: var(--accent);
+		color: var(--on-accent);
+		border: var(--border-width) solid var(--line);
+		border-radius: var(--radius-sm);
 		font-size: 13px;
 		text-transform: uppercase;
 		letter-spacing: 0.08em;
@@ -509,11 +548,11 @@
 		line-height: 1.05;
 		letter-spacing: -0.02em;
 		margin: 0;
-		color: #fff;
+		color: var(--text-strong);
 	}
 	.lede {
 		font-size: 19px;
-		color: #c5c9cf;
+		color: var(--soft);
 		max-width: 38em;
 		margin: 0;
 	}
@@ -524,23 +563,26 @@
 	}
 	.note,
 	.dim {
-		color: #a6abb3;
+		color: var(--muted);
 		font-size: 14px;
 		margin: 0;
 	}
 	.sample {
 		flex: 1 1 360px;
 		margin: 0;
-		border: 1px solid var(--line);
-		background: #131519;
+		border: var(--border-width) solid var(--line);
+		border-radius: var(--radius-sm);
+		background: var(--surface);
+		box-shadow: var(--shadow);
+		overflow: hidden;
 	}
 	.sample-head {
 		display: flex;
 		justify-content: space-between;
 		padding: 12px 16px;
-		border-bottom: 1px solid var(--line);
+		border-bottom: var(--border-width) solid var(--line);
 		font-size: 12px;
-		color: #a6abb3;
+		color: var(--muted);
 	}
 	.sample-body {
 		padding: 20px;
@@ -554,10 +596,15 @@
 	.title {
 		font-size: 22px;
 		font-weight: 600;
-		color: #fff;
+		color: var(--text-strong);
 	}
 	.ok {
-		color: var(--lime);
+		width: fit-content;
+		padding: 0 8px;
+		background: var(--accent);
+		color: var(--on-accent);
+		border: var(--border-width) solid var(--line);
+		border-radius: var(--radius-sm);
 		font-size: 14px;
 	}
 	.sample dl {
@@ -568,7 +615,7 @@
 	}
 	dt {
 		font-size: 11px;
-		color: #a6abb3;
+		color: var(--muted);
 		text-transform: uppercase;
 	}
 	dd {
@@ -583,13 +630,13 @@
 		display: flex;
 		justify-content: space-between;
 		padding: 8px 0;
-		border-top: 1px solid var(--line);
+		border-top: var(--border-width) solid var(--line);
 		font-size: 14px;
 	}
 	.band {
-		border-top: 1px solid var(--line);
-		border-bottom: 1px solid var(--line);
-		background: #131519;
+		border-top: var(--border-width) solid var(--line);
+		border-bottom: var(--border-width) solid var(--line);
+		background: var(--surface-2);
 	}
 	.pillars {
 		display: grid;
@@ -599,16 +646,21 @@
 		padding-bottom: 64px;
 	}
 	.num {
-		color: var(--lime);
-		margin: 0 0 8px;
+		width: fit-content;
+		padding: 2px 10px;
+		background: var(--accent);
+		color: var(--on-accent);
+		border: var(--border-width) solid var(--line);
+		border-radius: var(--radius-sm);
+		margin: 0 0 12px;
 	}
 	h2 {
 		margin: 0 0 8px;
 		font-size: 22px;
-		color: #fff;
+		color: var(--text-strong);
 	}
 	.pillars p:not(.num) {
-		color: #c5c9cf;
+		color: var(--soft);
 		margin: 0;
 	}
 	.section {
@@ -633,17 +685,20 @@
 	}
 	.lists li {
 		padding: 12px 0;
-		border-top: 1px solid var(--line);
+		border-top: var(--border-width) solid var(--line);
 	}
 	.soon li {
-		color: #a6abb3;
+		color: var(--muted);
 	}
-	.tag {
+	/* Not the global .tag: that one fills with the accent, which hid this lime text. */
+	.soon-tag {
 		font-size: 11px;
-		border: 1px solid var(--line);
+		border: var(--border-width) solid var(--line);
 		padding: 2px 6px;
 		margin-left: 6px;
-		color: var(--lime);
+		border-radius: var(--radius-sm);
+		background: var(--surface);
+		color: var(--text);
 	}
 	#pricing .wrap {
 		padding-top: 96px;
@@ -656,8 +711,10 @@
 		margin-bottom: 16px;
 	}
 	.plans article {
-		border: 1px solid var(--line);
-		background: var(--bg);
+		border: var(--border-width) solid var(--line);
+		border-radius: var(--radius-sm);
+		background: var(--surface);
+		box-shadow: var(--shadow);
 		padding: 28px;
 		display: flex;
 		flex-direction: column;
@@ -665,26 +722,26 @@
 		align-items: flex-start;
 	}
 	.plans .featured {
-		border-color: var(--lime);
+		background: var(--surface-2);
 	}
 	h3 {
 		margin: 0;
 		font-size: 20px;
-		color: #fff;
+		color: var(--text-strong);
 	}
 	.price {
 		font-size: 40px;
 		font-weight: 700;
-		color: #fff;
+		color: var(--text-strong);
 		margin: 12px 0 0;
 	}
 	.price span {
 		font-size: 16px;
 		font-weight: 400;
-		color: #a6abb3;
+		color: var(--muted);
 	}
 	.soon-price {
-		color: #a6abb3;
+		color: var(--muted);
 	}
 	.plans a {
 		margin-top: 16px;
@@ -700,15 +757,17 @@
 		font-size: 18px;
 		font-weight: 600;
 		text-transform: none;
-		color: #fff;
+		color: var(--text-strong);
 		margin-bottom: 6px;
 	}
 	.faq dd {
-		color: #c5c9cf;
+		color: var(--soft);
 	}
 	.final {
-		background: var(--lime);
-		color: var(--bg);
+		background: var(--accent);
+		color: var(--on-accent);
+		border-top: var(--border-width) solid var(--line);
+		border-bottom: var(--border-width) solid var(--line);
 	}
 	.final .wrap {
 		display: flex;
@@ -719,18 +778,25 @@
 		padding-top: 72px;
 		padding-bottom: 72px;
 	}
+	/* On the lime band the focus ring takes the band's own ink, in both themes. */
+	.final a:focus-visible {
+		outline-color: var(--on-accent);
+	}
 	.final h2 {
-		color: var(--bg);
+		color: var(--on-accent);
 		font-size: clamp(26px, 3.5vw, 40px);
 		margin: 0;
 	}
+	/* The button on the lime band: white under black ink in light, the dark surface in dark. */
 	.landing .dark {
-		background: var(--bg);
-		color: #fff;
+		background: var(--surface);
+		color: var(--text);
 	}
 	.links {
 		display: flex;
-		gap: 20px;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0 20px;
 	}
 	.links a {
 		display: inline-flex;
@@ -745,6 +811,6 @@
 		padding-top: 32px;
 		padding-bottom: 32px;
 		font-size: 14px;
-		color: #a6abb3;
+		color: var(--muted);
 	}
 </style>

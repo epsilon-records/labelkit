@@ -138,6 +138,68 @@ export const orgAuthSenders = pgTable(
 
 export type OrgAuthSender = typeof orgAuthSenders.$inferSelect;
 
+const HOST_FORMAT = String.raw`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`;
+const HASH_FORMAT = '^[0-9a-f]{64}$';
+
+/**
+ * A person's session on one label's own domain (knowledge labelkit 0051, 0054): it reaches that
+ * label and no other. The id is never stored, only its SHA-256, so a dump of this table holds no
+ * usable cookie. `expiresAt` is the absolute end (30 days); the session also ends after 7 days
+ * without use (`lastUsedAt`). RLS is on with no policy and no role but the owner has rights
+ * (migration 0039): only label-session.ts reads or writes it, on the owner connection.
+ */
+export const labelSessions = pgTable(
+	'label_sessions',
+	{
+		idHash: text('id_hash').primaryKey(),
+		userId: uuid('user_id').notNull(),
+		orgId: uuid('org_id')
+			.notNull()
+			.references(() => orgs.id, { onDelete: 'cascade' }),
+		/** The label's custom domain this session belongs to; lowercase, no port. */
+		host: text('host').notNull(),
+		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+		lastUsedAt: timestamp('last_used_at', { withTimezone: true }).notNull().defaultNow(),
+		expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+		revokedAt: timestamp('revoked_at', { withTimezone: true })
+	},
+	(t) => [
+		index('label_sessions_user_idx').on(t.userId),
+		index('label_sessions_org_idx').on(t.orgId),
+		index('label_sessions_host_idx').on(t.host),
+		index('label_sessions_expires_idx').on(t.expiresAt),
+		check('label_sessions_id_hash_format', sql`${t.idHash} ~ '${sql.raw(HASH_FORMAT)}'`),
+		check('label_sessions_host_format', sql`${t.host} ~ '${sql.raw(HOST_FORMAT)}'`)
+	]
+);
+
+/**
+ * The one-time ticket labelkit.co hands to a label's domain after sign-in: valid for 60 seconds,
+ * exchanged once for a label session. Only the ticket's SHA-256 is stored. Same access as
+ * label_sessions: no role but the owner.
+ */
+export const labelHandoffs = pgTable(
+	'label_handoffs',
+	{
+		ticketHash: text('ticket_hash').primaryKey(),
+		userId: uuid('user_id').notNull(),
+		orgId: uuid('org_id')
+			.notNull()
+			.references(() => orgs.id, { onDelete: 'cascade' }),
+		host: text('host').notNull(),
+		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+		expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+		usedAt: timestamp('used_at', { withTimezone: true })
+	},
+	(t) => [
+		index('label_handoffs_expires_idx').on(t.expiresAt),
+		check('label_handoffs_ticket_hash_format', sql`${t.ticketHash} ~ '${sql.raw(HASH_FORMAT)}'`),
+		check('label_handoffs_host_format', sql`${t.host} ~ '${sql.raw(HOST_FORMAT)}'`)
+	]
+);
+
+export type LabelSession = typeof labelSessions.$inferSelect;
+
 export const memberships = pgTable(
 	'memberships',
 	{
@@ -152,6 +214,32 @@ export const memberships = pgTable(
 	},
 	(t) => [primaryKey({ columns: [t.orgId, t.userId] }), index('memberships_user_idx').on(t.userId)]
 );
+
+/**
+ * A pending invitation to join a label (migration 0044, labelkit#288). It is not a membership: the
+ * invited account accepts or declines through app.accept_org_invitation / app.decline_org_invitation.
+ * One row per (org, account); never an `agent`, which is created directly with an API key.
+ */
+export const orgInvitations = pgTable(
+	'org_invitations',
+	{
+		id: uuid('id').primaryKey().defaultRandom(),
+		orgId: uuid('org_id')
+			.notNull()
+			.references(() => orgs.id, { onDelete: 'cascade' }),
+		userId: uuid('user_id').notNull(),
+		role: roleEnum('role').notNull(),
+		invitedBy: uuid('invited_by').notNull(),
+		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+	},
+	(t) => [
+		unique('org_invitations_org_user_key').on(t.orgId, t.userId),
+		index('org_invitations_user_idx').on(t.userId),
+		check('org_invitations_not_agent', sql`${t.role} <> 'agent'`)
+	]
+);
+
+export type OrgInvitation = typeof orgInvitations.$inferSelect;
 
 /** Append-only. Written in the same transaction as the change it describes. */
 export const auditLog = pgTable(
@@ -249,6 +337,12 @@ export const recordings = pgTable(
 		durationMs: integer('duration_ms'),
 		genre: text('genre'),
 		subgenre: text('subgenre'),
+		/** The label's own generative-AI declaration (shared 0110). Null means not declared, never "no AI". */
+		aiUse: text('ai_use'),
+		aiUseParts: text('ai_use_parts')
+			.array()
+			.notNull()
+			.default(sql`'{}'::text[]`),
 		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 		updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 	},
@@ -257,7 +351,17 @@ export const recordings = pgTable(
 		unique('recordings_org_id_key').on(t.orgId, t.id),
 		// Same rules as identifiers.ts; the app validates first, the database is the backstop.
 		check('recordings_isrc_format', sql`${t.isrc} ~ '^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$'`),
-		check('recordings_duration_positive', sql`${t.durationMs} IS NULL OR ${t.durationMs} > 0`)
+		check('recordings_duration_positive', sql`${t.durationMs} IS NULL OR ${t.durationMs} > 0`),
+		check(
+			'recordings_ai_use_values',
+			sql`${t.aiUse} IS NULL OR ${t.aiUse} IN ('none', 'partly', 'all')`
+		),
+		// Parts say where AI was used, so they only make sense for a partly or fully AI recording.
+		check(
+			'recordings_ai_use_parts_values',
+			sql`${t.aiUseParts} <@ ARRAY['vocals', 'instruments', 'post_production']::text[]
+				AND (COALESCE(${t.aiUse} IN ('partly', 'all'), false) OR cardinality(${t.aiUseParts}) = 0)`
+		)
 	]
 );
 
