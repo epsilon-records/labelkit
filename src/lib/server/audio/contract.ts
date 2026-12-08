@@ -132,18 +132,39 @@ export const Capability = z.strictObject({
 });
 export type Capability = z.infer<typeof Capability>;
 
-export const Capabilities = z.strictObject({ operations: z.array(Capability) });
+export const Capabilities = z.strictObject({
+	operations: z.array(Capability),
+	/** Planned. `true`: this instance accepts `/v1/files` and `store_outputs`. */
+	stored_files: z.boolean().optional()
+});
 export type Capabilities = z.infer<typeof Capabilities>;
 
 // --- Requests -------------------------------------------------------------------------
 
-export const InputFile = z.object({
-	/** Signed GET URL. Never logged. */
-	url: HttpsUrl,
-	sha256: Sha256,
-	/** Original filename, used only as a format hint. */
-	filename: z.string().nullable().optional()
-});
+/** A file stored with AudioKit (planned): a `ready` file from `POST /v1/files` or a stored output. */
+export const ProviderFileId = z.uuid();
+
+/**
+ * Either a signed link (`url` and `sha256`) or a stored file (`provider_file_id`, with `sha256`
+ * optional). LabelKit only submits links.
+ */
+export const InputFile = z
+	.object({
+		/** Signed GET URL. Never logged. */
+		url: HttpsUrl.optional(),
+		sha256: Sha256.optional(),
+		provider_file_id: ProviderFileId.optional(),
+		/** Original filename, used only as a format hint. */
+		filename: z.string().nullable().optional()
+	})
+	.superRefine((f, ctx) => {
+		if (f.provider_file_id !== undefined) {
+			if (f.url !== undefined)
+				ctx.addIssue({ code: 'custom', message: 'give url or provider_file_id, not both' });
+		} else if (f.url === undefined || f.sha256 === undefined) {
+			ctx.addIssue({ code: 'custom', message: 'url and sha256 are required' });
+		}
+	});
 export type InputFile = z.infer<typeof InputFile>;
 
 /** A signed PUT URL, plus any headers its signature needs (not Content-Type/Length). */
@@ -292,6 +313,8 @@ export const JobRequest = z
 		input: InputFile,
 		params: z.record(z.string(), z.unknown()).nullable().optional(),
 		outputs: z.partialRecord(OutputName, OutputTarget).optional(),
+		/** Planned: keep the outputs with AudioKit instead of uploading them to `outputs`. */
+		store_outputs: z.boolean().default(false).optional(),
 		webhook: WebhookTarget.optional(),
 		authorization: AuthorizationRef.optional()
 	})
@@ -309,6 +332,22 @@ export const JobRequest = z
 			for (const issue of parsed.error?.issues ?? [])
 				ctx.addIssue({ code: 'custom', path: ['params', ...issue.path], message: issue.message });
 		}
+		// `false` is the default and parses the same as leaving it out.
+		if (op.outputs.length === 0 && req.store_outputs === true)
+			ctx.addIssue({
+				code: 'custom',
+				path: ['store_outputs'],
+				message: `${req.operation} writes no files`
+			});
+		if (req.store_outputs === true && op.outputs.length > 0) {
+			if (req.outputs !== undefined)
+				ctx.addIssue({
+					code: 'custom',
+					path: ['outputs'],
+					message: 'give outputs or store_outputs, not both'
+				});
+			return;
+		}
 		const given = Object.keys(req.outputs ?? {}).sort();
 		const wanted = [...op.outputs].sort();
 		if (given.join() !== wanted.join())
@@ -319,6 +358,57 @@ export const JobRequest = z
 			});
 	});
 export type JobRequest = z.infer<typeof JobRequest>;
+
+// --- Stored files (planned) -----------------------------------------------------------
+
+export const FileId = z
+	.string()
+	.regex(/^[!-~]{1,200}$/, '1-200 printable ASCII characters, no spaces');
+
+export const CreateFileRequest = z.strictObject({
+	file_id: FileId,
+	filename: z.string().min(1).max(255).nullable().optional(),
+	size_bytes: z.int().min(1),
+	sha256: Sha256
+});
+export type CreateFileRequest = z.infer<typeof CreateFileRequest>;
+
+export const FileKind = z.enum(['input', 'output']);
+export const FileStatus = z.enum(['pending', 'ready']);
+
+export const UploadTarget = z.strictObject({
+	method: z.literal('PUT'),
+	url: HttpsUrl,
+	headers: z.record(z.string(), z.string()).optional(),
+	expires_at: z.iso.datetime({ offset: true })
+});
+
+export const File = z.strictObject({
+	provider_file_id: ProviderFileId,
+	file_id: z.string().optional(),
+	kind: FileKind,
+	status: FileStatus,
+	filename: z.string().nullable().optional(),
+	content_type: z.string().nullable().optional(),
+	size_bytes: z.int().min(1),
+	sha256: Sha256,
+	provider_job_id: z.uuid().optional(),
+	output_name: OutputName.optional(),
+	created_at: z.iso.datetime({ offset: true }),
+	expires_at: z.iso.datetime({ offset: true }),
+	upload: UploadTarget.optional()
+});
+export type File = z.infer<typeof File>;
+
+export const FileDownload = z.strictObject({
+	url: HttpsUrl,
+	expires_at: z.iso.datetime({ offset: true }),
+	filename: z.string().nullable().optional(),
+	content_type: z.string().nullable().optional(),
+	size_bytes: z.int().min(1),
+	sha256: Sha256
+});
+export type FileDownload = z.infer<typeof FileDownload>;
 
 // --- Results --------------------------------------------------------------------------
 
@@ -440,7 +530,11 @@ const AudioOutputFields = {
 	bit_depth: z.int().optional(),
 	bitrate_kbps: z.int().optional(),
 	sha256: Sha256,
-	size_bytes: z.int()
+	size_bytes: z.int(),
+	/** Planned: present when the job ran with `store_outputs`. */
+	provider_file_id: ProviderFileId.optional(),
+	/** Planned: with `provider_file_id`, when the stored output is deleted. */
+	expires_at: z.iso.datetime({ offset: true }).optional()
 };
 const exactlyOneOfDepthOrBitrate = (o: { bit_depth?: number; bitrate_kbps?: number }) =>
 	(o.bit_depth === undefined) !== (o.bitrate_kbps === undefined);
@@ -456,6 +550,8 @@ export const PreviewAudioOutput = z
 export const StemOutput = z.strictObject({
 	sha256: Sha256,
 	size_bytes: z.int().min(1),
+	provider_file_id: ProviderFileId.optional(),
+	expires_at: z.iso.datetime({ offset: true }).optional(),
 	format: z.string().optional(),
 	content_type: z.string().optional(),
 	sample_rate: z.int().optional(),

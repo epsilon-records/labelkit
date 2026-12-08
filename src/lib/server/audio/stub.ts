@@ -111,7 +111,7 @@ export class StubProvider implements AudioProvider {
 			status: 'succeeded',
 			result,
 			provenance: {
-				input_sha256: stored.request.input.sha256.toLowerCase(),
+				input_sha256: inputSha256(stored.request.input.sha256),
 				audiokit_version: this.version,
 				operation: stored.request.operation,
 				params: stored.request.params ?? {}
@@ -157,4 +157,10 @@ export class StubProvider implements AudioProvider {
 		if (!stored) throw new AudioProviderError('not_found');
 		return stored;
 	}
+}
+
+/** The stub only models linked inputs, which always carry a sha256. */
+function inputSha256(sha256: string | undefined): string {
+	if (!sha256) throw new Error('the stub only supports inputs given as url and sha256');
+	return sha256.toLowerCase();
 }
