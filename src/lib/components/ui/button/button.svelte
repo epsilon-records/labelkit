@@ -2,7 +2,7 @@
 	import type { HTMLAnchorAttributes, HTMLButtonAttributes } from 'svelte/elements';
 	import { tv, type VariantProps } from 'tailwind-variants';
 
-	/** Mirrors the existing `.btn` look (44 px touch target, square, Plex 600) so pages can move over one by one. */
+	/** Mirrors the `.btn` look in app.css (44 px touch target, 5 px corners, a 2 px border and a hard shadow the button moves into on hover) so pages can move over one by one. */
 	export const buttonVariants = tv({
 		base: 'inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-sm border-2 font-sans font-bold whitespace-nowrap no-underline transition-[translate,box-shadow,color] duration-100 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50',
 		variants: {
