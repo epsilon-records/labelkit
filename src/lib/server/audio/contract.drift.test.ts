@@ -284,7 +284,12 @@ describe.skipIf(!spec)('contract.ts matches AudioKit’s openapi.yaml', () => {
 			'ClientErased',
 			// GET /v1/ready (AudioKit #44, EPSILON-105): a readiness probe for monitoring.
 			// LabelKit doesn't call it.
-			'Ready'
+			'Ready',
+			// The stored files API (/v1/files): planned in AudioKit and off in production. LabelKit
+			// sends signed links and doesn't call it. The fields it adds to the schemas LabelKit
+			// does use (provider_file_id, expires_at, store_outputs) are checked through those.
+			...['FileId', 'CreateFileRequest', 'FileKind', 'FileStatus', 'UploadTarget', 'File'],
+			'FileDownload'
 		]);
 		const missing = Object.keys(schemas).filter((n) => !(n in PAIRS) && !ignored.has(n));
 		expect(missing, 'new components in openapi.yaml need a counterpart in contract.ts').toEqual([]);

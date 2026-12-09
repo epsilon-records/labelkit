@@ -277,7 +277,7 @@
 		width: 1.75rem;
 		height: 1.75rem;
 		border-radius: 0.375rem;
-		border: 1px solid var(--line);
+		border: var(--border-width) solid var(--line);
 		flex: none;
 	}
 	.icon {

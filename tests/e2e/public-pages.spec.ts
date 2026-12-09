@@ -35,3 +35,16 @@ for (const { path, heading } of pages) {
 		expect(errors).toEqual([]);
 	});
 }
+
+// Every page offers the theme switch, signed out as well: the landing page in its own footer, the
+// other public pages in the root layout's.
+for (const { path } of pages) {
+	test(`${path} has one theme switch, and it switches to dark`, async ({ page }) => {
+		await page.goto(path);
+		await page.waitForLoadState('networkidle');
+		const theme = page.getByRole('button', { name: /^Theme: / });
+		await expect(theme).toHaveCount(1);
+		await theme.click();
+		await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+	});
+}
