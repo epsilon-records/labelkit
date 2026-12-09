@@ -16,23 +16,24 @@ describe('ThemeSwitch', () => {
 		delete root.dataset.theme;
 	});
 
-	it('cycles through System, Light, Dark and back to System', async () => {
+	it('starts on Light and cycles through Dark, System and back to Light', async () => {
 		render(ThemeSwitch);
 
-		const systemName = 'Theme: System. Switch to Light';
 		const lightName = 'Theme: Light. Switch to Dark';
 		const darkName = 'Theme: Dark. Switch to System';
+		const systemName = 'Theme: System. Switch to Light';
 
-		await fireEvent.click(screen.getByRole('button', { name: systemName }));
-		expect(root.dataset.theme).toBe('light');
-		expect(localStorage.getItem('theme')).toBe('light');
-
+		// Light is the default: nothing on <html>, nothing stored (shared 0114).
 		await fireEvent.click(screen.getByRole('button', { name: lightName }));
 		expect(root.dataset.theme).toBe('dark');
 		expect(localStorage.getItem('theme')).toBe('dark');
 
 		await fireEvent.click(screen.getByRole('button', { name: darkName }));
-		expect(screen.getByRole('button', { name: systemName })).toBeDefined();
+		expect(root.dataset.theme).toBe('system');
+		expect(localStorage.getItem('theme')).toBe('system');
+
+		await fireEvent.click(screen.getByRole('button', { name: systemName }));
+		expect(screen.getByRole('button', { name: lightName })).toBeDefined();
 		expect(root.dataset.theme).toBeUndefined();
 		expect(localStorage.getItem('theme')).toBeNull();
 	});

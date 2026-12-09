@@ -38,11 +38,13 @@
 	--color-primary: var(--accent);
 	--color-primary-foreground: var(--on-accent);
 	--color-destructive: var(--danger);
-	--color-ring: var(--accent-ink, var(--accent));
+	--color-ring: var(--focus-color);
 	--font-sans: var(--sans);
 	--font-mono: var(--mono);
-	/* The B+C look is square-cornered (LabelKit 0009). */
-	--radius-sm: 0;
-	--radius-md: 0;
-	--radius-lg: 0;
+	/* One corner radius, 5 px (shared 0114). */
+	--radius-sm: var(--radius);
+	--radius-md: var(--radius);
+	--radius-lg: var(--radius);
+	/* The hard offset shadow, no blur: `shadow-hard`. A button moves into it on hover. */
+	--shadow-hard: var(--shadow);
 }

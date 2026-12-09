@@ -82,7 +82,7 @@
 			the usage events described above. Nothing from PostHog runs in your browser, and it sets no
 			cookies.
 		</li>
-		<li>Google Fonts: the typefaces. Your browser fetches them from Google.</li>
+		<li>Fonts: served from labelkit.co. Nothing is fetched from a font provider.</li>
 		<li>
 			Cloudflare Web Analytics, when enabled: aggregate page traffic and performance for LabelKit's
 			public pages on labelkit.co (the home page, log in, sign up, this notice and the terms). Its
