@@ -4,13 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { actions } = await import('./+page.server.js');
 
 /** Runs the login action for `email` against a Supabase stub that answers `error`. */
-async function submit(email: string, error: AuthError | null = null) {
+async function submit(
+	email: string,
+	error: AuthError | null = null,
+	hitRateLimit: (b: string, m: number, w: number) => Promise<number> = async () => 0
+) {
 	const signInWithOtp = vi.fn(async () => ({ data: {}, error }));
 	const body = new FormData();
 	body.set('email', email);
 	const outcome = await actions.default({
 		request: new Request('https://labelkit.test/login', { method: 'POST', body }),
-		locals: { supabase: { auth: { signInWithOtp } } },
+		locals: { supabase: { auth: { signInWithOtp } }, hitRateLimit },
+		getClientAddress: () => '203.0.113.7',
 		url: new URL('https://labelkit.test/login')
 	} as never);
 	return { outcome, signInWithOtp };
@@ -75,5 +80,63 @@ describe('login action', () => {
 		const { outcome, signInWithOtp } = await submit('not-an-address');
 		expect(outcome).toMatchObject({ status: 400 });
 		expect(signInWithOtp).not.toHaveBeenCalled();
+	});
+
+	describe('request limits', () => {
+		/** A fixed-window counter like app.hit_rate_limit, one hour. */
+		function counter() {
+			const counts = new Map<string, number>();
+			return async (bucket: string, max: number) => {
+				const n = (counts.get(bucket) ?? 0) + 1;
+				counts.set(bucket, n);
+				return n <= max ? 0 : 1500;
+			};
+		}
+
+		it('lets five attempts per address through and refuses the sixth with the retry time', async () => {
+			const hit = counter();
+			for (let i = 0; i < 5; i += 1) {
+				expect((await submit('a@example.test', null, hit)).outcome).toEqual({
+					sent: 'a@example.test'
+				});
+			}
+			const { outcome, signInWithOtp } = await submit('A@Example.test', null, hit);
+			expect(outcome).toMatchObject({
+				status: 429,
+				data: { error: 'Too many attempts. Try again in 25 minutes.' }
+			});
+			expect(signInWithOtp).not.toHaveBeenCalled();
+		});
+
+		it('refuses the 21st attempt from one client and leaves a new address alone before that', async () => {
+			const hit = counter();
+			for (let i = 0; i < 20; i += 1) await submit(`u${i}@example.test`, null, hit);
+			const { outcome, signInWithOtp } = await submit('u20@example.test', null, hit);
+			expect(outcome).toMatchObject({ status: 429 });
+			expect(signInWithOtp).not.toHaveBeenCalled();
+		});
+
+		it('answers a refusal identically for a known and an unknown address', async () => {
+			const refuse = async () => 1500;
+			const known = await submit('known@example.test', null, refuse);
+			const unknown = await submit('nobody@example.test', api(422, 'otp_disabled'), refuse);
+			expect(known.outcome).toEqual(unknown.outcome);
+		});
+
+		it('sends nothing to Supabase and answers 503 when the counter fails', async () => {
+			const broken = async () => {
+				throw new Error('db down');
+			};
+			const { outcome, signInWithOtp } = await submit('a@example.test', null, broken);
+			expect(outcome).toMatchObject({ status: 503 });
+			expect(signInWithOtp).not.toHaveBeenCalled();
+			expect(JSON.stringify(warn.mock.calls)).not.toContain('example.test');
+		});
+
+		it('does not count a malformed address', async () => {
+			const hit = vi.fn(async () => 0);
+			await submit('not-an-address', null, hit);
+			expect(hit).not.toHaveBeenCalled();
+		});
 	});
 });
