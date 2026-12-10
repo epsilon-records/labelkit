@@ -195,7 +195,7 @@ fn import_fill_attach_export_and_read_back() {
     assert!(xml.contains("<PLineText>2026 Fictional Tone Records</PLineText>"));
     assert!(xml.contains("<ContainsAI>None</ContainsAI>"));
     assert!(xml.contains("<Duration>PT3S</Duration>"));
-    assert!(xml.contains("<Role>MasteringEngineer</Role>"));
+    assert!(xml.contains("<Value>MasteringEngineer</Value>"));
     if let Ok(dir) = std::env::var("ERN_FIXTURE_DIR") {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(Path::new(&dir).join("desktop-two-disc-album.xml"), &xml).unwrap();

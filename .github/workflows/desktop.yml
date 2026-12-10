@@ -44,7 +44,7 @@ jobs:
       - run: cargo test --workspace --locked
 
   mac:
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 45
     needs: check
     steps:

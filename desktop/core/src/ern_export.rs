@@ -632,7 +632,10 @@ pub fn generate(s: &Snapshot, ctx: &ErnContext, now: OffsetDateTime, message_id:
                     "ContributorPartyReference",
                     &format!("Pparty{}", c.party_id),
                 );
-                x.leaf("Role", role);
+                // ERN 4.3.2 wraps the role code in Value (the official XSD rejects bare text).
+                x.open("Role", &[]);
+                x.leaf("Value", role);
+                x.close("Role");
                 x.close("Contributor");
             }
         }
