@@ -1,4 +1,5 @@
 import { DATABASE_URL } from '$app/env/private';
+import { sql } from 'drizzle-orm';
 import { createDb, declareParams, schema } from './index';
 
 let instance: ReturnType<typeof createDb> | undefined;
@@ -59,4 +60,23 @@ export function metricsRunner(role: MetricsRole): Scoped {
 			metricsActive--;
 		}
 	};
+}
+
+/**
+ * Counts one hit on a request-limit bucket (labelkit#292, knowledge labelkit 0061) and answers the
+ * seconds to wait, 0 when allowed. app.hit_rate_limit is closed to every application role, so the
+ * signed-out sign-in and sign-up forms reach it only through this owner-connection call, handed to
+ * routes by the request hook as `locals.hitRateLimit`.
+ */
+export async function hitRateLimit(
+	bucket: string,
+	maxHits: number,
+	windowSeconds: number
+): Promise<number> {
+	const rows = await db().execute<{ wait: number }>(
+		sql`select app.hit_rate_limit(${bucket}, ${maxHits}::integer, make_interval(secs => ${windowSeconds}::double precision)) as wait`
+	);
+	const wait = Number((rows as unknown as Array<{ wait: unknown }>)[0]?.wait);
+	if (!Number.isSafeInteger(wait) || wait < 0) throw new Error('request limiter gave no answer');
+	return wait;
 }

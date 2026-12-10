@@ -5,7 +5,7 @@ import * as Sentry from '@sentry/sveltekit';
 import { PUBLIC_SUPABASE_PUBLISHABLE_KEY, PUBLIC_SUPABASE_URL } from '$app/env/public';
 import { SENTRY_DSN } from '$app/env/private';
 import { asc, eq } from 'drizzle-orm';
-import { authEmailRunner, metricsRunner } from '#lib/server/db/client.js';
+import { authEmailRunner, hitRateLimit, metricsRunner } from '#lib/server/db/client.js';
 import { AUTH_EMAIL_HOOK_PATH } from '#lib/server/auth-email/hook.js';
 import { isMetricsRequest } from '#lib/app-metrics-sentry.js';
 import { empty } from '#lib/server/app-metrics.js';
@@ -215,6 +215,7 @@ const appHandle: Handle = async ({ event, resolve }) => {
 	event.locals.membership = null;
 	event.locals.memberships = [];
 	event.locals.db = () => error(401, 'Sign in first.');
+	event.locals.hitRateLimit = hitRateLimit;
 
 	if (signedIn) {
 		event.locals.db = requestScope(signedIn.user.id, signedIn.pinOrgId);

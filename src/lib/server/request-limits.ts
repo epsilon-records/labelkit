@@ -8,19 +8,23 @@
  * Invitations are enforced inside the database by a trigger on `org_invitations`, so the 20 in 24 hours
  * per label holds whatever code inserts them; `invite_per_label_per_day` below must match the
  * literal in that trigger (the migration says so, and a new migration changes it). The other
- * numbers are recorded for the later limits (sign-in, uploads) that will call `app.hit_rate_limit`.
+ * numbers are recorded for the later limits (uploads) that will call `app.hit_rate_limit`. The
+ * sign-in and sign-up forms call it through `checkSignInLimits` below.
  */
 
 export const REQUEST_LIMITS = {
 	/** Invitations a label can send in 24 hours (0061). Mirrored in the trigger of migration 0045. */
 	invite_per_label_per_day: 20,
-	/** Sign-in and sign-up forms, per address, an hour (0061). Not wired yet. */
+	/** Sign-in and sign-up forms, per address, an hour (0061). */
 	signin_per_address_per_hour: 5,
-	/** Sign-in and sign-up forms, per client, an hour (0061). Not wired yet. */
+	/** Sign-in and sign-up forms, per client, an hour (0061). */
 	signin_per_client_per_hour: 20,
 	/** Unfinished master uploads a label may have open (0061). Not wired yet. */
 	open_uploads_per_label: 10
 } as const;
+
+/** The window of the sign-in and sign-up limits, in seconds (0061: "an hour"). */
+export const SIGNIN_WINDOW_SECONDS = 3600;
 
 export type RequestLimitName = keyof typeof REQUEST_LIMITS;
 
@@ -75,4 +79,46 @@ export async function withRateLimit<T>(run: () => Promise<T>): Promise<T> {
 	} catch (error) {
 		throw rateLimitFromError(error) ?? error;
 	}
+}
+
+/** Counts one hit on `bucket` and answers the seconds to wait: 0 when allowed (see `app.hit_rate_limit`). */
+export type HitRateLimit = (
+	bucket: string,
+	maxHits: number,
+	windowSeconds: number
+) => Promise<number>;
+
+/** Lowercased, trimmed: "A@x.test " and "a@x.test" share one bucket. */
+export function normaliseAddress(email: string): string {
+	return email.trim().toLowerCase();
+}
+
+/** SHA-256 hex, so the counter table never holds an address or a client IP. */
+async function digest(value: string): Promise<string> {
+	const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+	return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Limits for the sign-in and sign-up forms (labelkit#292 part 2, 0061): per client first, then per
+ * address. Both forms share the same buckets, so the numbers hold across them. Throws a
+ * RateLimitedError that says when to retry; a failing counter throws its own error and the caller
+ * must not go on to Supabase (part 1's policy: no counted hit, no work). Refused hits are counted.
+ */
+export async function checkSignInLimits(
+	hit: HitRateLimit,
+	input: { email: string; clientAddress: string }
+): Promise<void> {
+	const client = await hit(
+		`signin:client:${await digest(input.clientAddress)}`,
+		REQUEST_LIMITS.signin_per_client_per_hour,
+		SIGNIN_WINDOW_SECONDS
+	);
+	if (client > 0) throw new RateLimitedError(client);
+	const address = await hit(
+		`signin:address:${await digest(normaliseAddress(input.email))}`,
+		REQUEST_LIMITS.signin_per_address_per_hour,
+		SIGNIN_WINDOW_SECONDS
+	);
+	if (address > 0) throw new RateLimitedError(address);
 }
