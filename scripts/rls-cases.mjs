@@ -1333,8 +1333,8 @@ const prop = (name, claim, probe, expect, extra = {}) =>
 	});
 /** @param {string} org @param {string} by @param {string} [more] */
 const propose = (org, by, more = '') =>
-	`INSERT INTO proposed_changes (org_id, entity, entity_id, before, after, risk, proposed_by, proposed_by_kind${more ? ', ' + more.split('=')[0] : ''})
-		VALUES ('${org}', 'release', 'r-new', '{"title":"x"}', '{"title":"y"}', 'low', '${by}', 'user'${more ? ', ' + more.split('=')[1] : ''})`;
+	`INSERT INTO proposed_changes (id, org_id, entity, entity_id, before, after, risk, proposed_by, proposed_by_kind${more ? ', ' + more.split('=')[0] : ''})
+		VALUES (gen_random_uuid(), '${org}', 'release', 'r-new', '{"title":"x"}', '{"title":"y"}', 'low', '${by}', 'user'${more ? ', ' + more.split('=')[1] : ''})`;
 
 prop('an owner reads their own label only', IDS.u1, countAs('proposed_changes'), '1');
 prop('a viewer reads their label', IDS.u4, countAs('proposed_changes'), '1');
