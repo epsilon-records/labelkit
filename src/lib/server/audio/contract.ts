@@ -75,7 +75,8 @@ export const KNOWN_API_ERROR_CODES = [
 	'unavailable',
 	'no_active_plan',
 	'insufficient_credits',
-	'entitlement_unavailable'
+	'entitlement_unavailable',
+	'fair_use_exceeded'
 ] as const;
 /** Codes AudioKit's contract marks deprecated: no longer returned, still recognised. */
 export const DEPRECATED_API_ERROR_CODES = [
@@ -106,17 +107,30 @@ export const KNOWN_JOB_ERROR_CODES = [
 	'insufficient_credits',
 	'no_active_plan',
 	'entitlement_unavailable',
+	'fair_use_exceeded',
 	'canceled',
 	'internal'
 ] as const;
 export type JobErrorCode = (typeof KNOWN_JOB_ERROR_CODES)[number] | (string & {});
 
+/**
+ * The fields a `fair_use_exceeded` refusal adds (`429` from `POST /v1/jobs`, or a refused or
+ * failed job's `error`): which limit, its size, what was used and when it resets (UTC). Minutes
+ * for the audio limits, jobs for `daily_light_jobs`. Absent on every other error.
+ */
+const FairUseFields = {
+	limit: z.string().optional(),
+	limit_value: z.number().min(0).optional(),
+	used: z.number().min(0).optional(),
+	resets_at: z.iso.datetime({ offset: true }).optional()
+};
+
 export const ApiError = z.strictObject({
-	error: z.strictObject({ code: z.string(), message: z.string() })
+	error: z.strictObject({ code: z.string(), message: z.string(), ...FairUseFields })
 });
 export type ApiError = z.infer<typeof ApiError>;
 
-export const JobError = z.strictObject({ code: z.string(), message: z.string() });
+export const JobError = z.strictObject({ code: z.string(), message: z.string(), ...FairUseFields });
 export type JobError = z.infer<typeof JobError>;
 
 // --- Service --------------------------------------------------------------------------
