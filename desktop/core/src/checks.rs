@@ -13,6 +13,10 @@ use sha2::{Digest, Sha256};
 pub const SAMPLE_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
 /// Smallest square artwork the stores take, in pixels per side.
 pub const MIN_ARTWORK_PX: u32 = 3000;
+/// Largest cover file accepted, in bytes.
+pub const MAX_ARTWORK_BYTES: u64 = 50_000_000;
+/// Largest cover side decoded, in pixels: a 10 000 × 10 000 RGBA image is 400 MB.
+pub const MAX_ARTWORK_PX: u32 = 10_000;
 /// Silence longer than this at either end is flagged.
 pub const MAX_EDGE_SILENCE_MS: i64 = 2000;
 /// Anything quieter than this counts as silence (-60 dBFS).
@@ -284,6 +288,25 @@ pub fn check_master(path: &Path) -> CheckReport {
 /// Check cover artwork: JPEG or PNG, RGB, square and at least 3000 px per side.
 pub fn check_artwork(path: &Path) -> CheckReport {
     let mut report = CheckReport::default();
+    // Store covers are a few MB; refuse huge files before any decoder reads them whole.
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() > MAX_ARTWORK_BYTES => {
+            report.error(
+                "artwork.file-size",
+                format!(
+                    "The artwork file is {:.0} MB; covers must be under {} MB.",
+                    m.len() as f64 / 1e6,
+                    MAX_ARTWORK_BYTES / 1_000_000
+                ),
+            );
+            return report;
+        }
+        Ok(_) => {}
+        Err(_) => {
+            report.error("artwork.read", "The artwork file could not be opened.");
+            return report;
+        }
+    }
     let reader = match image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
         Ok(mut r) => {
             // Covers are decoded in full below; this bounds the memory a hostile file can claim.
@@ -318,6 +341,13 @@ pub fn check_artwork(path: &Path) -> CheckReport {
     };
     let (width, height) = decoder.dimensions();
     let color = decoder.color_type();
+    if width.max(height) > MAX_ARTWORK_PX {
+        report.error(
+            "artwork.size",
+            format!("Artwork is {width} × {height} px; covers must be at most {MAX_ARTWORK_PX} px per side."),
+        );
+        return report;
+    }
     // Headers alone can look fine on a truncated file: decode every pixel before trusting it.
     if image::DynamicImage::from_decoder(decoder).is_err() {
         report.error(
@@ -438,6 +468,21 @@ mod tests {
         assert_eq!(check_master(&junk).findings[0].code, "master.format");
     }
 
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for b in data {
+            crc ^= u32::from(*b);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
     #[test]
     fn artwork_rules() {
         let dir = tempfile::tempdir().unwrap();
@@ -475,6 +520,20 @@ mod tests {
                 .iter()
                 .any(|f| f.code == "artwork.read")
         );
+
+        let big = dir.path().join("e.png");
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend_from_slice(&60_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&60_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(&ihdr);
+        png.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        std::fs::write(&big, &png).unwrap();
+        // Refused without decoding: the declared 60 000 px square would need about 10 GB.
+        let r = check_artwork(&big);
+        assert!(!r.passes() && r.width.is_none(), "{r:?}");
 
         let (hash, bytes) = hash_file(&good).unwrap();
         assert_eq!(hash.len(), 64);

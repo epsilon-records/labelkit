@@ -220,6 +220,7 @@ async fn import_preview(
     use std::io::Read as _;
     let mut docs = Vec::new();
     let mut total: u64 = 0;
+    let mut total_read: u64 = 0;
     for p in &paths {
         let path = Path::new(p);
         let name = path
@@ -238,11 +239,16 @@ async fn import_preview(
         let mut bytes = Vec::new();
         std::fs::File::open(path)
             .map_err(err)?
-            .take(MAX_ERN_BYTES + 1)
+            .take(MAX_ERN_BYTES.min(MAX_IMPORT_BYTES - total_read) + 1)
             .read_to_end(&mut bytes)
             .map_err(err)?;
         if bytes.len() as u64 > MAX_ERN_BYTES {
             return Err(format!("{name} is larger than 20 MB."));
+        }
+        // Count what was actually read: a file can grow after its size was checked.
+        total_read += bytes.len() as u64;
+        if total_read > MAX_IMPORT_BYTES {
+            return Err("Import at most 100 MB of ERN files at a time.".into());
         }
         let text =
             String::from_utf8(bytes).map_err(|_| format!("{name} is not a UTF-8 text file."))?;

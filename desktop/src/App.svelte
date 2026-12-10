@@ -194,17 +194,18 @@
 
 	// ---- drag and drop: masters, covers and ERN files ----
 	async function dropped(paths: string[]) {
+		// Everything in one drop goes to the release open when it was dropped, even while an
+		// import in the same drop is being reviewed.
+		const target = detail;
+		const trackIndex = selectedTrack;
 		const xml = paths.filter((p) => /\.xml$/i.test(p));
 		if (xml.length) await importFiles(xml);
 		const files = paths.filter((p) => !/\.xml$/i.test(p));
 		if (!files.length) return;
-		if (!detail) {
+		if (!target) {
 			toast('Open a release first, then drop its masters and cover onto it.');
 			return;
 		}
-		// Everything in one drop goes to the release open when it was dropped.
-		const target = detail;
-		const trackIndex = selectedTrack;
 		let attached = 0;
 		for (const path of files) {
 			const name = path.split(/[\\/]/).pop() ?? path;
