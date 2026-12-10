@@ -1,0 +1,25 @@
+[package]
+name = "labelkit-core"
+description = "LabelKit's catalogue: local database, DDEX ERN import and export, and master and artwork checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ebur128 = "0.1.11"
+hound = "3.5.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+roxmltree = "0.21.2"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+thiserror.workspace = true
+time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
+uuid = { version = "1.29.3", features = ["v7"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+time = { version = "0.3.55", features = ["macros"] }

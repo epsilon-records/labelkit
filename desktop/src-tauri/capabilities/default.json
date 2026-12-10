@@ -1,0 +1,13 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "default",
+	"description": "The main window: core events and window drag-and-drop, plus open and save dialogs.",
+	"windows": ["main"],
+	"permissions": [
+		"core:default",
+		"dialog:allow-open",
+		"dialog:allow-save",
+		"dialog:allow-message",
+		"dialog:allow-ask"
+	]
+}
