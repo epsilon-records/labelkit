@@ -38,7 +38,8 @@ vi.mock('@sentry/sveltekit', () => ({
 vi.mock('#lib/server/db/client.js', () => ({
 	db: () => 'owner-db',
 	metricsRunner: vi.fn(),
-	authEmailRunner: vi.fn()
+	authEmailRunner: vi.fn(),
+	hitRateLimit: vi.fn()
 }));
 vi.mock('#lib/server/branding.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/server/branding.js')>()),
