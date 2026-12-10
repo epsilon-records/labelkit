@@ -17,7 +17,11 @@ export default ts.config(
 			'drizzle/',
 			'coverage/',
 			// A standalone fixture app for the metrics privacy test, outside this project's tsconfig.
-			'scripts/fixtures/'
+			'scripts/fixtures/',
+			// Desktop build output.
+			'desktop/dist/',
+			'desktop/target/',
+			'desktop/src-tauri/'
 		]
 	},
 	js.configs.recommended,

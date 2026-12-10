@@ -1,0 +1,78 @@
+name: Desktop app
+
+# LabelKit for desktop (labelkit 0062): the Rust core's tests, the UI's type check, and an
+# unsigned Apple silicon build of the Mac app as a downloadable .dmg. Signing and notarization
+# wait on the Apple Developer account.
+on:
+  pull_request:
+    paths: ['desktop/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.github/workflows/desktop.yml']
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Tauri's Linux build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  mac:
+    runs-on: macos-14
+    timeout-minutes: 45
+    needs: check
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: pnpm install --frozen-lockfile
+      - name: Build the app and the disk image (Apple silicon, ad-hoc signed)
+        working-directory: desktop
+        run: pnpm tauri build --bundles app,dmg -- --locked
+      - name: The app starts and reports its version
+        working-directory: desktop
+        run: |
+          app="target/release/bundle/macos/LabelKit.app"
+          test -x "$app/Contents/MacOS/labelkit-desktop"
+          codesign --verify --verbose "$app"
+          plutil -p "$app/Contents/Info.plist" | grep -E 'CFBundleShortVersionString|CFBundleIdentifier'
+          ls -la target/release/bundle/dmg/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: LabelKit-mac-apple-silicon
+          path: desktop/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 30

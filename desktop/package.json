@@ -1,0 +1,25 @@
+{
+	"name": "labelkit-desktop",
+	"private": true,
+	"version": "0.1.0",
+	"type": "module",
+	"description": "LabelKit for desktop: the catalogue on your computer (labelkit 0062)",
+	"scripts": {
+		"dev": "vite",
+		"build": "vite build",
+		"check": "svelte-check --tsconfig ./tsconfig.json",
+		"tauri": "tauri"
+	},
+	"dependencies": {
+		"@tauri-apps/api": "2.13.0",
+		"@tauri-apps/plugin-dialog": "2.9.0"
+	},
+	"devDependencies": {
+		"@sveltejs/vite-plugin-svelte": "^7.2.0",
+		"@tauri-apps/cli": "2.13.0",
+		"svelte": "^5.58.0",
+		"svelte-check": "^4.7.8",
+		"typescript": "^6.0.3",
+		"vite": "^8.3.8"
+	}
+}

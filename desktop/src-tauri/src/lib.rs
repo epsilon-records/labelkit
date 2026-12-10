@@ -1,0 +1,359 @@
+//! LabelKit for desktop: a thin shell over `labelkit-core`. Every command runs against the local
+//! catalogue file; nothing here talks to the network.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use labelkit_core::ern_export::{ErnContext, Snapshot, generate};
+use labelkit_core::ern_import::{self, ImportPlan, ImportSummary};
+use labelkit_core::model::{Asset, Label, Recording, Release, ReleaseDetail, ReleaseSummary};
+use labelkit_core::{Catalogue, Owner};
+use serde::Serialize;
+use tauri::Manager;
+
+struct AppState {
+    catalogue: Mutex<Catalogue>,
+    path: PathBuf,
+    pending_import: Mutex<Option<ImportPlan>>,
+}
+
+type CmdResult<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn with<T>(
+    state: &tauri::State<'_, AppState>,
+    f: impl FnOnce(&Catalogue) -> labelkit_core::Result<T>,
+) -> CmdResult<T> {
+    let cat = state.catalogue.lock().map_err(err)?;
+    f(&cat).map_err(err)
+}
+
+fn owner<'a>(kind: &str, id: &'a str) -> CmdResult<Owner<'a>> {
+    match kind {
+        "release" => Ok(Owner::Release(id)),
+        "recording" => Ok(Owner::Recording(id)),
+        _ => Err("unknown owner".into()),
+    }
+}
+
+#[derive(Serialize)]
+struct Info {
+    path: String,
+    author: String,
+    labels: Vec<Label>,
+    parental_warnings: Vec<&'static str>,
+    recording_types: Vec<&'static str>,
+    credit_roles: Vec<&'static str>,
+    version: &'static str,
+}
+
+#[tauri::command]
+fn info(state: tauri::State<'_, AppState>) -> CmdResult<Info> {
+    let labels = with(&state, |c| c.labels())?;
+    let cat = state.catalogue.lock().map_err(err)?;
+    Ok(Info {
+        path: state.path.to_string_lossy().into(),
+        author: cat.author().into(),
+        labels,
+        parental_warnings: labelkit_core::db::PARENTAL_WARNINGS.to_vec(),
+        recording_types: labelkit_core::db::RECORDING_TYPES.to_vec(),
+        credit_roles: labelkit_core::db::CREDIT_ROLES.to_vec(),
+        version: env!("CARGO_PKG_VERSION"),
+    })
+}
+
+#[tauri::command]
+fn list_releases(
+    state: tauri::State<'_, AppState>,
+    query: String,
+) -> CmdResult<Vec<ReleaseSummary>> {
+    with(&state, |c| c.releases(&query))
+}
+
+#[tauri::command]
+fn release_detail(state: tauri::State<'_, AppState>, id: String) -> CmdResult<ReleaseDetail> {
+    with(&state, |c| c.release_detail(&id))
+}
+
+#[tauri::command]
+fn update_release(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    field: String,
+    value: Option<String>,
+) -> CmdResult<Release> {
+    with(&state, |c| c.update_release(&id, &field, value.as_deref()))
+}
+
+#[tauri::command]
+fn update_recording(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    field: String,
+    value: Option<String>,
+) -> CmdResult<Recording> {
+    with(&state, |c| {
+        c.update_recording(&id, &field, value.as_deref())
+    })
+}
+
+#[tauri::command]
+fn create_release(
+    state: tauri::State<'_, AppState>,
+    label: String,
+    upc: String,
+    title: String,
+    release_type: String,
+) -> CmdResult<String> {
+    with(&state, |c| {
+        let label_id = c.ensure_label(&label)?;
+        c.create_release(&label_id, &upc, &title, &release_type)
+    })
+}
+
+#[tauri::command]
+fn set_label_dpid(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    dpid: Option<String>,
+) -> CmdResult<()> {
+    with(&state, |c| c.set_label_dpid(&id, dpid.as_deref()))
+}
+
+#[tauri::command]
+fn add_track(
+    state: tauri::State<'_, AppState>,
+    release_id: String,
+    isrc: String,
+    title: String,
+    disc: i64,
+) -> CmdResult<String> {
+    with(&state, |c| c.add_track(&release_id, &isrc, &title, disc))
+}
+
+#[tauri::command]
+fn move_track(
+    state: tauri::State<'_, AppState>,
+    release_id: String,
+    disc: i64,
+    position: i64,
+    delta: i64,
+) -> CmdResult<()> {
+    with(&state, |c| c.move_track(&release_id, disc, position, delta))
+}
+
+#[tauri::command]
+fn remove_track(
+    state: tauri::State<'_, AppState>,
+    release_id: String,
+    disc: i64,
+    position: i64,
+) -> CmdResult<()> {
+    with(&state, |c| c.remove_track(&release_id, disc, position))
+}
+
+#[tauri::command]
+fn add_credit(
+    state: tauri::State<'_, AppState>,
+    owner_kind: String,
+    owner_id: String,
+    name: String,
+    role: String,
+) -> CmdResult<String> {
+    let o = owner(&owner_kind, &owner_id)?;
+    with(&state, |c| c.add_credit(o, &name, &role, true))
+}
+
+#[tauri::command]
+fn remove_credit(state: tauri::State<'_, AppState>, id: String) -> CmdResult<()> {
+    with(&state, |c| c.remove_credit(&id))
+}
+
+/// Attach a dropped or chosen file: a WAV becomes a recording's master, a JPEG or PNG the
+/// release's artwork.
+#[tauri::command]
+fn attach_file(
+    state: tauri::State<'_, AppState>,
+    owner_kind: String,
+    owner_id: String,
+    path: String,
+) -> CmdResult<Asset> {
+    let p = Path::new(&path);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let kind = match ext.as_str() {
+        "wav" | "wave" => "master",
+        "jpg" | "jpeg" | "png" => "artwork",
+        _ => return Err("Drop a WAV master or a JPEG or PNG cover.".into()),
+    };
+    let o = owner(&owner_kind, &owner_id)?;
+    with(&state, |c| c.attach(o, kind, p))
+}
+
+#[derive(Serialize)]
+struct ImportPreview {
+    releases: Vec<(String, String, String, usize)>,
+    recordings: usize,
+    labels: Vec<String>,
+    parties: usize,
+    issues: Vec<ern_import::Issue>,
+    can_apply: bool,
+}
+
+const MAX_ERN_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Read ERN files into a plan and keep it until the user applies or drops it.
+#[tauri::command]
+fn import_preview(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+) -> CmdResult<ImportPreview> {
+    let mut docs = Vec::new();
+    for p in &paths {
+        let path = Path::new(p);
+        let size = std::fs::metadata(path).map_err(err)?.len();
+        if size > MAX_ERN_BYTES {
+            return Err(format!("{} is larger than 20 MB.", path.display()));
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let text = std::fs::read_to_string(path)
+            .map_err(|_| format!("{name} is not a UTF-8 text file."))?;
+        docs.push((name, text));
+    }
+    let plan = ern_import::parse(&docs);
+    let preview = ImportPreview {
+        releases: plan
+            .releases
+            .values()
+            .map(|r| {
+                (
+                    r.upc.clone(),
+                    r.title.clone(),
+                    r.display_artist_name.clone().unwrap_or_default(),
+                    r.tracks.len(),
+                )
+            })
+            .collect(),
+        recordings: plan.recordings.len(),
+        labels: plan.labels.clone(),
+        parties: plan.parties.len(),
+        issues: plan.issues.clone(),
+        can_apply: !plan.has_errors() && !plan.releases.is_empty(),
+    };
+    *state.pending_import.lock().map_err(err)? = Some(plan);
+    Ok(preview)
+}
+
+#[tauri::command]
+fn import_apply(state: tauri::State<'_, AppState>) -> CmdResult<ImportSummary> {
+    let plan = state
+        .pending_import
+        .lock()
+        .map_err(err)?
+        .take()
+        .ok_or("Nothing to import: choose the files again.")?;
+    with(&state, |c| ern_import::apply(c, &plan))
+}
+
+#[tauri::command]
+fn import_cancel(state: tauri::State<'_, AppState>) -> CmdResult<()> {
+    *state.pending_import.lock().map_err(err)? = None;
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct ExportResult {
+    findings: Vec<labelkit_core::ern_export::Finding>,
+    path: Option<String>,
+}
+
+/// Check and write an ERN 4.3.2 test message for a release.
+#[tauri::command]
+fn export_ern(
+    state: tauri::State<'_, AppState>,
+    release_id: String,
+    recipient_dpid: String,
+    path: Option<String>,
+) -> CmdResult<ExportResult> {
+    let cat = state.catalogue.lock().map_err(err)?;
+    let snapshot = Snapshot::load(&cat, &release_id).map_err(err)?;
+    let ctx = ErnContext {
+        sender_dpid: snapshot.label.ddex_party_id.clone().unwrap_or_default(),
+        recipient_dpid: recipient_dpid.trim().to_string(),
+    };
+    let export = generate(
+        &snapshot,
+        &ctx,
+        time::OffsetDateTime::now_utc(),
+        &uuid::Uuid::now_v7().to_string(),
+    );
+    let Some(xml) = export.xml else {
+        return Ok(ExportResult {
+            findings: export.findings,
+            path: None,
+        });
+    };
+    // Without a path the call only checks.
+    let Some(path) = path else {
+        return Ok(ExportResult {
+            findings: vec![],
+            path: None,
+        });
+    };
+    std::fs::write(&path, xml).map_err(err)?;
+    Ok(ExportResult {
+        findings: vec![],
+        path: Some(path),
+    })
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join("catalogue.db");
+            let author = std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "this computer".into());
+            let catalogue = Catalogue::open(&path, &author)?;
+            app.manage(AppState {
+                catalogue: Mutex::new(catalogue),
+                path,
+                pending_import: Mutex::new(None),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            info,
+            list_releases,
+            release_detail,
+            update_release,
+            update_recording,
+            create_release,
+            set_label_dpid,
+            add_track,
+            move_track,
+            remove_track,
+            add_credit,
+            remove_credit,
+            attach_file,
+            import_preview,
+            import_apply,
+            import_cancel,
+            export_ern,
+        ])
+        .run(tauri::generate_context!())
+        .expect("LabelKit could not start");
+}

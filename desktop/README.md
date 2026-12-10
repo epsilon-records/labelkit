@@ -1,0 +1,61 @@
+# LabelKit for desktop
+
+The catalogue on your computer (labelkit 0062). Works offline. One SQLite file holds the
+catalogue; nothing leaves the machine.
+
+## What it does
+
+- **Import** DDEX ERN 4.3 and 4.3.2 files from your distributor (⌘I, or drop `.xml` files on
+  the window). You see a preview first; releases and recordings already in the catalogue are never
+  overwritten. Anything LabelKit cannot hold (deals, rights, territories) is listed, not guessed.
+- **Edit** releases and tracks from the keyboard. `/` searches, `⌘L` goes to the list, `↑↓`
+  moves, `⏎` edits. In the track list, `⌥↑↓` reorders and `⌫` removes a track (the recording
+  stays). Enter or leaving a field saves it; Escape puts the old value back. Dates are typed day
+  first (15-01-2027).
+- **Check masters and covers** locally. Drop WAV masters and the JPEG or PNG cover on a release.
+  A master named with its track's ISRC goes to that track; a single master goes to the selected
+  track. Masters: sample rate, bit depth, stereo, integrated loudness (LUFS), true peak, clipping,
+  and silence at either end. Covers: JPEG or PNG, RGB, square, at least 3000 × 3000 px. Files stay
+  where they are; LabelKit keeps their path and SHA-256.
+- **Before stores** lists everything a release still needs, and each item jumps to the field or
+  file that fixes it.
+- **Export** a DDEX ERN 4.3.2 message (⌘E). It is a test message for checking with partners, not a
+  delivery.
+
+## Not in this version
+
+Sync between computers (Turso), delivery to stores through the distribution partner, uploads, and
+signing in all come later. The Mac app is not signed with an Apple Developer ID yet, so macOS asks
+before opening it the first time: Control-click the app, choose **Open**, then **Open** again.
+
+## Where things are
+
+- `core/`: the catalogue in Rust: database, ERN import and export, master and cover checks, and the
+  "before stores" list. Its tests run the whole workflow on a fictional catalogue.
+- `src-tauri/`: the app shell. Each command calls the core.
+- `src/`: the Svelte interface, styled with the shared design canon (`src/tokens.css` is a
+  verbatim mirror of `knowledge/shared/design/tokens.css`).
+
+The catalogue file lives in the app's data folder: on a Mac,
+`~/Library/Application Support/co.labelkit.desktop/catalogue.db`.
+
+## Build and test
+
+```sh
+pnpm install                 # from the repo root
+cd desktop
+pnpm check                   # type-check the interface
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pnpm tauri dev               # run the app
+pnpm tauri build             # build the app (on a Mac: LabelKit.app and a .dmg)
+```
+
+On Linux, Tauri needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`,
+`patchelf` and `libssl-dev`. CI (`.github/workflows/desktop.yml`) runs the checks on Linux and
+builds the Apple silicon `.dmg` on macOS; the ERN schema workflow validates the app's exports
+against the official XSDs.
+
+To seed a catalogue from ERN files without the interface:
+`cargo run -p labelkit-core --example import -- catalogue.db release.xml`.

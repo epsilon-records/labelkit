@@ -9,3 +9,9 @@ storybook-site/dist
 packages/*/dist
 /test-results/
 /playwright-report/
+
+# Desktop app: build output, and the verbatim mirror of the shared design canon.
+desktop/dist
+desktop/target
+desktop/src-tauri/gen
+desktop/src/tokens.css

@@ -1,6 +1,8 @@
 packages:
   # The app is the root package. Anything that ships on its own lives under packages/ (EPSILON-138).
   - packages/*
+  # The desktop app (labelkit 0062): Tauri shell, Rust core, Svelte UI.
+  - desktop
 engineStrict: true
 overrides:
   # minimatch 11.0.0-11.0.6 has a high advisory (GHSA-cf2h-pxjq-68xw), reached through

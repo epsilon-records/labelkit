@@ -1,0 +1,74 @@
+/* App chrome on top of the shared canon (tokens.css, a verbatim mirror of
+ * knowledge/shared/design/tokens.css with data-product="labelkit"). No colours,
+ * sizes or fonts are defined here: only tokens are used. */
+* {
+	box-sizing: border-box;
+}
+html,
+body {
+	margin: 0;
+	height: 100%;
+}
+body {
+	background: var(--bg);
+	color: var(--text);
+	font-family: var(--font-body);
+	font-weight: var(--weight-base);
+	line-height: var(--leading);
+	-webkit-font-smoothing: antialiased;
+	overflow: hidden;
+}
+h1,
+h2,
+h3 {
+	font-weight: var(--weight-heading);
+}
+.btn {
+	font: inherit;
+	font-weight: var(--weight-heading);
+	color: var(--text);
+	background: var(--surface);
+	border: var(--border-width) solid var(--line-control);
+	border-radius: var(--radius-sm);
+	box-shadow: 2px 2px 0 0 var(--line-control);
+	padding: 4px var(--space-3);
+	cursor: pointer;
+	white-space: nowrap;
+	transition: transform var(--dur-1) var(--ease-out);
+}
+.btn:active {
+	transform: translate(2px, 2px);
+	box-shadow: none;
+}
+.btn.primary {
+	background: var(--accent);
+	color: var(--on-accent);
+	border-color: var(--line);
+	box-shadow: var(--shadow);
+}
+.btn.small {
+	padding: 0 var(--space-2);
+	font-size: var(--step--1);
+}
+.btn:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+.btn:focus-visible {
+	outline: var(--focus-width) solid var(--focus-color);
+	outline-offset: var(--focus-offset);
+}
+input,
+select {
+	font: inherit;
+	color: var(--text);
+	background: var(--surface);
+	border: var(--border-width) solid var(--line-control);
+	border-radius: var(--radius-sm);
+	padding: 4px var(--space-2);
+}
+input:focus-visible,
+select:focus-visible {
+	outline: var(--focus-width) solid var(--focus-color);
+	outline-offset: var(--focus-offset);
+}

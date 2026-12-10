@@ -30,5 +30,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes libxml2-utils
       - name: Exercise every mapping rule and generate development fixtures
         run: ERN_FIXTURE_DIR="$RUNNER_TEMP/ern-fixtures" pnpm exec vitest run --project unit src/lib/server/ddex/ern-mapping.test.ts
+      - name: Generate the desktop app's ERN exports (labelkit 0062)
+        working-directory: desktop
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          ERN_FIXTURE_DIR="$RUNNER_TEMP/ern-fixtures" cargo test --locked -p labelkit-core --test workflow
       - name: Check official checksum-pinned ERN and AVS schemas, including negative controls
         run: python3 scripts/validate-ern.py --xml-dir "$RUNNER_TEMP/ern-fixtures" --schema-dir "$RUNNER_TEMP/ern-schemas"
