@@ -522,9 +522,19 @@
 						value={rec.genre}
 						path="{p}.genre"
 						missing={has(`${p}.genre`)}
-						hint={has(`${p}.genre`) ? 'Track genre is not exported yet; clear it.' : ''}
+						hint={has(`${p}.genre`)
+							? 'Track genre and subgenre are not exported yet; clear both.'
+							: ''}
 						disabled={locked}
 						onsave={saveRecording(rec.id, 'genre')}
+					/>
+					<Field
+						label="Subgenre (track)"
+						value={rec.subgenre}
+						path="{p}.subgenre"
+						missing={has(`${p}.genre`) && !!rec.subgenre}
+						disabled={locked}
+						onsave={saveRecording(rec.id, 'subgenre')}
 					/>
 				</div>
 			</div>

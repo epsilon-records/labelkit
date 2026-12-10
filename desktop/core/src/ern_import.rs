@@ -185,6 +185,8 @@ fn duration(raw: &str) -> std::result::Result<Option<i64>, Invalid> {
         return Ok(None);
     }
     let bad = || Invalid("Recording duration must use ISO hours, minutes and seconds.".into());
+    let range =
+        || Invalid("Recording duration must be positive and representable in milliseconds.".into());
     let mut rest = raw.strip_prefix("PT").ok_or_else(bad)?;
     let mut ms: i64 = 0;
     let mut take = |unit: char, factor: i64, rest: &mut &str| -> std::result::Result<(), Invalid> {
@@ -206,12 +208,23 @@ fn duration(raw: &str) -> std::result::Result<Option<i64>, Invalid> {
                 }
                 let frac3: String = frac.chars().take(3).collect::<String>();
                 let frac_ms: i64 = format!("{frac3:0<3}").parse().map_err(|_| bad())?;
-                ms += whole.parse::<i64>().map_err(|_| bad())? * 1000 + frac_ms;
+                let part = whole
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|w| w.checked_mul(1000))
+                    .and_then(|w| w.checked_add(frac_ms))
+                    .ok_or_else(range)?;
+                ms = ms.checked_add(part).ok_or_else(range)?;
             } else {
                 if num.is_empty() || !num.bytes().all(|c| c.is_ascii_digit()) {
                     return Err(bad());
                 }
-                ms += num.parse::<i64>().map_err(|_| bad())? * factor;
+                let part = num
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|n| n.checked_mul(factor))
+                    .ok_or_else(range)?;
+                ms = ms.checked_add(part).ok_or_else(range)?;
             }
             *rest = &tail[1..];
         }
@@ -377,9 +390,8 @@ impl Reader<'_> {
             if unmapped(node.tag_name().name()) {
                 self.warn("ern.unmapped", format!("{path} was not imported."))?;
             }
-            if node.tag_name().name() == "ReleaseDate"
-                && node.attribute("ApplicableTerritoryCode").is_some()
-            {
+            // A value scoped to some territories is imported for all of them: say so.
+            if node.attribute("ApplicableTerritoryCode").is_some() {
                 self.warn(
                     "ern.unmapped",
                     format!("{path}/@ApplicableTerritoryCode was not imported."),
@@ -891,6 +903,9 @@ mod tests {
         assert!(duration("PT0S").is_err());
         assert!(duration("PT1.0001S").is_err());
         assert!(duration("PT1.0000S").is_ok());
+        assert!(duration("PT18446744073709552S").is_err());
+        assert!(duration("PT9223372036854775807H").is_err());
+        assert!(duration("PT2147484S").is_err());
     }
 
     #[test]

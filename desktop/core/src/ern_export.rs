@@ -353,6 +353,46 @@ pub fn findings(s: &Snapshot, context: Option<&ErnContext>) -> Vec<Finding> {
             message: "Add the release genre.".into(),
         });
     }
+    // Every optional text that is written must be valid XML text too.
+    let mut texts: Vec<(String, &str, Option<&str>)> = vec![
+        ("release.subgenre".into(), "subgenre", r.subgenre.as_deref()),
+        (
+            "release.p_line_text".into(),
+            "℗ line",
+            r.p_line_text.as_deref(),
+        ),
+        (
+            "release.c_line_text".into(),
+            "© line",
+            r.c_line_text.as_deref(),
+        ),
+    ];
+    for c in &s.release_credits {
+        texts.push((
+            "release.artists".into(),
+            "artist name",
+            Some(c.name.as_str()),
+        ));
+    }
+    for (id, credits) in &s.recording_credits {
+        for c in credits {
+            texts.push((
+                format!("recordings.{id}.artists"),
+                "artist name",
+                Some(c.name.as_str()),
+            ));
+        }
+    }
+    for (path, what, value) in texts {
+        if value.is_some() && !valid_text(value) {
+            out.push(Finding {
+                kind: Invalid,
+                target: release_target.clone(),
+                path,
+                message: format!("The {what} contains characters XML cannot hold; retype it."),
+            });
+        }
+    }
     if r.release_date
         .as_deref()
         .is_some_and(|d| crate::db::valid_date(d).is_none())
@@ -770,5 +810,8 @@ mod tests {
         assert_eq!(duration(376_000), "PT376S");
         assert_eq!(duration(376_050), "PT376.050S");
         assert_eq!(esc("A & B <c>"), "A &amp; B &lt;c&gt;");
+        assert!(!valid_text(Some("Tech\u{ffff}no")));
+        assert!(!valid_text(Some("bell\u{7}")));
+        assert!(valid_text(Some("Drum & Bass")));
     }
 }

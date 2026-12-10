@@ -202,17 +202,20 @@
 			toast('Open a release first, then drop its masters and cover onto it.');
 			return;
 		}
+		// Everything in one drop goes to the release open when it was dropped.
+		const target = detail;
+		const trackIndex = selectedTrack;
 		let attached = 0;
 		for (const path of files) {
 			const name = path.split(/[\\/]/).pop() ?? path;
 			try {
 				if (/\.(jpe?g|png)$/i.test(path)) {
-					await api.attachFile('release', detail.release.id, path);
+					await api.attachFile('release', target.release.id, path);
 				} else if (/\.wave?$/i.test(path)) {
 					// A file named after a track's ISRC goes to that track; otherwise the selected one.
 					const compact = name.toUpperCase().replace(/[-\s]/g, '');
-					const byIsrc = detail.tracks.find((t) => compact.includes(t.recording.isrc));
-					const track = byIsrc ?? (files.length === 1 ? detail.tracks[selectedTrack] : undefined);
+					const byIsrc = target.tracks.find((t) => compact.includes(t.recording.isrc));
+					const track = byIsrc ?? (files.length === 1 ? target.tracks[trackIndex] : undefined);
 					if (!track) {
 						toast(`${name}: name the file with the track's ISRC, or drop masters one at a time.`);
 						continue;

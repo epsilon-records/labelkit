@@ -50,8 +50,9 @@ struct Info {
     version: &'static str,
 }
 
+// Async, so Tauri runs it off the main thread: long checks and catalogue waits never freeze the window.
 #[tauri::command]
-fn info(state: tauri::State<'_, AppState>) -> CmdResult<Info> {
+async fn info(state: tauri::State<'_, AppState>) -> CmdResult<Info> {
     let labels = with(&state, |c| c.labels())?;
     let cat = state.catalogue.lock().map_err(err)?;
     Ok(Info {
@@ -66,7 +67,7 @@ fn info(state: tauri::State<'_, AppState>) -> CmdResult<Info> {
 }
 
 #[tauri::command]
-fn list_releases(
+async fn list_releases(
     state: tauri::State<'_, AppState>,
     query: String,
 ) -> CmdResult<Vec<ReleaseSummary>> {
@@ -74,12 +75,12 @@ fn list_releases(
 }
 
 #[tauri::command]
-fn release_detail(state: tauri::State<'_, AppState>, id: String) -> CmdResult<ReleaseDetail> {
+async fn release_detail(state: tauri::State<'_, AppState>, id: String) -> CmdResult<ReleaseDetail> {
     with(&state, |c| c.release_detail(&id))
 }
 
 #[tauri::command]
-fn update_release(
+async fn update_release(
     state: tauri::State<'_, AppState>,
     id: String,
     field: String,
@@ -89,7 +90,7 @@ fn update_release(
 }
 
 #[tauri::command]
-fn update_recording(
+async fn update_recording(
     state: tauri::State<'_, AppState>,
     id: String,
     field: String,
@@ -101,7 +102,7 @@ fn update_recording(
 }
 
 #[tauri::command]
-fn create_release(
+async fn create_release(
     state: tauri::State<'_, AppState>,
     label: String,
     upc: String,
@@ -115,7 +116,7 @@ fn create_release(
 }
 
 #[tauri::command]
-fn set_label_dpid(
+async fn set_label_dpid(
     state: tauri::State<'_, AppState>,
     id: String,
     dpid: Option<String>,
@@ -124,7 +125,7 @@ fn set_label_dpid(
 }
 
 #[tauri::command]
-fn add_track(
+async fn add_track(
     state: tauri::State<'_, AppState>,
     release_id: String,
     isrc: String,
@@ -135,7 +136,7 @@ fn add_track(
 }
 
 #[tauri::command]
-fn move_track(
+async fn move_track(
     state: tauri::State<'_, AppState>,
     release_id: String,
     disc: i64,
@@ -146,7 +147,7 @@ fn move_track(
 }
 
 #[tauri::command]
-fn remove_track(
+async fn remove_track(
     state: tauri::State<'_, AppState>,
     release_id: String,
     disc: i64,
@@ -156,7 +157,7 @@ fn remove_track(
 }
 
 #[tauri::command]
-fn add_credit(
+async fn add_credit(
     state: tauri::State<'_, AppState>,
     owner_kind: String,
     owner_id: String,
@@ -168,14 +169,14 @@ fn add_credit(
 }
 
 #[tauri::command]
-fn remove_credit(state: tauri::State<'_, AppState>, id: String) -> CmdResult<()> {
+async fn remove_credit(state: tauri::State<'_, AppState>, id: String) -> CmdResult<()> {
     with(&state, |c| c.remove_credit(&id))
 }
 
 /// Attach a dropped or chosen file: a WAV becomes a recording's master, a JPEG or PNG the
 /// release's artwork.
 #[tauri::command]
-fn attach_file(
+async fn attach_file(
     state: tauri::State<'_, AppState>,
     owner_kind: String,
     owner_id: String,
@@ -207,26 +208,44 @@ struct ImportPreview {
 }
 
 const MAX_ERN_BYTES: u64 = 20 * 1024 * 1024;
+/// All files of one import together.
+const MAX_IMPORT_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Read ERN files into a plan and keep it until the user applies or drops it.
 #[tauri::command]
-fn import_preview(
+async fn import_preview(
     state: tauri::State<'_, AppState>,
     paths: Vec<String>,
 ) -> CmdResult<ImportPreview> {
+    use std::io::Read as _;
     let mut docs = Vec::new();
+    let mut total: u64 = 0;
     for p in &paths {
         let path = Path::new(p);
-        let size = std::fs::metadata(path).map_err(err)?.len();
-        if size > MAX_ERN_BYTES {
-            return Err(format!("{} is larger than 20 MB.", path.display()));
-        }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let text = std::fs::read_to_string(path)
-            .map_err(|_| format!("{name} is not a UTF-8 text file."))?;
+        let size = std::fs::metadata(path).map_err(err)?.len();
+        if size > MAX_ERN_BYTES {
+            return Err(format!("{name} is larger than 20 MB."));
+        }
+        total += size;
+        if total > MAX_IMPORT_BYTES {
+            return Err("Import at most 100 MB of ERN files at a time.".into());
+        }
+        // Read no more than the file's limit, even if it grows while being read.
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(err)?
+            .take(MAX_ERN_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(err)?;
+        if bytes.len() as u64 > MAX_ERN_BYTES {
+            return Err(format!("{name} is larger than 20 MB."));
+        }
+        let text =
+            String::from_utf8(bytes).map_err(|_| format!("{name} is not a UTF-8 text file."))?;
         docs.push((name, text));
     }
     let plan = ern_import::parse(&docs);
@@ -254,7 +273,7 @@ fn import_preview(
 }
 
 #[tauri::command]
-fn import_apply(state: tauri::State<'_, AppState>) -> CmdResult<ImportSummary> {
+async fn import_apply(state: tauri::State<'_, AppState>) -> CmdResult<ImportSummary> {
     let plan = state
         .pending_import
         .lock()
@@ -265,7 +284,7 @@ fn import_apply(state: tauri::State<'_, AppState>) -> CmdResult<ImportSummary> {
 }
 
 #[tauri::command]
-fn import_cancel(state: tauri::State<'_, AppState>) -> CmdResult<()> {
+async fn import_cancel(state: tauri::State<'_, AppState>) -> CmdResult<()> {
     *state.pending_import.lock().map_err(err)? = None;
     Ok(())
 }
@@ -278,7 +297,7 @@ struct ExportResult {
 
 /// Check and write an ERN 4.3.2 test message for a release.
 #[tauri::command]
-fn export_ern(
+async fn export_ern(
     state: tauri::State<'_, AppState>,
     release_id: String,
     recipient_dpid: String,

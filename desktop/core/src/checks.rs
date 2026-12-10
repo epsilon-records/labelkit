@@ -285,7 +285,13 @@ pub fn check_master(path: &Path) -> CheckReport {
 pub fn check_artwork(path: &Path) -> CheckReport {
     let mut report = CheckReport::default();
     let reader = match image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
-        Ok(r) => r,
+        Ok(mut r) => {
+            // Covers are decoded in full below; this bounds the memory a hostile file can claim.
+            let mut limits = image::Limits::default();
+            limits.max_alloc = Some(512 * 1024 * 1024);
+            r.limits(limits);
+            r
+        }
         Err(_) => {
             report.error("artwork.read", "The artwork file could not be opened.");
             return report;
@@ -312,6 +318,14 @@ pub fn check_artwork(path: &Path) -> CheckReport {
     };
     let (width, height) = decoder.dimensions();
     let color = decoder.color_type();
+    // Headers alone can look fine on a truncated file: decode every pixel before trusting it.
+    if image::DynamicImage::from_decoder(decoder).is_err() {
+        report.error(
+            "artwork.read",
+            "The artwork is damaged and could not be read.",
+        );
+        return report;
+    }
     report.width = Some(width);
     report.height = Some(height);
     report.color = Some(format!("{color:?}"));
@@ -449,6 +463,17 @@ mod tests {
                 .findings
                 .iter()
                 .any(|f| f.code == "artwork.color")
+        );
+
+        // A valid header over cut-off pixel data is damaged, not clean.
+        let cut = dir.path().join("d.png");
+        let full = std::fs::read(&good).unwrap();
+        std::fs::write(&cut, &full[..full.len() / 2]).unwrap();
+        assert!(
+            check_artwork(&cut)
+                .findings
+                .iter()
+                .any(|f| f.code == "artwork.read")
         );
 
         let (hash, bytes) = hash_file(&good).unwrap();
