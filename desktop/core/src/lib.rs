@@ -9,7 +9,9 @@ pub mod ern_export;
 pub mod ern_import;
 pub mod ids;
 pub mod model;
+pub mod pdf;
 pub mod readiness;
+pub mod royalties;
 
 pub use db::{Catalogue, Owner};
 

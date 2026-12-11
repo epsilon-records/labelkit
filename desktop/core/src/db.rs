@@ -17,7 +17,8 @@ use crate::{Error, Result};
 const PARKED: i64 = i32::MAX as i64;
 
 /// Schema version; each step in `MIGRATIONS` moves it up by one.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE labels (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
@@ -116,7 +117,9 @@ CREATE TABLE changes (
     op TEXT NOT NULL,
     detail TEXT
 );
-"#];
+"#,
+    crate::royalties::MIGRATION,
+];
 
 /// Release fields the app may edit, with how each one is stored.
 const RELEASE_FIELDS: &[(&str, FieldKind)] = &[

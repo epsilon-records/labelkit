@@ -11,19 +11,22 @@ use labelkit_core::{Catalogue, Owner};
 use serde::Serialize;
 use tauri::Manager;
 
-struct AppState {
+mod royalties_cmds;
+use royalties_cmds::*;
+
+pub(crate) struct AppState {
     catalogue: Mutex<Catalogue>,
     path: PathBuf,
     pending_import: Mutex<Option<ImportPlan>>,
 }
 
-type CmdResult<T> = Result<T, String>;
+pub(crate) type CmdResult<T> = Result<T, String>;
 
-fn err(e: impl std::fmt::Display) -> String {
+pub(crate) fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-fn with<T>(
+pub(crate) fn with<T>(
     state: &tauri::State<'_, AppState>,
     f: impl FnOnce(&Catalogue) -> labelkit_core::Result<T>,
 ) -> CmdResult<T> {
@@ -378,6 +381,24 @@ pub fn run() {
             import_apply,
             import_cancel,
             export_ern,
+            royalty_overview,
+            report_preview,
+            report_import,
+            report_remove,
+            sales_rematch,
+            splits,
+            split_set,
+            split_remove,
+            payee_add,
+            payee_update,
+            payee_entries,
+            entry_add,
+            entry_remove,
+            period_close,
+            statement_save_pdf,
+            payout_prepare,
+            payout_discard,
+            payout_approve,
         ])
         .run(tauri::generate_context!())
         .expect("LabelKit could not start");

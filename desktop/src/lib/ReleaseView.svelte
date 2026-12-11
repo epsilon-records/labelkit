@@ -4,6 +4,7 @@
 	import AssetBox from './AssetBox.svelte';
 	import Credits from './Credits.svelte';
 	import Field from './Field.svelte';
+	import Splits from './Splits.svelte';
 	import { api, clock, euDate, type Info, type ReleaseDetail } from './api';
 
 	type Props = {
@@ -346,6 +347,8 @@
 			{onchange}
 			{onerror}
 		/>
+		<h3>Royalty splits</h3>
+		<Splits releaseId={r.id} {onerror} />
 	</section>
 
 	<section aria-labelledby="tracks-h">

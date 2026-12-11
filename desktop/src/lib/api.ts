@@ -196,3 +196,160 @@ export function euDate(iso: string | null): string {
 export function megabytes(bytes: number): string {
 	return `${(bytes / 1_000_000).toFixed(1)} MB`;
 }
+
+// ---- royalties (labelkit 0066). Money arrives in micros: millionths of the currency.
+
+export type ReportMapping = {
+	isrc: string | null;
+	upc: string | null;
+	store: string | null;
+	territory: string | null;
+	units: string | null;
+	net: string;
+	currency_column: string | null;
+	currency: string | null;
+	decimal: '.' | ',';
+};
+export type Payee = { id: string; name: string; email: string | null; iban: string | null };
+export type PayeeSummary = { payee: Payee; balances: Record<string, number>; releases: number };
+export type ReportRow = {
+	id: string;
+	source: string;
+	file_name: string;
+	period_start: string;
+	period_end: string;
+	rows: number;
+	unmatched: number;
+	closed: boolean;
+	totals: Record<string, number>;
+};
+export type Statement = {
+	id: string;
+	period_start: string;
+	period_end: string;
+	payee_id: string;
+	payee: string;
+	currency: string;
+	opening_micros: number;
+	earned_micros: number;
+	charged_micros: number;
+	paid_micros: number;
+	closing_micros: number;
+	issued_at: string;
+};
+export type PayoutRun = {
+	id: string;
+	currency: string;
+	minimum_micros: number;
+	created_at: string;
+	approved_at: string | null;
+	approved_by: string | null;
+	items: { payee_id: string; payee: string; iban: string | null; amount_micros: number }[];
+};
+export type Entry = {
+	id: string;
+	release_id: string | null;
+	release: string | null;
+	kind: string;
+	amount_micros: number;
+	currency: string;
+	on_date: string;
+	note: string | null;
+	statement_id: string | null;
+};
+export type Split = {
+	payee_id: string;
+	payee: string;
+	share_ppm: number;
+	contract_id: string | null;
+};
+
+export const royalties = {
+	overview: () =>
+		invoke<{
+			payees: PayeeSummary[];
+			reports: ReportRow[];
+			statements: Statement[];
+			payouts: PayoutRun[];
+		}>('royalty_overview'),
+	preview: (path: string, source: string) =>
+		invoke<{
+			file_name: string;
+			preview: {
+				delimiter: string;
+				headers: string[];
+				sample: string[][];
+				saved: ReportMapping | null;
+			};
+		}>('report_preview', { path, source }),
+	import: (
+		path: string,
+		source: string,
+		periodStart: string,
+		periodEnd: string,
+		mapping: ReportMapping
+	) =>
+		invoke<{
+			report_id: string;
+			rows: number;
+			matched: number;
+			unmatched: number;
+			totals: Record<string, number>;
+			problems: string[];
+		}>('report_import', { path, source, periodStart, periodEnd, mapping }),
+	removeReport: (id: string) => invoke<void>('report_remove', { id }),
+	rematch: () => invoke<number>('sales_rematch'),
+	splits: (releaseId: string) => invoke<Split[]>('splits', { releaseId }),
+	setSplit: (releaseId: string, payee: string, percent: string) =>
+		invoke<void>('split_set', { releaseId, payee, percent }),
+	removeSplit: (releaseId: string, payeeId: string) =>
+		invoke<void>('split_remove', { releaseId, payeeId }),
+	addPayee: (name: string) => invoke<string>('payee_add', { name }),
+	updatePayee: (id: string, email: string | null, iban: string | null) =>
+		invoke<Payee>('payee_update', { id, email, iban }),
+	entries: (id: string) => invoke<Entry[]>('payee_entries', { id }),
+	addEntry: (e: {
+		payeeId: string;
+		releaseId: string | null;
+		kind: string;
+		amount: string;
+		currency: string;
+		onDate: string;
+		note: string | null;
+	}) => invoke<string>('entry_add', e),
+	removeEntry: (id: string) => invoke<void>('entry_remove', { id }),
+	closePeriod: (start: string, end: string) =>
+		invoke<{
+			period_id: string;
+			reports: number;
+			statements: number;
+			label_micros: Record<string, number>;
+		}>('period_close', { start, end }),
+	savePdf: (id: string, path: string) => invoke<void>('statement_save_pdf', { id, path }),
+	preparePayout: (currency: string, minimum: string) =>
+		invoke<PayoutRun>('payout_prepare', { currency, minimum }),
+	discardPayout: (id: string) => invoke<void>('payout_discard', { id }),
+	approvePayout: (id: string, approver: string, reference: string, path: string) =>
+		invoke<void>('payout_approve', { id, approver, reference, path })
+};
+
+/** "1.234,56 EUR" from micros. */
+export function money(micros: number, currency: string): string {
+	const cents = Math.round(Math.abs(micros) / 10_000);
+	const whole = Math.floor(cents / 100)
+		.toString()
+		.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+	const sign = micros < 0 && cents > 0 ? '-' : '';
+	return `${sign}${whole},${String(cents % 100).padStart(2, '0')} ${currency}`;
+}
+
+/** "12,5%" from parts per million. */
+export function percent(ppm: number): string {
+	return `${String(ppm / 10_000).replace('.', ',')}%`;
+}
+
+/** DD-MM-YYYY typed or shown; YYYY-MM-DD stored. */
+export function isoDate(v: string): string {
+	const m = /^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$/.exec(v.trim());
+	return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : v.trim();
+}
