@@ -5,37 +5,48 @@
 	type Props = { releaseId: string; onerror: (m: string) => void };
 	let { releaseId, onerror }: Props = $props();
 	let splits = $state<Split[]>([]);
+	// The release the shown splits belong to; a reply for an earlier release is dropped.
+	let splitsFor = $state<string | null>(null);
 	let payee = $state('');
 	let share = $state('');
 
-	async function load() {
+	async function load(id: string) {
 		try {
-			splits = await royalties.splits(releaseId);
+			const list = await royalties.splits(id);
+			if (id === releaseId) {
+				splits = list;
+				splitsFor = id;
+			}
 		} catch (e) {
-			onerror(String(e));
+			if (id === releaseId) onerror(String(e));
 		}
 	}
 	$effect(() => {
-		void releaseId;
-		load();
+		const id = releaseId;
+		splits = [];
+		splitsFor = null;
+		load(id);
 	});
-	const total = $derived(splits.reduce((a, s) => a + s.share_ppm, 0));
+	const shown = $derived(splitsFor === releaseId ? splits : []);
+	const total = $derived(shown.reduce((a, s) => a + s.share_ppm, 0));
 
 	async function add(event: SubmitEvent) {
 		event.preventDefault();
 		try {
-			await royalties.setSplit(releaseId, payee, share);
+			const id = releaseId;
+			await royalties.setSplit(id, payee, share);
 			payee = '';
 			share = '';
-			await load();
+			await load(id);
 		} catch (e) {
 			onerror(String(e));
 		}
 	}
-	async function remove(id: string) {
+	async function remove(release: string, payeeId: string) {
+		if (release !== releaseId) return;
 		try {
-			await royalties.removeSplit(releaseId, id);
-			await load();
+			await royalties.removeSplit(release, payeeId);
+			await load(release);
 		} catch (e) {
 			onerror(String(e));
 		}
@@ -44,14 +55,14 @@
 
 <div class="splits" data-path="release.splits">
 	<ul>
-		{#each splits as s (s.payee_id)}
+		{#each shown as s (s.payee_id)}
 			<li>
 				<span>{s.payee}</span><span class="mono">{percent(s.share_ppm)}</span>
 				<button
 					type="button"
 					class="x"
 					aria-label="Remove {s.payee}'s share"
-					onclick={() => remove(s.payee_id)}
+					onclick={() => remove(splitsFor ?? '', s.payee_id)}
 				>
 					×
 				</button>
@@ -59,7 +70,7 @@
 		{:else}
 			<li class="empty">No splits: the label keeps all net receipts.</li>
 		{/each}
-		{#if splits.length}<li class="label">
+		{#if shown.length}<li class="label">
 				Label keeps <span class="mono">{percent(1_000_000 - total)}</span>
 			</li>{/if}
 	</ul>

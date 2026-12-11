@@ -203,13 +203,38 @@ impl Doc {
         self.ensure(line_h);
         self.y -= line_h;
         let y = self.y;
-        for ((text, face), (x, align)) in cells.iter().zip(cols) {
+        const GAP: f32 = 8.0;
+        for (i, ((text, face), (x, align))) in cells.iter().zip(cols).enumerate() {
+            // A left-aligned cell ends before the next column starts; a right-aligned cell
+            // starts after the previous one. Text that doesn't fit is cut with an ellipsis.
+            let room = match align {
+                Align::Left => cols.get(i + 1).map(|(nx, na)| match na {
+                    Align::Left => nx - x - GAP,
+                    // The next cell is right-aligned at nx; leave it room for a short number.
+                    Align::Right => nx - x - GAP - 70.0,
+                }),
+                Align::Right => i.checked_sub(1).map(|p| x - cols[p].0 - GAP),
+            }
+            .unwrap_or(PAGE_W - 2.0 * MARGIN - x);
+            let text = self.fit(*face, size, text, room.max(10.0));
             let x = match align {
                 Align::Left => MARGIN + x,
-                Align::Right => MARGIN + x - self.text_width(*face, size, text),
+                Align::Right => MARGIN + x - self.text_width(*face, size, &text),
             };
-            self.put(*face, size, x, y, text);
+            self.put(*face, size, x, y, &text);
         }
+    }
+
+    /// `text` cut to `width` points, ending in an ellipsis when it was cut.
+    pub fn fit(&self, face: Face, size: f32, text: &str, width: f32) -> String {
+        if self.text_width(face, size, text) <= width {
+            return text.to_string();
+        }
+        let mut out: String = text.to_string();
+        while !out.is_empty() && self.text_width(face, size, &format!("{out}…")) > width {
+            out.pop();
+        }
+        format!("{}…", out.trim_end())
     }
 
     pub fn rule(&mut self) {
@@ -309,8 +334,12 @@ mod tests {
         assert!(bytes.starts_with(b"%PDF"));
         assert!(bytes.len() > 10_000);
         let text = String::from_utf8_lossy(&bytes);
-        assert!(
-            text.matches("/Type /Page").count() >= 2 || text.matches("/Type/Page").count() >= 2
-        );
+        // Count page objects only: "/Type /Page" followed by anything but the "s" of "/Pages".
+        let pages = |needle: &str| {
+            text.match_indices(needle)
+                .filter(|(i, _)| text.as_bytes().get(i + needle.len()) != Some(&b's'))
+                .count()
+        };
+        assert!(pages("/Type /Page") + pages("/Type/Page") >= 2);
     }
 }

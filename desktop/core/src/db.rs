@@ -288,12 +288,26 @@ impl Catalogue {
     fn setup(conn: Connection, author: &str) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        for (i, step) in MIGRATIONS.iter().enumerate().skip(version.max(0) as usize) {
-            let tx = conn.unchecked_transaction()?;
-            tx.execute_batch(step)?;
-            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
-            tx.commit()?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        // Each step takes the write lock before it reads the version, so two processes opening
+        // the same catalogue during an upgrade run every step exactly once.
+        for (i, step) in MIGRATIONS.iter().enumerate() {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let done = (|| -> Result<()> {
+                let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+                if version.max(0) as usize <= i {
+                    conn.execute_batch(step)?;
+                    conn.pragma_update(None, "user_version", (i + 1) as i64)?;
+                }
+                Ok(())
+            })();
+            match done {
+                Ok(()) => conn.execute_batch("COMMIT")?,
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    return Err(e);
+                }
+            }
         }
         Ok(Self {
             conn,

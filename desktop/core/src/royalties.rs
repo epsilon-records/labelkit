@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{Catalogue, new_id, now, valid_date};
@@ -54,7 +54,10 @@ CREATE TABLE sales (
     territory TEXT,
     units INTEGER NOT NULL,
     net_micros INTEGER NOT NULL,
-    currency TEXT NOT NULL
+    currency TEXT NOT NULL,
+    -- The period the sale was counted in. A row that matches no release stays uncounted until
+    -- it does, so it can still reach its payees in a later period.
+    royalty_period_id TEXT REFERENCES royalty_periods(id)
 );
 CREATE INDEX sales_report_idx ON sales(report_id);
 CREATE INDEX sales_release_idx ON sales(release_id);
@@ -103,6 +106,17 @@ CREATE TABLE ledger (
     author TEXT NOT NULL
 );
 CREATE INDEX ledger_payee_idx ON ledger(payee_id, currency);
+-- What a royalty ledger entry was made of when its period closed, per store, so an issued
+-- statement never changes when a split changes later.
+CREATE TABLE royalty_lines (
+    ledger_id TEXT NOT NULL REFERENCES ledger(id),
+    store TEXT NOT NULL,
+    units INTEGER NOT NULL,
+    net_micros INTEGER NOT NULL,
+    share_ppm INTEGER NOT NULL,
+    amount_micros INTEGER NOT NULL,
+    PRIMARY KEY (ledger_id, store)
+);
 CREATE TABLE payout_runs (
     id TEXT PRIMARY KEY,
     currency TEXT NOT NULL,
@@ -110,8 +124,11 @@ CREATE TABLE payout_runs (
     created_at TEXT NOT NULL,
     approved_at TEXT,
     approved_by TEXT,
+    -- The payment file written on approval, kept so it can be saved again.
+    payment_file TEXT,
     author TEXT NOT NULL
 );
+CREATE UNIQUE INDEX payout_runs_one_open ON payout_runs(currency) WHERE approved_at IS NULL;
 CREATE TABLE payout_items (
     run_id TEXT NOT NULL REFERENCES payout_runs(id) ON DELETE CASCADE,
     payee_id TEXT NOT NULL REFERENCES payees(id),
@@ -124,51 +141,95 @@ pub const MICROS: i64 = 1_000_000;
 
 // ---------------------------------------------------------------- money
 
-/// Parse an amount as a report writes it: "1,234.56", "1.234,56", "-0.004321", "€ 12".
-/// `decimal` is the report's decimal separator.
+/// Parse an amount as a report writes it: "1,234.56", "1.234,56", "1 234,56", "-0.004321",
+/// "(12.50)", "€ 12", "12 EUR". `decimal` is the report's decimal separator. Anything else,
+/// such as "1e3" or "12.34.56", is refused rather than read as some other number.
 pub fn parse_amount(raw: &str, decimal: char) -> Option<i64> {
     let thousands = if decimal == ',' { '.' } else { ',' };
-    let mut s: String = raw
-        .trim()
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != thousands && *c != '\'')
-        .filter(|c| c.is_ascii_digit() || *c == decimal || *c == '-' || *c == '(' || *c == ')')
-        .collect();
+    let is_currency = |c: char| c.is_alphabetic() || matches!(c, '€' | '$' | '£' | '¥' | '₩' | '₹');
+    let strip = |t: &str| -> String {
+        t.trim()
+            .trim_start_matches(|c: char| is_currency(c) || c.is_whitespace())
+            .trim_end_matches(|c: char| is_currency(c) || c.is_whitespace())
+            .to_string()
+    };
+    let mut s = strip(raw);
     let mut negative = false;
-    if s.starts_with('(') && s.ends_with(')') {
+    if s.starts_with('(') && s.ends_with(')') && s.len() >= 2 {
         negative = true;
-        s = s[1..s.len() - 1].to_string();
+        s = strip(&s[1..s.len() - 1]);
     }
-    if let Some(rest) = s.strip_prefix('-') {
+    if let Some(rest) = s.strip_prefix('-').or_else(|| s.strip_prefix('−')) {
         negative = !negative;
-        s = rest.to_string();
+        s = strip(rest);
+    } else if let Some(rest) = s.strip_prefix('+') {
+        s = strip(rest);
     }
-    if s.is_empty() || s.contains('-') || s.contains('(') {
+    if s.is_empty() {
         return None;
     }
-    let (whole, frac) = s.split_once(decimal).unwrap_or((&s, ""));
-    if whole.is_empty() && frac.is_empty() || frac.contains(decimal) {
+    let (whole, frac) = match s.split_once(decimal) {
+        Some((w, f)) => (w, Some(f)),
+        None => (s.as_str(), None),
+    };
+    if let Some(f) = frac
+        && (f.is_empty() && whole.is_empty() || !f.chars().all(|c| c.is_ascii_digit()))
+    {
         return None;
     }
-    let whole: i64 = if whole.is_empty() {
+    // The whole part is plain digits, or digits grouped in threes by one separator.
+    let groups: Vec<&str> = whole
+        .split(|c: char| {
+            c == thousands || c == '\'' || c == ' ' || c == '\u{a0}' || c == '\u{202f}'
+        })
+        .collect();
+    if !groups.iter().all(|g| g.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    if groups.len() > 1
+        && (groups[0].is_empty() || groups[0].len() > 3 || groups[1..].iter().any(|g| g.len() != 3))
+    {
+        return None;
+    }
+    let digits: String = groups.concat();
+    if digits.is_empty() && frac.is_none_or(str::is_empty) {
+        return None;
+    }
+    let whole: i64 = if digits.is_empty() {
         0
     } else {
-        whole.parse().ok()?
+        digits.parse().ok()?
     };
     // Round half away from zero at the sixth decimal.
-    let digits: Vec<u32> = frac
+    let frac: Vec<u32> = frac
+        .unwrap_or("")
         .chars()
         .map(|c| c.to_digit(10))
         .collect::<Option<_>>()?;
     let mut micros: i64 = 0;
     for i in 0..6 {
-        micros = micros * 10 + i64::from(digits.get(i).copied().unwrap_or(0));
+        micros = micros * 10 + i64::from(frac.get(i).copied().unwrap_or(0));
     }
-    if digits.get(6).is_some_and(|d| *d >= 5) {
+    if frac.get(6).is_some_and(|d| *d >= 5) {
         micros += 1;
     }
     let total = whole.checked_mul(MICROS)?.checked_add(micros)?;
     Some(if negative { -total } else { total })
+}
+
+/// An amount a person typed, in either convention: "1234,56", "1.234,56", "1,234.56",
+/// "250". Input that reads as two different numbers, such as "1.234", is refused.
+pub fn parse_typed_amount(raw: &str) -> std::result::Result<i64, String> {
+    match (parse_amount(raw, '.'), parse_amount(raw, ',')) {
+        (Some(a), Some(b)) if a != b => Err(format!(
+            "\"{}\" could mean {} or {}; write it as 1234,56 or 1234.56",
+            raw.trim(),
+            format_money(a, "").trim_end(),
+            format_money(b, "").trim_end()
+        )),
+        (Some(a), _) | (None, Some(a)) => Ok(a),
+        (None, None) => Err("a number such as 250 or 250,00".into()),
+    }
 }
 
 /// "1.234,56 EUR": two decimals, European separators, rounded half away from zero.
@@ -220,12 +281,32 @@ pub struct CsvPreview {
 }
 
 fn sniff_delimiter(text: &str) -> u8 {
-    let first = text.lines().next().unwrap_or("");
-    b",;\t|"
-        .iter()
-        .copied()
-        .max_by_key(|d| first.matches(char::from(*d)).count())
-        .unwrap_or(b',')
+    let first = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .next()
+        .unwrap_or("");
+    // Count separators outside quoted fields only.
+    let mut quoted = false;
+    let mut counts = [0usize; 4];
+    for c in first.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            ',' if !quoted => counts[0] += 1,
+            ';' if !quoted => counts[1] += 1,
+            '\t' if !quoted => counts[2] += 1,
+            '|' if !quoted => counts[3] += 1,
+            _ => {}
+        }
+    }
+    let best = (0..4)
+        .max_by_key(|i| (counts[*i], std::cmp::Reverse(*i)))
+        .unwrap_or(0);
+    if counts[best] == 0 {
+        b','
+    } else {
+        b",;\t|"[best]
+    }
 }
 
 fn reader(text: &str) -> csv::Reader<&[u8]> {
@@ -441,7 +522,12 @@ pub fn import_report(
         } else {
             out.unmatched += 1;
         }
-        *out.totals.entry(currency.clone()).or_default() += net;
+        let total = out.totals.entry(currency.clone()).or_default();
+        *total = total.checked_add(*net).ok_or_else(|| {
+            Error::Invalid(format!(
+                "the {currency} total of this report is too large to be a real sales report"
+            ))
+        })?;
         tx.execute(
             "INSERT INTO sales (report_id, isrc, upc, release_id, recording_id, store, territory, units, net_micros, currency)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -515,7 +601,7 @@ pub fn rematch(cat: &Catalogue) -> Result<usize> {
     let rows: Vec<(i64, Option<String>, Option<String>)> = {
         let mut stmt = cat.conn().prepare(
             "SELECT s.id, s.isrc, s.upc FROM sales s JOIN sales_reports r ON r.id = s.report_id
-             WHERE s.release_id IS NULL AND r.royalty_period_id IS NULL",
+             WHERE s.release_id IS NULL AND s.royalty_period_id IS NULL",
         )?;
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?
@@ -532,8 +618,7 @@ pub fn rematch(cat: &Catalogue) -> Result<usize> {
         }
     }
     cat.conn().execute(
-        "UPDATE sales_reports SET unmatched = (SELECT count(*) FROM sales s WHERE s.report_id = sales_reports.id AND s.release_id IS NULL)
-         WHERE royalty_period_id IS NULL",
+        "UPDATE sales_reports SET unmatched = (SELECT count(*) FROM sales s WHERE s.report_id = sales_reports.id AND s.release_id IS NULL)",
         [],
     )?;
     Ok(fixed)
@@ -795,6 +880,8 @@ pub fn set_split(
     let ppm = parse_percent(percent)
         .ok_or_else(|| Error::Invalid("share: a percentage above 0 and up to 100".into()))?;
     cat.release(release_id)?;
+    // One transaction: a rejected share leaves no new payee behind.
+    let tx = cat.conn().unchecked_transaction()?;
     let payee_id = ensure_payee(cat, payee_name)?;
     let others: i64 = cat.conn().query_row(
         "SELECT coalesce(sum(share_ppm), 0) FROM royalty_splits WHERE release_id = ?1 AND payee_id <> ?2",
@@ -815,7 +902,9 @@ pub fn set_split(
            updated_at = excluded.updated_at, author = excluded.author",
         params![release_id, payee_id, ppm, contract_id, now(), cat.author()],
     )?;
-    cat.log("royalty_splits", release_id, "upsert", Some(&payee_id))
+    cat.log("royalty_splits", release_id, "upsert", Some(&payee_id))?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub fn remove_split(cat: &Catalogue, release_id: &str, payee_id: &str) -> Result<()> {
@@ -870,15 +959,7 @@ pub fn add_entry(
         ));
     }
     valid_date(on_date).ok_or_else(|| Error::Invalid("date: DD-MM-YYYY".into()))?;
-    let value = parse_amount(
-        amount,
-        if amount.contains(',') && !amount.contains('.') {
-            ','
-        } else {
-            '.'
-        },
-    )
-    .ok_or_else(|| Error::Invalid("amount: a number such as 250 or 250,00".into()))?;
+    let value = parse_typed_amount(amount).map_err(|e| Error::Invalid(format!("amount: {e}")))?;
     let signed = match kind {
         "advance" | "expense" => {
             if value <= 0 {
@@ -965,8 +1046,11 @@ pub struct PeriodResult {
     pub period_id: String,
     pub reports: usize,
     pub statements: usize,
-    /// Net receipts with no payee share, per currency: the label's part and unmatched rows.
+    /// The label's part of counted net receipts, per currency.
     pub label_micros: BTreeMap<String, i64>,
+    /// Net receipts in closed reports that match no release yet, per currency. They stay with
+    /// the label until they match, and are counted in the period after they do.
+    pub unmatched_micros: BTreeMap<String, i64>,
 }
 
 /// Close the royalty period ending `period_end`: every report not yet on a statement whose
@@ -1004,18 +1088,31 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
         "UPDATE sales_reports SET royalty_period_id = ?1 WHERE royalty_period_id IS NULL AND period_end <= ?2",
         params![period_id, period_end],
     )?;
+    // Count every matched sale not yet counted from reports that have reached a period:
+    // this period's, and rows of earlier reports that matched a release since.
+    tx.execute(
+        "UPDATE sales SET royalty_period_id = ?1 WHERE royalty_period_id IS NULL AND release_id IS NOT NULL
+         AND report_id IN (SELECT id FROM sales_reports WHERE royalty_period_id IS NOT NULL)",
+        [&period_id],
+    )?;
 
-    // Net receipts per release and currency for this period.
-    let mut income: BTreeMap<(Option<String>, String), i64> = BTreeMap::new();
+    // Net receipts per release, currency and store for this period.
+    // (release, currency) -> [(store, units, net)]
+    type StoreNets = Vec<(String, i64, i64)>;
+    let mut income: BTreeMap<(String, String), StoreNets> = BTreeMap::new();
     {
         let mut stmt = tx.prepare(
-            "SELECT s.release_id, s.currency, sum(s.net_micros) FROM sales s
-             JOIN sales_reports r ON r.id = s.report_id WHERE r.royalty_period_id = ?1
-             GROUP BY s.release_id, s.currency",
+            "SELECT release_id, currency, store, sum(units), sum(net_micros) FROM sales
+             WHERE royalty_period_id = ?1 GROUP BY release_id, currency, store ORDER BY release_id, currency, store",
         )?;
-        for row in stmt.query_map([&period_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
-            let (release, currency, net): (Option<String>, String, i64) = row?;
-            income.insert((release, currency), net);
+        for row in stmt.query_map([&period_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })? {
+            let (release, currency, store, units, net): (String, String, String, i64, i64) = row?;
+            income
+                .entry((release, currency))
+                .or_default()
+                .push((store, units, net));
         }
     }
     let mut result = PeriodResult {
@@ -1023,25 +1120,48 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
         reports,
         ..Default::default()
     };
+    {
+        let mut stmt = tx.prepare(
+            "SELECT s.currency, sum(s.net_micros) FROM sales s JOIN sales_reports r ON r.id = s.report_id
+             WHERE s.release_id IS NULL AND r.royalty_period_id IS NOT NULL GROUP BY s.currency",
+        )?;
+        for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (currency, net): (String, i64) = row?;
+            result.unmatched_micros.insert(currency, net);
+        }
+    }
     let mut touched: BTreeSet<(String, String)> = BTreeSet::new();
-    for ((release, currency), net) in &income {
+    for ((release, currency), stores) in &income {
+        let net: i64 = stores.iter().map(|(_, _, n)| n).sum();
         let mut paid_out = 0;
-        if let Some(release) = release {
-            for s in splits(cat, release)? {
-                let amount = share(*net, s.share_ppm);
-                if amount == 0 {
-                    continue;
-                }
-                paid_out += amount;
-                tx.execute(
-                    "INSERT INTO ledger (id, payee_id, release_id, kind, amount_micros, currency, note, on_date, at, author)
-                     VALUES (?1, ?2, ?3, 'royalty', ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![new_id(), s.payee_id, release, amount, currency,
-                        format!("{}% of {}", format_percent(s.share_ppm), format_money(*net, currency)),
-                        period_end, at, cat.author()],
-                )?;
-                touched.insert((s.payee_id, currency.clone()));
+        for s in splits(cat, release)? {
+            // Each store's share is floored on its own; the entry is their sum, so the
+            // statement's detail always adds up to its total.
+            let lines: Vec<(&String, i64, i64, i64)> = stores
+                .iter()
+                .map(|(store, units, n)| (store, *units, *n, share(*n, s.share_ppm)))
+                .collect();
+            let amount: i64 = lines.iter().map(|l| l.3).sum();
+            if amount == 0 {
+                continue;
             }
+            paid_out += amount;
+            let ledger_id = new_id();
+            tx.execute(
+                "INSERT INTO ledger (id, payee_id, release_id, kind, amount_micros, currency, note, on_date, at, author)
+                 VALUES (?1, ?2, ?3, 'royalty', ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![ledger_id, s.payee_id, release, amount, currency,
+                    format!("{}% of {}", format_percent(s.share_ppm), format_money(net, currency)),
+                    period_end, at, cat.author()],
+            )?;
+            for (store, units, n, a) in lines {
+                tx.execute(
+                    "INSERT INTO royalty_lines (ledger_id, store, units, net_micros, share_ppm, amount_micros)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![ledger_id, store, units, n, s.share_ppm, a],
+                )?;
+            }
+            touched.insert((s.payee_id, currency.clone()));
         }
         *result.label_micros.entry(currency.clone()).or_default() += net - paid_out;
     }
@@ -1133,6 +1253,40 @@ fn eu(iso: &str) -> String {
     }
 }
 
+/// One release and store on an issued statement, as allocated when its period closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatementLine {
+    pub release: String,
+    pub upc: String,
+    pub store: String,
+    pub units: i64,
+    pub net_micros: i64,
+    pub share_ppm: i64,
+    pub amount_micros: i64,
+}
+
+pub fn statement_lines(cat: &Catalogue, statement_id: &str) -> Result<Vec<StatementLine>> {
+    let mut stmt = cat.conn().prepare(
+        "SELECT r.title, r.upc, l.store, l.units, l.net_micros, l.share_ppm, l.amount_micros
+         FROM ledger g JOIN royalty_lines l ON l.ledger_id = g.id JOIN releases r ON r.id = g.release_id
+         WHERE g.statement_id = ?1 AND g.kind = 'royalty'
+         ORDER BY r.title, l.net_micros DESC",
+    )?;
+    Ok(stmt
+        .query_map([statement_id], |r| {
+            Ok(StatementLine {
+                release: r.get(0)?,
+                upc: r.get(1)?,
+                store: r.get(2)?,
+                units: r.get(3)?,
+                net_micros: r.get(4)?,
+                share_ppm: r.get(5)?,
+                amount_micros: r.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// The statement as a PDF: summary, earnings per release and store, and charges.
 pub fn statement_pdf(cat: &Catalogue, statement_id: &str) -> Result<Vec<u8>> {
     use crate::pdf::{Align, Doc, Face};
@@ -1187,27 +1341,19 @@ pub fn statement_pdf(cat: &Catalogue, statement_id: &str) -> Result<Vec<u8>> {
     }
     d.space(14.0);
     d.heading("Royalties by release and store", 13.0);
-    let mut stmt = cat.conn().prepare(
-        "SELECT r.title, r.upc, s.store, sum(s.units), sum(s.net_micros), sp.share_ppm
-         FROM sales s JOIN sales_reports rep ON rep.id = s.report_id
-         JOIN statements st ON st.royalty_period_id = rep.royalty_period_id
-         JOIN releases r ON r.id = s.release_id
-         JOIN royalty_splits sp ON sp.release_id = s.release_id AND sp.payee_id = st.payee_id
-         WHERE st.id = ?1 AND s.currency = st.currency
-         GROUP BY r.id, s.store ORDER BY r.title, sum(s.net_micros) DESC",
-    )?;
-    let rows: Vec<(String, String, String, i64, i64, i64)> = stmt
-        .query_map([statement_id], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let rows: Vec<(String, String, String, i64, i64, i64)> = statement_lines(cat, statement_id)?
+        .into_iter()
+        .map(|l| {
+            (
+                l.release,
+                l.upc,
+                l.store,
+                l.units,
+                l.net_micros,
+                l.amount_micros,
+            )
+        })
+        .collect();
     let tcols = [
         (0.0, Align::Left),
         (250.0, Align::Left),
@@ -1229,16 +1375,15 @@ pub fn statement_pdf(cat: &Catalogue, statement_id: &str) -> Result<Vec<u8>> {
     if rows.is_empty() {
         d.paragraph(Face::Regular, 9.5, "No sales this period.");
     }
-    for (title, upc, store, units, net, ppm) in &rows {
+    for (title, upc, store, units, net, amount) in &rows {
         let name = format!("{title} ({upc})");
-        let name: String = name.chars().take(44).collect();
         d.row(
             &[
                 (&name, Face::Regular),
                 (store, Face::Regular),
                 (&units.to_string(), Face::Mono),
                 (&money(*net), Face::Mono),
-                (&money(share(*net, *ppm)), Face::Mono),
+                (&money(*amount), Face::Mono),
             ],
             &tcols,
             9.0,
@@ -1266,7 +1411,6 @@ pub fn statement_pdf(cat: &Catalogue, statement_id: &str) -> Result<Vec<u8>> {
                     .map(|n| format!(" · {n}"))
                     .unwrap_or_default()
             );
-            let what: String = what.chars().take(52).collect();
             d.row(
                 &[
                     (&eu(&e.on_date), Face::Mono),
@@ -1303,21 +1447,42 @@ pub struct PayoutRun {
     pub items: Vec<PayoutItem>,
 }
 
+/// What `payee` can be paid now in `currency`: the latest stated balance plus payments made
+/// since, in whole cents.
+fn due(conn: &Connection, payee_id: &str, currency: &str) -> Result<i64> {
+    let closing: Option<i64> = conn
+        .query_row(
+            "SELECT s.closing_micros FROM statements s JOIN royalty_periods p ON p.id = s.royalty_period_id
+             WHERE s.payee_id = ?1 AND s.currency = ?2 ORDER BY p.period_end DESC LIMIT 1",
+            params![payee_id, currency],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(closing) = closing else {
+        return Ok(0);
+    };
+    let paid_since: i64 = conn.query_row(
+        "SELECT coalesce(sum(amount_micros), 0) FROM ledger WHERE payee_id = ?1 AND currency = ?2
+         AND kind = 'payment' AND statement_id IS NULL",
+        params![payee_id, currency],
+        |r| r.get(0),
+    )?;
+    let due = closing + paid_since;
+    Ok(due - due.rem_euclid(10_000))
+}
+
 /// Prepare a payout run: everyone whose latest stated balance in `currency`, less what was
 /// paid since, is at least `minimum`. Nothing is paid until a person approves the run.
 pub fn prepare_payout(cat: &Catalogue, currency: &str, minimum: &str) -> Result<PayoutRun> {
     let currency = currency.trim().to_uppercase();
-    let minimum = parse_amount(
-        minimum,
-        if minimum.contains(',') && !minimum.contains('.') {
-            ','
-        } else {
-            '.'
-        },
-    )
-    .filter(|m| *m >= 0)
-    .ok_or_else(|| Error::Invalid("minimum: an amount such as 50".into()))?;
-    let open: i64 = cat.conn().query_row(
+    let minimum =
+        parse_typed_amount(minimum).map_err(|e| Error::Invalid(format!("minimum: {e}")))?;
+    if minimum < 0 {
+        return Err(Error::Invalid("minimum: an amount of 0 or more".into()));
+    }
+    // Takes the write lock first, so two app windows can't both open a run for one currency.
+    let tx = Transaction::new_unchecked(cat.conn(), TransactionBehavior::Immediate)?;
+    let open: i64 = tx.query_row(
         "SELECT count(*) FROM payout_runs WHERE approved_at IS NULL AND currency = ?1",
         [&currency],
         |r| r.get(0),
@@ -1327,41 +1492,19 @@ pub fn prepare_payout(cat: &Catalogue, currency: &str, minimum: &str) -> Result<
             "approve or discard the open payout run first".into(),
         ));
     }
-    let mut candidates = Vec::new();
-    {
-        let mut stmt = cat.conn().prepare(
-            "SELECT s.payee_id, s.closing_micros, p.period_end FROM statements s
-             JOIN royalty_periods p ON p.id = s.royalty_period_id
-             WHERE s.currency = ?1 AND p.period_end = (
-               SELECT max(p2.period_end) FROM statements s2 JOIN royalty_periods p2 ON p2.id = s2.royalty_period_id
-               WHERE s2.payee_id = s.payee_id AND s2.currency = s.currency)",
-        )?;
-        for row in stmt.query_map([&currency], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })? {
-            candidates.push(row?);
-        }
-    }
-    let tx = cat.conn().unchecked_transaction()?;
+    let payees: Vec<String> = {
+        let mut stmt =
+            tx.prepare("SELECT DISTINCT payee_id FROM statements WHERE currency = ?1")?;
+        stmt.query_map([&currency], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
     let id = new_id();
     tx.execute(
         "INSERT INTO payout_runs (id, currency, minimum_micros, created_at, author) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![id, currency, minimum, now(), cat.author()],
     )?;
-    for (payee_id, closing, _) in candidates {
-        let paid_since: i64 = tx.query_row(
-            "SELECT coalesce(sum(amount_micros), 0) FROM ledger WHERE payee_id = ?1 AND currency = ?2
-             AND kind = 'payment' AND statement_id IS NULL",
-            params![payee_id, currency],
-            |r| r.get(0),
-        )?;
-        let due = closing + paid_since;
-        // Payouts are whole cents.
-        let due = due - due.rem_euclid(10_000);
+    for payee_id in payees {
+        let due = due(&tx, &payee_id, &currency)?;
         if due > 0 && due >= minimum {
             tx.execute(
                 "INSERT INTO payout_items (run_id, payee_id, amount_micros) VALUES (?1, ?2, ?3)",
@@ -1434,6 +1577,11 @@ pub fn discard_payout(cat: &Catalogue, id: &str) -> Result<()> {
     cat.log("payout_runs", id, "discard", None)
 }
 
+/// A text field a spreadsheet would read as a formula.
+fn formula_like(v: &str) -> bool {
+    v.starts_with(['=', '+', '-', '@', '\t', '\r'])
+}
+
 /// Approve a run: records each payment in the ledger and returns the payment file (CSV) for
 /// the bank or payout provider. Every payee needs an IBAN first. LabelKit sends no money.
 pub fn approve_payout(
@@ -1442,16 +1590,56 @@ pub fn approve_payout(
     approver: &str,
     reference: &str,
 ) -> Result<String> {
-    let run = payout_run(cat, id)?;
-    if run.approved_at.is_some() {
-        return Err(Error::Invalid("this run is already approved".into()));
-    }
-    if run.items.is_empty() {
-        return Err(Error::Invalid("this run pays nobody".into()));
-    }
+    approve_payout_at(cat, id, approver, reference, &now())
+}
+
+/// [`approve_payout`] at a given time (RFC 3339); the payments are dated that day.
+pub fn approve_payout_at(
+    cat: &Catalogue,
+    id: &str,
+    approver: &str,
+    reference: &str,
+    at: &str,
+) -> Result<String> {
     let approver = approver.trim();
     if approver.is_empty() {
         return Err(Error::Invalid("type your name to approve".into()));
+    }
+    let reference = reference.trim();
+    if formula_like(reference) {
+        return Err(Error::Invalid(
+            "the reference can't start with =, +, -, @ (a spreadsheet would read it as a formula)"
+                .into(),
+        ));
+    }
+    let today = at
+        .get(..10)
+        .filter(|d| valid_date(d).is_some())
+        .ok_or_else(|| Error::Invalid("approval time".into()))?;
+    let tx = Transaction::new_unchecked(cat.conn(), TransactionBehavior::Immediate)?;
+    // Claim the run first: of two approvals, only one finds it still open.
+    let claimed = tx.execute(
+        "UPDATE payout_runs SET approved_at = ?2, approved_by = ?3 WHERE id = ?1 AND approved_at IS NULL",
+        params![id, at, approver],
+    )?;
+    if claimed == 0 {
+        payout_run(cat, id)?;
+        return Err(Error::Invalid("this run is already approved".into()));
+    }
+    let run = payout_run(cat, id)?;
+    if run.items.is_empty() {
+        return Err(Error::Invalid("this run pays nobody".into()));
+    }
+    for item in &run.items {
+        let now_due = due(&tx, &item.payee_id, &run.currency)?;
+        if now_due != item.amount_micros {
+            return Err(Error::Invalid(format!(
+                "{} is now owed {}, not {}: balances changed since this run was prepared. Discard it and prepare a new one",
+                item.payee,
+                format_money(now_due, &run.currency),
+                format_money(item.amount_micros, &run.currency)
+            )));
+        }
     }
     let missing: Vec<&str> = run
         .items
@@ -1465,10 +1653,15 @@ pub fn approve_payout(
             missing.join(", ")
         )));
     }
-    let tx = cat.conn().unchecked_transaction()?;
-    let at = now();
-    let today = &at[..10];
-    let mut csv = String::from("name,iban,amount,currency,reference\n");
+    if let Some(i) = run.items.iter().find(|i| formula_like(&i.payee)) {
+        return Err(Error::Invalid(format!(
+            "rename payee \"{}\": a name starting with =, +, -, @ would be read as a formula",
+            i.payee
+        )));
+    }
+    let mut w = csv::Writer::from_writer(Vec::new());
+    w.write_record(["name", "iban", "amount", "currency", "reference"])
+        .map_err(|e| Error::Invalid(e.to_string()))?;
     for item in &run.items {
         tx.execute(
             "INSERT INTO ledger (id, payee_id, kind, amount_micros, currency, note, on_date, at, author)
@@ -1476,30 +1669,37 @@ pub fn approve_payout(
             params![new_id(), item.payee_id, -item.amount_micros, run.currency, format!("payout run {}", &run.id[..8]), today, at, approver],
         )?;
         let cents = item.amount_micros / 10_000;
-        let field = |v: &str| {
-            if v.contains([',', '"', '\n']) {
-                format!("\"{}\"", v.replace('"', "\"\""))
-            } else {
-                v.to_string()
-            }
-        };
-        csv.push_str(&format!(
-            "{},{},{}.{:02},{},{}\n",
-            field(&item.payee),
+        w.write_record([
+            item.payee.as_str(),
             item.iban.as_deref().unwrap_or_default(),
-            cents / 100,
-            cents % 100,
-            run.currency,
-            field(reference.trim())
-        ));
+            &format!("{}.{:02}", cents / 100, cents % 100),
+            run.currency.as_str(),
+            reference,
+        ])
+        .map_err(|e| Error::Invalid(e.to_string()))?;
     }
+    let file = String::from_utf8(w.into_inner().map_err(|e| Error::Invalid(e.to_string()))?)
+        .map_err(|e| Error::Invalid(e.to_string()))?;
     tx.execute(
-        "UPDATE payout_runs SET approved_at = ?2, approved_by = ?3 WHERE id = ?1",
-        params![id, at, approver],
+        "UPDATE payout_runs SET payment_file = ?2 WHERE id = ?1",
+        params![id, file],
     )?;
     cat.log("payout_runs", id, "approve", Some(approver))?;
     tx.commit()?;
-    Ok(csv)
+    Ok(file)
+}
+
+/// The payment file of an approved run, to save it again. Payments are not booked again.
+pub fn payment_file(cat: &Catalogue, id: &str) -> Result<String> {
+    cat.conn()
+        .query_row(
+            "SELECT payment_file FROM payout_runs WHERE id = ?1",
+            [id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .ok_or_else(|| Error::NotFound("payout run".into()))?
+        .ok_or_else(|| Error::Invalid("this run hasn't been approved".into()))
 }
 
 /// Write a file next to nothing else: a small helper for the app's save dialogs.
@@ -1522,6 +1722,18 @@ mod tests {
         assert_eq!(parse_amount(".5", '.'), Some(500_000));
         assert_eq!(parse_amount("abc", '.'), None);
         assert_eq!(parse_amount("1.2.3", '.'), None);
+        assert_eq!(parse_amount("1e3", '.'), None);
+        assert_eq!(parse_amount("12.34.56", '.'), None);
+        assert_eq!(parse_amount("1,23.4", '.'), None);
+        assert_eq!(parse_amount("1 234,56", ','), Some(1_234_560_000));
+        assert_eq!(parse_amount("12 EUR", '.'), Some(12_000_000));
+        assert_eq!(parse_amount("-", '.'), None);
+        assert_eq!(parse_typed_amount("1.234,56"), Ok(1_234_560_000));
+        assert_eq!(parse_typed_amount("1,234.56"), Ok(1_234_560_000));
+        assert_eq!(parse_typed_amount("250,5"), Ok(250_500_000));
+        assert!(parse_typed_amount("1.234").is_err(), "ambiguous");
+        assert_eq!(sniff_delimiter("Store,\"Net | EUR | paid\",UPC\n"), b',');
+        assert_eq!(sniff_delimiter("a;b;c\n"), b';');
         assert_eq!(format_money(1_234_565_000, "EUR"), "1.234,57 EUR");
         assert_eq!(format_money(-4_322, "EUR"), "0,00 EUR");
         assert_eq!(format_money(-250_000_000, "USD"), "-250,00 USD");

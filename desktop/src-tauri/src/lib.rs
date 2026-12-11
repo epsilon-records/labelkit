@@ -399,6 +399,7 @@ pub fn run() {
             payout_prepare,
             payout_discard,
             payout_approve,
+            payout_export,
         ])
         .run(tauri::generate_context!())
         .expect("LabelKit could not start");

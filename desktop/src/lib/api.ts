@@ -329,6 +329,7 @@ export const royalties = {
 	preparePayout: (currency: string, minimum: string) =>
 		invoke<PayoutRun>('payout_prepare', { currency, minimum }),
 	discardPayout: (id: string) => invoke<void>('payout_discard', { id }),
+	exportPayout: (id: string, path: string) => invoke<void>('payout_export', { id, path }),
 	approvePayout: (id: string, approver: string, reference: string, path: string) =>
 		invoke<void>('payout_approve', { id, approver, reference, path })
 };

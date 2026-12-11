@@ -30,7 +30,7 @@
 			reports = o.reports;
 			statements = o.statements;
 			payouts = o.payouts;
-			if (selected) entries = await royalties.entries(selected);
+			if (selected) await loadEntries(selected);
 		} catch (e) {
 			onerror(String(e));
 		}
@@ -179,12 +179,27 @@
 	let iban = $state('');
 	let entry = $state({ kind: 'advance', amount: '', currency: 'EUR', date: '', note: '' });
 	const current = $derived(payees.find((p) => p.payee.id === selected));
+	// Entries shown always belong to `entriesFor`; a reply for an earlier pick is dropped.
+	let entriesFor = $state<string | null>(null);
+	async function loadEntries(id: string) {
+		try {
+			const list = await royalties.entries(id);
+			if (selected === id) {
+				entries = list;
+				entriesFor = id;
+			}
+		} catch (e) {
+			if (selected === id) onerror(String(e));
+		}
+	}
 	async function openPayee(id: string) {
 		selected = id;
+		entries = [];
+		entriesFor = null;
 		const p = payees.find((x) => x.payee.id === id);
 		email = p?.payee.email ?? '';
 		iban = p?.payee.iban ?? '';
-		entries = await royalties.entries(id);
+		await loadEntries(id);
 	}
 
 	// ---- payouts
@@ -193,6 +208,13 @@
 	let approver = $state('');
 	let reference = $state('');
 	const openRun = $derived(payouts.find((p) => !p.approved_at));
+	async function exportRun(r: PayoutRun) {
+		const path = await save({
+			defaultPath: `payout ${(r.approved_at ?? r.created_at).slice(0, 10)}.csv`,
+			filters: [{ name: 'CSV', extensions: ['csv'] }]
+		});
+		if (path) await run(() => royalties.exportPayout(r.id, path), 'Payment file saved.')();
+	}
 	async function approve(r: PayoutRun) {
 		const total = r.items.reduce((a, i) => a + i.amount_micros, 0);
 		const yes = await ask(
@@ -421,7 +443,7 @@
 				<h4>Ledger</h4>
 				<table>
 					<tbody>
-						{#each entries as e (e.id)}
+						{#each entriesFor === current.payee.id ? entries : [] as e (e.id)}
 							<tr>
 								<td class="mono">{euDate(e.on_date)}</td>
 								<td>{e.kind}</td>
@@ -504,12 +526,15 @@
 			</form>
 		{/if}
 		{#each payouts.filter((p) => p.approved_at) as p (p.id)}
-			<p class="quiet">
-				{euDate(p.approved_at)} · {p.items.length} payee(s) ·
-				{money(
-					p.items.reduce((a, i) => a + i.amount_micros, 0),
-					p.currency
-				)} · approved by {p.approved_by}
+			<p class="quiet line">
+				<span>
+					{euDate(p.approved_at)} · {p.items.length} payee(s) ·
+					{money(
+						p.items.reduce((a, i) => a + i.amount_micros, 0),
+						p.currency
+					)} · approved by {p.approved_by}
+				</span>
+				<button class="btn small" type="button" onclick={() => exportRun(p)}>Payment file…</button>
 			</p>
 		{/each}
 	</section>

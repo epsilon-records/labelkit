@@ -34,6 +34,9 @@ Stream A;DE;;ZZX9T2600002;500;1,500000\n\
 Download B;NL;036000291452;;2;1,4\n\
 Stream A;NL;;ZZX9T2699999;10;0,25\n";
 
+/// Between the two period ends, so the payment lands in Q2 whatever day the test runs.
+const APPROVED: &str = "2027-05-15T12:00:00Z";
+
 #[test]
 fn statements_recoup_carry_forward_and_pay_out() {
     let (cat, release) = catalogue();
@@ -42,6 +45,13 @@ fn statements_recoup_carry_forward_and_pay_out() {
     assert!(
         r::set_split(&cat, &release, "Mira Okon", "40", None).is_err(),
         "shares can't pass 100%"
+    );
+    assert!(
+        r::payees(&cat)
+            .unwrap()
+            .iter()
+            .all(|p| p.payee.name != "Mira Okon"),
+        "a rejected share leaves no payee behind"
     );
     let rook = r::payees(&cat)
         .unwrap()
@@ -98,8 +108,10 @@ fn statements_recoup_carry_forward_and_pay_out() {
 
     let q1 = r::close_period(&cat, "2027-01-01", "2027-03-31").unwrap();
     assert_eq!((q1.reports, q1.statements), (1, 2));
-    // 5.90 matched: Rook 2.95, Lanthorn 0.7375; the label keeps the rest and the unmatched 0.25.
-    assert_eq!(q1.label_micros["EUR"], 6_150_000 - 2_950_000 - 737_500);
+    // 5.90 matched: Rook 2.95, Lanthorn 0.7375; the label keeps the rest. The unmatched 0.25
+    // is not counted yet.
+    assert_eq!(q1.label_micros["EUR"], 5_900_000 - 2_950_000 - 737_500);
+    assert_eq!(q1.unmatched_micros["EUR"], 250_000);
     let st = r::statements(&cat, Some(&rook)).unwrap();
     assert_eq!(st.len(), 1);
     assert_eq!(
@@ -116,6 +128,15 @@ fn statements_recoup_carry_forward_and_pay_out() {
     );
 
     let pdf = r::statement_pdf(&cat, &st[0].id).unwrap();
+    // An issued statement doesn't change when the split does, and its lines add up.
+    let lines = r::statement_lines(&cat, &st[0].id).unwrap();
+    assert_eq!(
+        lines.iter().map(|l| l.amount_micros).sum::<i64>(),
+        2_950_000
+    );
+    r::set_split(&cat, &release, "Rook Sable", "25", None).unwrap();
+    assert_eq!(r::statement_lines(&cat, &st[0].id).unwrap(), lines);
+    r::set_split(&cat, &release, "Rook Sable", "50", None).unwrap();
     assert!(pdf.starts_with(b"%PDF"));
     if let Ok(dir) = std::env::var("ERN_FIXTURE_DIR") {
         std::fs::write(std::path::Path::new(&dir).join("statement.pdf"), &pdf).unwrap();
@@ -147,12 +168,17 @@ fn statements_recoup_carry_forward_and_pay_out() {
         .is_err()
     );
 
+    // The unmatched Q1 row matches once the release has that recording, and is counted in Q2.
+    cat.add_track(&release, "ZZX9T2699999", "Bonus Track", 1)
+        .unwrap();
+    assert_eq!(r::rematch(&cat).unwrap(), 1);
+
     // Payout: Rook has 0,95 due; the minimum stops Lanthorn's 0,73.
     let run = r::prepare_payout(&cat, "EUR", "0,80").unwrap();
     assert_eq!(run.items.len(), 1);
     assert_eq!(run.items[0].amount_micros, 950_000);
     assert!(
-        r::approve_payout(&cat, &run.id, "Nate", "Q1 2027")
+        r::approve_payout_at(&cat, &run.id, "Nate", "Q1 2027", APPROVED)
             .unwrap_err()
             .to_string()
             .contains("IBAN")
@@ -164,12 +190,21 @@ fn statements_recoup_carry_forward_and_pay_out() {
         Some("NL91 ABNA 0417 1643 00"),
     )
     .unwrap();
-    let csv = r::approve_payout(&cat, &run.id, "Nate", "Q1 2027 royalties").unwrap();
+    assert!(
+        r::approve_payout_at(&cat, &run.id, "Nate", "=HYPERLINK(1)", APPROVED).is_err(),
+        "no spreadsheet formulas in the payment file"
+    );
+    let csv = r::approve_payout_at(&cat, &run.id, "Nate", "Q1 2027 royalties", APPROVED).unwrap();
     assert_eq!(
         csv,
         "name,iban,amount,currency,reference\nRook Sable,NL91ABNA0417164300,0.95,EUR,Q1 2027 royalties\n"
     );
-    assert!(r::approve_payout(&cat, &run.id, "Nate", "x").is_err());
+    assert!(r::approve_payout_at(&cat, &run.id, "Nate", "x", APPROVED).is_err());
+    assert_eq!(
+        r::payment_file(&cat, &run.id).unwrap(),
+        csv,
+        "the file can be saved again"
+    );
 
     let q2 = r::close_period(&cat, "2027-04-01", "2027-06-30").unwrap();
     assert_eq!(q2.reports, 1);
@@ -183,9 +218,43 @@ fn statements_recoup_carry_forward_and_pay_out() {
             latest.paid_micros,
             latest.closing_micros
         ),
-        (950_000, 500_000, -950_000, 500_000)
+        // 50% of the late 1,00 and of the 0,25 that matched since.
+        (950_000, 625_000, -950_000, 625_000)
     );
-    assert_eq!(r::balances(&cat, &rook).unwrap()["EUR"], 500_000);
+    assert_eq!(r::balances(&cat, &rook).unwrap()["EUR"], 625_000);
+
+    // A run whose balances changed before approval is refused, not paid as drafted.
+    let run = r::prepare_payout(&cat, "EUR", "0").unwrap();
+    assert_eq!(
+        run.items
+            .iter()
+            .find(|i| i.payee_id == rook)
+            .unwrap()
+            .amount_micros,
+        620_000
+    );
+    assert!(
+        r::prepare_payout(&cat, "EUR", "0").is_err(),
+        "one open run per currency"
+    );
+    r::add_entry(
+        &cat,
+        &rook,
+        None,
+        "advance",
+        "0,30",
+        "EUR",
+        "2027-07-01",
+        None,
+    )
+    .unwrap();
+    r::close_period(&cat, "2027-07-01", "2027-09-30").unwrap();
+    assert!(
+        r::approve_payout_at(&cat, &run.id, "Nate", "Q2", "2027-10-02T10:00:00Z")
+            .unwrap_err()
+            .to_string()
+            .contains("changed")
+    );
 }
 
 #[test]

@@ -2014,6 +2014,7 @@ dependencies = [
 name = "labelkit-desktop"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "labelkit-core",
  "serde",
  "serde_json",

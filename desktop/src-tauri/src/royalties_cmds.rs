@@ -29,7 +29,10 @@ fn read_report(path: &str) -> CmdResult<(String, String)> {
     // Reports come as UTF-8 or Windows-1252; the second keeps accented store names readable.
     let text = match String::from_utf8(bytes) {
         Ok(t) => t,
-        Err(e) => e.into_bytes().iter().map(|b| char::from(*b)).collect(),
+        Err(e) => encoding_rs::WINDOWS_1252
+            .decode_without_bom_handling(e.as_bytes())
+            .0
+            .into_owned(),
     };
     Ok((name, text))
 }
@@ -222,8 +225,9 @@ pub async fn payout_discard(state: tauri::State<'_, AppState>, id: String) -> Cm
     with(&state, |c| r::discard_payout(c, &id))
 }
 
-/// Approve a run and write its payment file. The file is written first, so an approval is
-/// never recorded without the file the bank needs.
+/// Approve a run, then write its payment file. Nothing is written before approval succeeds;
+/// if writing fails afterwards, the approved run's file can be saved again with
+/// `payout_export`, without booking the payments twice.
 #[tauri::command]
 pub async fn payout_approve(
     state: tauri::State<'_, AppState>,
@@ -232,13 +236,19 @@ pub async fn payout_approve(
     reference: String,
     path: String,
 ) -> CmdResult<()> {
-    let probe = Path::new(&path);
-    std::fs::write(probe, b"").map_err(err)?;
-    match with(&state, |c| r::approve_payout(c, &id, &approver, &reference)) {
-        Ok(csv) => std::fs::write(probe, csv).map_err(err),
-        Err(e) => {
-            let _ = std::fs::remove_file(probe);
-            Err(e)
-        }
-    }
+    let csv = with(&state, |c| r::approve_payout(c, &id, &approver, &reference))?;
+    std::fs::write(Path::new(&path), csv).map_err(|e| {
+        format!("The run is approved, but the payment file couldn't be saved ({e}). Save it again from the run.")
+    })
+}
+
+/// Save an approved run's payment file again.
+#[tauri::command]
+pub async fn payout_export(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    path: String,
+) -> CmdResult<()> {
+    let csv = with(&state, |c| r::payment_file(c, &id))?;
+    std::fs::write(Path::new(&path), csv).map_err(err)
 }
