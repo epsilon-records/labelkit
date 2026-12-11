@@ -3,6 +3,7 @@
 	import { open, save } from '@tauri-apps/plugin-dialog';
 	import { onMount, tick } from 'svelte';
 	import ReleaseView from './lib/ReleaseView.svelte';
+	import RoyaltiesView from './lib/RoyaltiesView.svelte';
 	import {
 		api,
 		euDate,
@@ -24,6 +25,7 @@
 	let theme = $state(localStorage.getItem('theme') ?? 'light');
 	let searchEl = $state<HTMLInputElement>();
 	let listEl = $state<HTMLElement>();
+	let mode = $state<'catalogue' | 'royalties'>('catalogue');
 
 	$effect(() => {
 		if (theme === 'light') document.documentElement.removeAttribute('data-theme');
@@ -256,6 +258,12 @@
 		} else if (mod && event.key.toLowerCase() === 'e') {
 			event.preventDefault();
 			openExport();
+		} else if (mod && event.key === '1') {
+			event.preventDefault();
+			mode = 'catalogue';
+		} else if (mod && event.key === '2') {
+			event.preventDefault();
+			mode = 'royalties';
 		} else if (mod && event.key.toLowerCase() === 'l') {
 			event.preventDefault();
 			listEl?.focus();
@@ -294,6 +302,26 @@
 <div class="app">
 	<header class="bar">
 		<div class="brand"><span class="mark" aria-hidden="true"></span>LabelKit</div>
+		<div class="modes" role="tablist" aria-label="Area">
+			<button
+				type="button"
+				role="tab"
+				aria-selected={mode === 'catalogue'}
+				class:on={mode === 'catalogue'}
+				onclick={() => (mode = 'catalogue')}
+			>
+				Catalogue <kbd>⌘1</kbd>
+			</button>
+			<button
+				type="button"
+				role="tab"
+				aria-selected={mode === 'royalties'}
+				class:on={mode === 'royalties'}
+				onclick={() => (mode = 'royalties')}
+			>
+				Royalties <kbd>⌘2</kbd>
+			</button>
+		</div>
 		<input
 			class="search"
 			type="search"
@@ -320,87 +348,93 @@
 		</select>
 	</header>
 
-	<nav class="list" aria-label="Releases">
-		<div
-			class="items"
-			role="listbox"
-			tabindex="0"
-			aria-label="Releases"
-			aria-activedescendant={releases.length ? `rel-${current}` : undefined}
-			bind:this={listEl}
-			onkeydown={listKeys}
-		>
-			{#each releases as r, i (r.id)}
-				<div
-					id="rel-{i}"
-					class="item"
-					class:sel={i === current}
-					role="option"
-					aria-selected={i === current}
-					tabindex="-1"
-					onclick={() => choose(i)}
-					onkeydown={() => {}}
-				>
-					<div class="line1">
-						<strong>{r.title}</strong>
-						{#if r.missing}
-							<span class="pill bad" title="Things to fix before stores">{r.missing}</span>
+	{#if mode === 'royalties'}
+		<main class="full">
+			<RoyaltiesView onerror={(m) => toast(m)} onok={(m) => toast(m, 'ok')} />
+		</main>
+	{:else}
+		<nav class="list" aria-label="Releases">
+			<div
+				class="items"
+				role="listbox"
+				tabindex="0"
+				aria-label="Releases"
+				aria-activedescendant={releases.length ? `rel-${current}` : undefined}
+				bind:this={listEl}
+				onkeydown={listKeys}
+			>
+				{#each releases as r, i (r.id)}
+					<div
+						id="rel-{i}"
+						class="item"
+						class:sel={i === current}
+						role="option"
+						aria-selected={i === current}
+						tabindex="-1"
+						onclick={() => choose(i)}
+						onkeydown={() => {}}
+					>
+						<div class="line1">
+							<strong>{r.title}</strong>
+							{#if r.missing}
+								<span class="pill bad" title="Things to fix before stores">{r.missing}</span>
+							{:else}
+								<span class="pill ok" title="Ready for stores">✓</span>
+							{/if}
+						</div>
+						<div class="line2">{r.display_artist_name ?? '—'}</div>
+						<div class="line3">
+							<span class="mono">{r.catalog_number ?? r.upc}</span>
+							<span>{r.release_type} · {r.tracks} tr</span>
+							<span>{euDate(r.release_date)}</span>
+						</div>
+					</div>
+				{:else}
+					<div class="none">
+						{#if query}
+							Nothing matches “{query}”.
 						{:else}
-							<span class="pill ok" title="Ready for stores">✓</span>
+							<p><strong>Your catalogue is empty.</strong></p>
+							<p>Drop your distributor's ERN .xml files anywhere in this window, or press ⌘I.</p>
+							<p>Or start a release by hand with ⌘N.</p>
 						{/if}
 					</div>
-					<div class="line2">{r.display_artist_name ?? '—'}</div>
-					<div class="line3">
-						<span class="mono">{r.catalog_number ?? r.upc}</span>
-						<span>{r.release_type} · {r.tracks} tr</span>
-						<span>{euDate(r.release_date)}</span>
-					</div>
-				</div>
-			{:else}
-				<div class="none">
-					{#if query}
-						Nothing matches “{query}”.
-					{:else}
-						<p><strong>Your catalogue is empty.</strong></p>
-						<p>Drop your distributor's ERN .xml files anywhere in this window, or press ⌘I.</p>
-						<p>Or start a release by hand with ⌘N.</p>
-					{/if}
-				</div>
-			{/each}
-		</div>
-		<footer class="foot">
-			{releases.length} release(s) · on this computer
-			{#if info}<span title={info.path}>· v{info.version}</span>{/if}
-		</footer>
-	</nav>
-
-	<main>
-		{#if detail && info}
-			<ReleaseView
-				{detail}
-				{info}
-				bind:selected={selectedTrack}
-				onchange={refresh}
-				onerror={(m) => toast(m)}
-				onexport={openExport}
-			/>
-		{:else}
-			<div class="welcome">
-				<h1>Your label's catalogue, on your computer.</h1>
-				<p>
-					LabelKit works offline. Import ERN files from your distributor, fix what stores need,
-					check masters and covers, and export DDEX ERN 4.3.2.
-				</p>
-				<ul class="keys">
-					<li><kbd>⌘I</kbd> import ERN</li>
-					<li><kbd>⌘N</kbd> new release</li>
-					<li><kbd>/</kbd> search</li>
-					<li><kbd>⌘L</kbd> release list</li>
-					<li><kbd>⌘E</kbd> export</li>
-				</ul>
+				{/each}
 			</div>
-		{/if}
-	</main>
+			<footer class="foot">
+				{releases.length} release(s) · on this computer
+				{#if info}<span title={info.path}>· v{info.version}</span>{/if}
+			</footer>
+		</nav>
+
+		<main>
+			{#if detail && info}
+				<ReleaseView
+					{detail}
+					{info}
+					bind:selected={selectedTrack}
+					onchange={refresh}
+					onerror={(m) => toast(m)}
+					onexport={openExport}
+				/>
+			{:else}
+				<div class="welcome">
+					<h1>Your label's catalogue, on your computer.</h1>
+					<p>
+						LabelKit works offline. Import ERN files from your distributor, fix what stores need,
+						check masters and covers, and export DDEX ERN 4.3.2.
+					</p>
+					<ul class="keys">
+						<li><kbd>⌘I</kbd> import ERN</li>
+						<li><kbd>⌘N</kbd> new release</li>
+						<li><kbd>/</kbd> search</li>
+						<li><kbd>⌘L</kbd> release list</li>
+						<li><kbd>⌘E</kbd> export</li>
+					</ul>
+				</div>
+			{/if}
+		</main>
+	{/if}
 </div>
 
 {#if dragging}
@@ -575,7 +609,6 @@
 		gap: var(--space-2);
 		font-weight: var(--weight-heading);
 		font-size: var(--step-1);
-		width: 300px;
 	}
 	.mark {
 		width: 22px;
@@ -587,6 +620,28 @@
 	}
 	.search {
 		flex: 1;
+	}
+	.modes {
+		display: flex;
+		border: var(--border-width) solid var(--line);
+		border-radius: var(--radius-sm);
+		overflow: hidden;
+	}
+	.modes button {
+		font: inherit;
+		font-weight: var(--weight-heading);
+		color: var(--text);
+		background: var(--surface);
+		border: 0;
+		padding: 4px var(--space-3);
+		cursor: pointer;
+	}
+	.modes button.on {
+		background: var(--accent);
+		color: var(--on-accent);
+	}
+	main.full {
+		grid-column: 1 / -1;
 	}
 	.list {
 		display: flex;
