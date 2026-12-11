@@ -1304,3 +1304,220 @@ RLS_CASES.push(
 			'accept_org_invitation,authorize,complete_onboarding,create_api_key,create_org,has_role,is_member,is_member_of_org_as,keep_one_owner,purge_org,revoke_api_key'
 	}
 );
+
+// The request limiter and the invitation cap (labelkit#292, migration 0045). The cap is a trigger on
+// org_invitations, so it holds for any code that inserts invitations as an account. A refusal's retry
+// time is what is left of the 24-hour window, measured from the limiter's own clock reading.
+const asAccount = (/** @type {string} */ claim) =>
+	`SELECT set_config('role', 'labelkit_app', true), set_config('request.jwt.claim.sub', '${claim}', true)`;
+const inviteMany = (/** @type {string} */ org, /** @type {string} */ by, /** @type {number} */ n) =>
+	`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+		SELECT '${org}', gen_random_uuid(), 'viewer', '${by}' FROM generate_series(1, ${n})`;
+const asOwnerRole = "SELECT set_config('role', 'postgres', true)";
+// Runs a statement that is expected to be refused, keeping the transaction alive afterwards.
+const tryRefused = (/** @type {string} */ statement) =>
+	`DO $$ BEGIN
+		BEGIN ${statement}; EXCEPTION WHEN SQLSTATE '42501' OR SQLSTATE 'LK429' THEN NULL; END;
+	END $$`;
+const bucketHits = (/** @type {string} */ org) =>
+	`SELECT coalesce((SELECT hits FROM request_limits WHERE bucket = 'invite:${org}'), 0)::text`;
+const DUP_USER = '99999999-9999-4999-8999-999999999999';
+RLS_CASES.push(
+	{
+		name: 'request limits: an owner sends 20 invitations in a day',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [inviteMany(IDS.orgA, IDS.u1, 20)],
+		probe: `SELECT count(*) FROM org_invitations WHERE org_id = '${IDS.orgA}'`,
+		expect: '20'
+	},
+	{
+		name: 'request limits: owner inserts are counted, one hit per invitation',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [inviteMany(IDS.orgA, IDS.u1, 20), asOwnerRole],
+		probe: bucketHits(IDS.orgA),
+		expect: '20'
+	},
+	{
+		name: 'request limits: the 21st invitation is refused and says when to retry',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [inviteMany(IDS.orgA, IDS.u1, 20)],
+		probe: inviteMany(IDS.orgA, IDS.u1, 1),
+		expect: 'error',
+		errorCode: 'LK429',
+		errorMatch: '(^|\\s)rate_limited retry_after=86400$'
+	},
+	{
+		name: 'request limits: another label is not affected by a full one',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [inviteMany(IDS.orgA, IDS.u1, 20), asAccount(IDS.u2)],
+		probe: `WITH ins AS (${inviteMany(IDS.orgB, IDS.u2, 1)} RETURNING 1) SELECT count(*) FROM ins`,
+		expect: '1'
+	},
+	{
+		name: 'request limits: the window resets once 24 hours have passed',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [
+			inviteMany(IDS.orgA, IDS.u1, 20),
+			asOwnerRole,
+			`UPDATE request_limits SET window_start = now() - interval '25 hours' WHERE bucket = 'invite:${IDS.orgA}'`,
+			asAccount(IDS.u1)
+		],
+		probe: `WITH ins AS (${inviteMany(IDS.orgA, IDS.u1, 1)} RETURNING 1) SELECT count(*) FROM ins`,
+		expect: '1'
+	},
+	{
+		name: 'request limits: the retry time is what is left of the window',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [
+			inviteMany(IDS.orgA, IDS.u1, 20),
+			asOwnerRole,
+			`UPDATE request_limits SET window_start = now() - interval '23 hours' WHERE bucket = 'invite:${IDS.orgA}'`,
+			asAccount(IDS.u1)
+		],
+		probe: inviteMany(IDS.orgA, IDS.u1, 1),
+		expect: 'error',
+		errorCode: 'LK429',
+		errorMatch: '(^|\\s)rate_limited retry_after=3600$'
+	},
+	{
+		name: 'request limits: a refused invitation is not counted',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [inviteMany(IDS.orgA, IDS.u1, 20), tryRefused(inviteMany(IDS.orgA, IDS.u1, 1))],
+		probe: bucketHits(IDS.orgA),
+		expect: '20',
+		probeAsOwner: true
+	},
+	{
+		name: 'request limits: an invitation skipped on conflict does not use a hit',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [
+			inviteMany(IDS.orgA, IDS.u1, 19),
+			`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+				VALUES ('${IDS.orgA}', '${DUP_USER}', 'viewer', '${IDS.u1}')`,
+			`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+				SELECT '${IDS.orgA}', '${DUP_USER}', 'viewer', '${IDS.u1}' FROM generate_series(1, 5)
+				ON CONFLICT (org_id, user_id) DO NOTHING`
+		],
+		probe: bucketHits(IDS.orgA),
+		expect: '20',
+		probeAsOwner: true
+	},
+	{
+		name: 'request limits: a genuinely new invitation is still refused at the cap after skipped ones',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [
+			inviteMany(IDS.orgA, IDS.u1, 19),
+			`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+				VALUES ('${IDS.orgA}', '${DUP_USER}', 'viewer', '${IDS.u1}')`,
+			`INSERT INTO org_invitations (org_id, user_id, role, invited_by)
+				VALUES ('${IDS.orgA}', '${DUP_USER}', 'viewer', '${IDS.u1}')
+				ON CONFLICT (org_id, user_id) DO NOTHING`
+		],
+		probe: inviteMany(IDS.orgA, IDS.u1, 1),
+		expect: 'error',
+		errorCode: 'LK429',
+		errorMatch: '(^|\\s)rate_limited retry_after=\\d+$'
+	},
+	{
+		name: 'request limits: someone outside the label cannot spend its allowance',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		// The label's owner fills its bucket first, then another label's owner probes it.
+		setup: [inviteMany(IDS.orgA, IDS.u1, 20), asAccount(IDS.u2)],
+		probe: inviteMany(IDS.orgA, IDS.u2, 1),
+		expect: 'error',
+		errorCode: '42501'
+	},
+	{
+		name: 'request limits: an outsider’s refused insert leaves the bucket as it was',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [
+			inviteMany(IDS.orgA, IDS.u1, 20),
+			asAccount(IDS.u2),
+			tryRefused(inviteMany(IDS.orgA, IDS.u2, 1))
+		],
+		probe: bucketHits(IDS.orgA),
+		expect: '20',
+		probeAsOwner: true
+	},
+	{
+		name: 'request limits: an outsider’s refused insert does not open a bucket',
+		role: 'labelkit_app',
+		claim: IDS.u2,
+		setup: [tryRefused(inviteMany(IDS.orgA, IDS.u2, 1))],
+		probe: bucketHits(IDS.orgA),
+		expect: '0',
+		probeAsOwner: true
+	},
+	{
+		name: 'request limits: the app role cannot call the counter directly',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [],
+		probe: `SELECT app.hit_rate_limit('invite:${IDS.orgA}', 1000, interval '24 hours')`,
+		expect: 'error',
+		errorCode: '42501',
+		errorMatch: 'permission denied'
+	},
+	{
+		name: 'request limits: a refused direct call changes no bucket',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [
+			inviteMany(IDS.orgA, IDS.u1, 3),
+			tryRefused(`SELECT app.hit_rate_limit('invite:${IDS.orgA}', 1000, interval '24 hours')`),
+			tryRefused(`SELECT app.hit_rate_limit('invite:${IDS.orgB}', 1000, interval '24 hours')`)
+		],
+		probe: `SELECT ${bucketHits(IDS.orgA).slice(7)} || ':' || ${bucketHits(IDS.orgB).slice(7)}`,
+		expect: '3:0',
+		probeAsOwner: true
+	},
+	{
+		name: 'request limits: the limiter table is not readable by the app role',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [inviteMany(IDS.orgA, IDS.u1, 1)],
+		probe: 'SELECT count(*) FROM request_limits',
+		expect: 'error',
+		errorCode: '42501'
+	},
+	{
+		name: 'request limits: the limiter table is not writable by the app role',
+		role: 'labelkit_app',
+		claim: IDS.u1,
+		setup: [],
+		probe: `UPDATE request_limits SET hits = 1`,
+		expect: 'error',
+		errorCode: '42501'
+	},
+	{
+		name: 'request limits: the counter allows a hit under the cap and refuses over it',
+		role: 'postgres',
+		claim: null,
+		setup: [
+			"SELECT app.hit_rate_limit('probe', 2, interval '1 hour')",
+			"SELECT app.hit_rate_limit('probe', 2, interval '1 hour')"
+		],
+		probe: "SELECT app.hit_rate_limit('probe', 2, interval '1 hour')::text",
+		expect: '3600'
+	},
+	{
+		name: 'request limits: the counter rejects a nonsense cap',
+		role: 'postgres',
+		claim: null,
+		setup: [],
+		probe: "SELECT app.hit_rate_limit('probe', 0, interval '1 hour')",
+		expect: 'error',
+		errorCode: '22023'
+	}
+);
