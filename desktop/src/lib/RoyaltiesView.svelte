@@ -41,10 +41,12 @@
 		try {
 			await f();
 			if (ok) onok(ok);
-			await load();
 		} catch (e) {
 			onerror(String(e));
 		}
+		// Reload either way: an approval can succeed and its file still fail to save, and
+		// the run must then show as approved with its "Payment file…" button.
+		await load();
 	};
 
 	// ---- report import: pick the file, map its columns once per source, give its period
