@@ -133,11 +133,48 @@ fn import_fill_attach_export_and_read_back() {
     assert!(paths.contains(&"release.catalog_number"), "{paths:?}");
     assert!(paths.contains(&"release.artwork"));
     assert_eq!(paths.iter().filter(|p| p.ends_with(".master")).count(), 2);
+    // The delivery fields an ERN import does not fill are each named.
+    for field in [
+        "label.ddex_party_id",
+        "release.original_release_date",
+        "release.deal_territories",
+        "release.deal_start_date",
+        "release.deal_commercial_models",
+    ] {
+        assert!(paths.contains(&field), "{field} not named: {paths:?}");
+    }
+    assert_eq!(
+        paths.iter().filter(|p| p.ends_with(".p_line_text")).count(),
+        2
+    );
+    assert_eq!(
+        paths.iter().filter(|p| p.ends_with(".c_line_text")).count(),
+        2
+    );
 
     // Fill in the gaps the way the app does: one field at a time.
     cat.update_release(&id, "catalog_number", None).unwrap();
+    cat.set_label_dpid(&release.label_id, Some("PADPIDA0000000001A"))
+        .unwrap();
+    for (field, value) in [
+        ("original_release_date", "2027-01-15"),
+        ("deal_territories", "nl, be de"),
+        ("deal_start_date", "2027-01-15"),
+        ("deal_commercial_models", "download streaming"),
+    ] {
+        cat.update_release(&id, field, Some(value)).unwrap();
+    }
     let detail = cat.release_detail(&id).unwrap();
     for t in &detail.tracks {
+        for (field, value) in [
+            ("p_line_year", "2026"),
+            ("p_line_text", "2026 Fictional Tone Records"),
+            ("c_line_year", "2026"),
+            ("c_line_text", "2026 Fictional Tone Records"),
+        ] {
+            cat.update_recording(&t.recording.id, field, Some(value))
+                .unwrap();
+        }
         let wav = dir.path().join(format!("{}.wav", t.recording.isrc));
         write_wav(&wav, 3);
         let asset = cat
@@ -160,10 +197,17 @@ fn import_fill_attach_export_and_read_back() {
     image::RgbImage::from_pixel(3000, 3000, image::Rgb([20, 20, 24]))
         .save(&art)
         .unwrap();
-    cat.attach(Owner::Release(&id), "artwork", &art).unwrap();
+    let cover = cat.attach(Owner::Release(&id), "artwork", &art).unwrap();
+    assert_eq!(
+        (cover.width, cover.height, cover.format.as_deref()),
+        (Some(3000), Some(3000), Some("JPEG"))
+    );
+    let stored = cat.asset(Owner::Release(&id), "artwork").unwrap().unwrap();
+    assert_eq!(stored, cover);
 
     let list = check(&cat, &id).unwrap();
     assert_eq!(blocking(&list), 0, "{list:#?}");
+    assert!(list.is_empty(), "{list:#?}");
     assert_eq!(cat.releases("glass").unwrap()[0].missing, 0);
 
     let snapshot = Snapshot::load(&cat, &id).unwrap();
@@ -196,6 +240,27 @@ fn import_fill_attach_export_and_read_back() {
     assert!(xml.contains("<ContainsAI>None</ContainsAI>"));
     assert!(xml.contains("<Duration>PT3S</Duration>"));
     assert!(xml.contains("<Value>MasteringEngineer</Value>"));
+    assert!(xml.contains("<OriginalReleaseDate>2027-01-15</OriginalReleaseDate>"));
+    // The same message without indentation, to read nested elements in order.
+    let flat: String = xml.lines().map(str::trim).collect();
+    assert!(flat.contains(
+        "</ResourceId><PLine><Year>2026</Year><PLineText>2026 Fictional Tone Records</PLineText></PLine></SoundRecordingEdition>"
+    ));
+    assert!(flat.contains(
+        "<DealTerms><TerritoryCode>NL</TerritoryCode><TerritoryCode>BE</TerritoryCode><TerritoryCode>DE</TerritoryCode><ValidityPeriod>"
+    ));
+    assert!(xml.contains("<StartDate>2027-01-15</StartDate>"));
+    assert_eq!(xml.matches("<Deal>").count(), 2);
+    for code in [
+        "<CommercialModelType>SubscriptionModel</CommercialModelType>",
+        "<CommercialModelType>AdvertisementSupportedModel</CommercialModelType>",
+        "<UseType>OnDemandStream</UseType>",
+        "<UseType>NonInteractiveStream</UseType>",
+        "<CommercialModelType>PayAsYouGoModel</CommercialModelType>",
+        "<UseType>PermanentDownload</UseType>",
+    ] {
+        assert!(xml.contains(code), "{code}");
+    }
     if let Ok(dir) = std::env::var("ERN_FIXTURE_DIR") {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(Path::new(&dir).join("desktop-two-disc-album.xml"), &xml).unwrap();
@@ -237,6 +302,10 @@ fn a_single_disc_release_built_by_hand_exports() {
         ("p_line_text", "2027 Fictional Tone Records"),
         ("c_line_year", "2027"),
         ("c_line_text", "2027 Fictional Tone Records"),
+        ("original_release_date", "2027-02-05"),
+        ("deal_territories", "Worldwide"),
+        ("deal_start_date", "2027-02-05"),
+        ("deal_commercial_models", "streaming"),
     ] {
         cat.update_release(&id, field, Some(value)).unwrap();
     }
@@ -245,6 +314,8 @@ fn a_single_disc_release_built_by_hand_exports() {
         ("parental_warning", "NotExplicit"),
         ("recording_type", "MusicalWorkSoundRecording"),
         ("duration_ms", "5:40"),
+        ("p_line_year", "2027"),
+        ("p_line_text", "2027 Fictional Tone Records"),
     ] {
         cat.update_recording(&rec, field, Some(value)).unwrap();
     }
@@ -270,8 +341,170 @@ fn a_single_disc_release_built_by_hand_exports() {
     assert!(!xml.contains("ResourceGroupType"));
     assert!(xml.contains("<ReleaseType>Single</ReleaseType>"));
     assert!(xml.contains("<Duration>PT340S</Duration>"));
+    assert!(xml.contains("<TerritoryCode>Worldwide</TerritoryCode>"));
+    assert_eq!(xml.matches("<Deal>").count(), 1);
+    assert!(!xml.contains("PayAsYouGoModel"));
     if let Ok(dir) = std::env::var("ERN_FIXTURE_DIR") {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(Path::new(&dir).join("desktop-single.xml"), &xml).unwrap();
     }
+}
+
+#[test]
+fn delivery_fields_round_trip_and_readiness_names_each_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("catalogue.db");
+    let (release_id, recording_id) = {
+        let cat = Catalogue::open(&file, "tester").unwrap();
+        let label = cat.ensure_label("Fictional Tone Records").unwrap();
+        let id = cat
+            .create_release(&label, "4006381333931", "Ferrous", "single")
+            .unwrap();
+        let rec = cat.add_track(&id, "ZZX9T2600010", "Ferrous", 1).unwrap();
+
+        let paths = |cat: &Catalogue| -> Vec<String> {
+            check(cat, &id)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.path)
+                .collect()
+        };
+        let before = paths(&cat);
+        let rec_p = format!("recordings.{rec}.p_line_text");
+        let rec_c = format!("recordings.{rec}.c_line_text");
+        let fields = [
+            "label.ddex_party_id",
+            "release.original_release_date",
+            "release.p_line_text",
+            "release.c_line_text",
+            "release.deal_territories",
+            "release.deal_start_date",
+            "release.deal_commercial_models",
+            rec_p.as_str(),
+            rec_c.as_str(),
+        ];
+        for f in fields {
+            assert!(before.iter().any(|p| p == f), "{f} not named: {before:?}");
+        }
+        // The recording's © line is worth a look, not a blocker: ERN has nowhere to put it.
+        let list = check(&cat, &id).unwrap();
+        let c = list.iter().find(|m| m.path == rec_c).unwrap();
+        assert_eq!(c.level, labelkit_core::checks::Level::Warning);
+
+        // Each one goes away once it is filled in.
+        cat.set_label_dpid(&label, Some("PADPIDA0000000001A"))
+            .unwrap();
+        for (field, value) in [
+            ("original_release_date", "2026-03-01"),
+            ("p_line_year", "2026"),
+            ("p_line_text", "2026 Fictional Tone Records"),
+            ("c_line_year", "2026"),
+            ("c_line_text", "2026 Fictional Tone Records"),
+            ("deal_territories", "worldwide"),
+            ("deal_start_date", "2027-02-05"),
+            ("deal_commercial_models", "streaming, download"),
+        ] {
+            cat.update_release(&id, field, Some(value)).unwrap();
+        }
+        for (field, value) in [
+            ("p_line_year", "2025"),
+            ("p_line_text", "2025 Lanthorn"),
+            ("c_line_year", "2025"),
+            ("c_line_text", "2025 Lanthorn"),
+        ] {
+            cat.update_recording(&rec, field, Some(value)).unwrap();
+        }
+        let after = paths(&cat);
+        for f in fields {
+            assert!(!after.iter().any(|p| p == f), "{f} still named: {after:?}");
+        }
+        (id, rec)
+    };
+
+    // Everything survives closing and reopening the catalogue file.
+    let cat = Catalogue::open(&file, "tester").unwrap();
+    let r = cat.release(&release_id).unwrap();
+    assert_eq!(r.original_release_date.as_deref(), Some("2026-03-01"));
+    assert_eq!(r.release_date, None);
+    assert_eq!(
+        (r.p_line_year, r.p_line_text.as_deref()),
+        (Some(2026), Some("2026 Fictional Tone Records"))
+    );
+    assert_eq!(
+        (r.c_line_year, r.c_line_text.as_deref()),
+        (Some(2026), Some("2026 Fictional Tone Records"))
+    );
+    assert_eq!(r.deal_territories.as_deref(), Some("Worldwide"));
+    assert_eq!(r.deal_start_date.as_deref(), Some("2027-02-05"));
+    assert_eq!(
+        r.deal_commercial_models.as_deref(),
+        Some("streaming download")
+    );
+    let rec = cat.recording(&recording_id).unwrap();
+    assert_eq!(
+        (rec.p_line_year, rec.p_line_text.as_deref()),
+        (Some(2025), Some("2025 Lanthorn"))
+    );
+    assert_eq!(
+        (rec.c_line_year, rec.c_line_text.as_deref()),
+        (Some(2025), Some("2025 Lanthorn"))
+    );
+    let label = cat.label(&r.label_id).unwrap();
+    assert_eq!(label.ddex_party_id.as_deref(), Some("PADPIDA0000000001A"));
+
+    // Bad values are refused, and clearing a deal field brings its name back.
+    assert!(
+        cat.update_release(&release_id, "deal_territories", Some("Worldwide NL"))
+            .is_err()
+    );
+    assert!(
+        cat.update_release(&release_id, "deal_territories", Some("Netherlands"))
+            .is_err()
+    );
+    assert!(
+        cat.update_release(&release_id, "deal_commercial_models", Some("rental"))
+            .is_err()
+    );
+    assert!(
+        cat.update_recording(&recording_id, "p_line_year", Some("25"))
+            .is_err()
+    );
+    cat.update_release(&release_id, "deal_start_date", None)
+        .unwrap();
+    let list = check(&cat, &release_id).unwrap();
+    assert!(list.iter().any(|m| m.path == "release.deal_start_date"));
+}
+
+#[test]
+fn a_partial_deal_or_half_a_recording_line_blocks_the_export_by_name() {
+    let cat = Catalogue::open_in_memory("tester").unwrap();
+    let label = cat.ensure_label("Fictional Tone Records").unwrap();
+    let id = cat
+        .create_release(&label, "4006381333931", "Ferrous", "single")
+        .unwrap();
+    let rec = cat.add_track(&id, "ZZX9T2600010", "Ferrous", 1).unwrap();
+    cat.update_release(&id, "deal_territories", Some("NL"))
+        .unwrap();
+    cat.update_recording(&rec, "p_line_year", Some("2027"))
+        .unwrap();
+    let ctx = ErnContext {
+        sender_dpid: "PADPIDA0000000001A".into(),
+        recipient_dpid: "PADPIDA0000000002B".into(),
+    };
+    let export = generate(
+        &Snapshot::load(&cat, &id).unwrap(),
+        &ctx,
+        datetime!(2026-12-10 20:00 UTC),
+        "m-4",
+    );
+    assert!(export.xml.is_none());
+    let paths: Vec<_> = export.findings.iter().map(|f| f.path.as_str()).collect();
+    assert!(paths.contains(&"release.deal_start_date"), "{paths:?}");
+    assert!(
+        paths.contains(&"release.deal_commercial_models"),
+        "{paths:?}"
+    );
+    assert!(!paths.contains(&"release.deal_territories"), "{paths:?}");
+    let rec_p = format!("recordings.{rec}.p_line_text");
+    assert!(paths.contains(&rec_p.as_str()), "{paths:?}");
 }

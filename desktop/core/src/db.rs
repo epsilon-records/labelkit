@@ -17,7 +17,8 @@ use crate::{Error, Result};
 const PARKED: i64 = i32::MAX as i64;
 
 /// Schema version; each step in `MIGRATIONS` moves it up by one.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE labels (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
@@ -116,7 +117,28 @@ CREATE TABLE changes (
     op TEXT NOT NULL,
     detail TEXT
 );
-"#];
+"#,
+    // Delivery fields (EPSILON-262): ℗ and © lines on recordings, deal terms per release, and the
+    // cover's size and format next to its path and hash. Additive only; existing rows keep NULLs,
+    // and attached files get their size and format back from the stored check report.
+    r#"
+ALTER TABLE recordings ADD COLUMN p_line_year INTEGER;
+ALTER TABLE recordings ADD COLUMN p_line_text TEXT;
+ALTER TABLE recordings ADD COLUMN c_line_year INTEGER;
+ALTER TABLE recordings ADD COLUMN c_line_text TEXT;
+ALTER TABLE releases ADD COLUMN deal_territories TEXT;
+ALTER TABLE releases ADD COLUMN deal_start_date TEXT;
+ALTER TABLE releases ADD COLUMN deal_commercial_models TEXT;
+ALTER TABLE assets ADD COLUMN width INTEGER;
+ALTER TABLE assets ADD COLUMN height INTEGER;
+ALTER TABLE assets ADD COLUMN format TEXT;
+UPDATE assets SET
+    width = json_extract(report, '$.width'),
+    height = json_extract(report, '$.height'),
+    format = json_extract(report, '$.format')
+WHERE json_valid(report);
+"#,
+];
 
 /// Release fields the app may edit, with how each one is stored.
 const RELEASE_FIELDS: &[(&str, FieldKind)] = &[
@@ -138,6 +160,9 @@ const RELEASE_FIELDS: &[(&str, FieldKind)] = &[
     ("p_line_text", FieldKind::Text),
     ("c_line_year", FieldKind::Year),
     ("c_line_text", FieldKind::Text),
+    ("deal_territories", FieldKind::Territories),
+    ("deal_start_date", FieldKind::Date),
+    ("deal_commercial_models", FieldKind::CommercialModels),
 ];
 
 const RECORDING_FIELDS: &[(&str, FieldKind)] = &[
@@ -151,6 +176,10 @@ const RECORDING_FIELDS: &[(&str, FieldKind)] = &[
     ("display_artist_name", FieldKind::Text),
     ("metadata_language", FieldKind::Language),
     ("duration_ms", FieldKind::Duration),
+    ("p_line_year", FieldKind::Year),
+    ("p_line_text", FieldKind::Text),
+    ("c_line_year", FieldKind::Year),
+    ("c_line_text", FieldKind::Text),
 ];
 
 pub const PARENTAL_WARNINGS: &[&str] = &[
@@ -173,6 +202,8 @@ pub const CREDIT_ROLES: &[&str] = &[
     "mixer",
     "mastering",
 ];
+/// How a release may be offered, in the order they are stored.
+pub const COMMERCIAL_MODELS: &[&str] = &["streaming", "download"];
 
 #[derive(Debug, Clone, Copy)]
 enum FieldKind {
@@ -184,6 +215,10 @@ enum FieldKind {
     Language,
     /// Typed as "m:ss" or "h:mm:ss", stored as milliseconds.
     Duration,
+    /// `Worldwide`, or ISO 3166 two-letter country codes; stored space-separated.
+    Territories,
+    /// Some of `COMMERCIAL_MODELS`; stored space-separated in that order.
+    CommercialModels,
 }
 
 enum Value {
@@ -229,7 +264,67 @@ fn parse_field(name: &str, kind: FieldKind, raw: Option<&str>) -> Result<Value> 
                 parse_clock(v).ok_or_else(|| invalid("use minutes and seconds, such as 6:16"))?,
             )),
         },
+        FieldKind::Territories => match raw {
+            None => Value::Text(None),
+            Some(v) => Value::Text(Some(parse_territories(v).ok_or_else(|| {
+                invalid("use Worldwide, or two-letter country codes such as NL BE DE")
+            })?)),
+        },
+        FieldKind::CommercialModels => match raw {
+            None => Value::Text(None),
+            Some(v) => Value::Text(Some(
+                parse_commercial_models(v)
+                    .ok_or_else(|| invalid("choose streaming, download, or both"))?,
+            )),
+        },
     })
+}
+
+fn tokens(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+}
+
+/// `Worldwide` on its own, or distinct two-letter country codes, upper-cased, in the order typed.
+pub fn parse_territories(raw: &str) -> Option<String> {
+    let mut codes: Vec<String> = Vec::new();
+    for t in tokens(raw) {
+        if t.eq_ignore_ascii_case("worldwide") {
+            codes.push("Worldwide".into());
+        } else if t.len() == 2 && t.bytes().all(|c| c.is_ascii_alphabetic()) {
+            let code = t.to_ascii_uppercase();
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+        } else {
+            return None;
+        }
+    }
+    let worldwide = codes.iter().any(|c| c == "Worldwide");
+    if codes.is_empty() || (worldwide && codes.len() > 1) {
+        return None;
+    }
+    Some(codes.join(" "))
+}
+
+/// Some of `COMMERCIAL_MODELS`, each once, in their fixed order.
+pub fn parse_commercial_models(raw: &str) -> Option<String> {
+    let typed: Vec<String> = tokens(raw).map(str::to_ascii_lowercase).collect();
+    if typed.is_empty()
+        || typed
+            .iter()
+            .any(|t| !COMMERCIAL_MODELS.contains(&t.as_str()))
+    {
+        return None;
+    }
+    Some(
+        COMMERCIAL_MODELS
+            .iter()
+            .filter(|m| typed.iter().any(|t| t == *m))
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// "6:16" or "1:02:03" to milliseconds.
@@ -918,13 +1013,17 @@ impl Catalogue {
         let path_text = path.to_string_lossy().to_string();
         let report_json = serde_json::to_string(&report)?;
         let at = now();
+        let width = report.width.map(i64::from);
+        let height = report.height.map(i64::from);
+        let format = report.format.clone();
         self.conn.execute(
-            "INSERT INTO assets (id, owner_kind, owner_id, kind, path, sha256, bytes, report, checked_at, author)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "INSERT INTO assets (id, owner_kind, owner_id, kind, path, sha256, bytes, report, width, height, format, checked_at, author)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT (owner_kind, owner_id, kind) DO UPDATE SET
                id = excluded.id, path = excluded.path, sha256 = excluded.sha256, bytes = excluded.bytes,
-               report = excluded.report, checked_at = excluded.checked_at, author = excluded.author",
-            params![id, owner_kind, owner_id, kind, path_text, sha256, bytes, report_json, at, self.author],
+               report = excluded.report, width = excluded.width, height = excluded.height,
+               format = excluded.format, checked_at = excluded.checked_at, author = excluded.author",
+            params![id, owner_kind, owner_id, kind, path_text, sha256, bytes, report_json, width, height, format, at, self.author],
         )?;
         self.log("assets", owner_id, "upsert", Some(kind))?;
         // A master fills in a missing duration; it never overwrites one the label typed.
@@ -947,6 +1046,9 @@ impl Catalogue {
             sha256,
             bytes,
             report,
+            width,
+            height,
+            format,
             checked_at: at,
         })
     }
@@ -959,7 +1061,8 @@ impl Catalogue {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, owner_kind, owner_id, kind, path, sha256, bytes, report, checked_at
+                "SELECT id, owner_kind, owner_id, kind, path, sha256, bytes, report, checked_at,
+                        width, height, format
                  FROM assets WHERE owner_kind = ?1 AND owner_id = ?2 AND kind = ?3",
                 params![owner_kind, owner_id, kind],
                 |r| {
@@ -974,6 +1077,9 @@ impl Catalogue {
                         bytes: r.get(6)?,
                         report: serde_json::from_str::<CheckReport>(&report).unwrap_or_default(),
                         checked_at: r.get(8)?,
+                        width: r.get(9)?,
+                        height: r.get(10)?,
+                        format: r.get(11)?,
                     })
                 },
             )
@@ -1025,7 +1131,8 @@ pub enum Owner<'a> {
 const RELEASE_COLUMNS: &str =
     "id, label_id, upc, catalog_number, title, version_title, release_type,
     release_date, original_release_date, genre, subgenre, parental_warning, display_artist_name,
-    metadata_language, p_line_year, p_line_text, c_line_year, c_line_text, locked_at, updated_at";
+    metadata_language, p_line_year, p_line_text, c_line_year, c_line_text, locked_at, updated_at,
+    deal_territories, deal_start_date, deal_commercial_models";
 
 fn release_row(r: &Row<'_>) -> rusqlite::Result<Release> {
     Ok(Release {
@@ -1049,12 +1156,16 @@ fn release_row(r: &Row<'_>) -> rusqlite::Result<Release> {
         c_line_text: r.get(17)?,
         locked_at: r.get(18)?,
         updated_at: r.get(19)?,
+        deal_territories: r.get(20)?,
+        deal_start_date: r.get(21)?,
+        deal_commercial_models: r.get(22)?,
     })
 }
 
 const RECORDING_COLUMNS: &str =
     "id, isrc, title, version_title, duration_ms, genre, subgenre, ai_use,
-    recording_type, parental_warning, display_artist_name, metadata_language, updated_at";
+    recording_type, parental_warning, display_artist_name, metadata_language, updated_at,
+    p_line_year, p_line_text, c_line_year, c_line_text";
 
 fn recording_row(r: &Row<'_>) -> rusqlite::Result<Recording> {
     Ok(Recording {
@@ -1071,6 +1182,10 @@ fn recording_row(r: &Row<'_>) -> rusqlite::Result<Recording> {
         display_artist_name: r.get(10)?,
         metadata_language: r.get(11)?,
         updated_at: r.get(12)?,
+        p_line_year: r.get(13)?,
+        p_line_text: r.get(14)?,
+        c_line_year: r.get(15)?,
+        c_line_text: r.get(16)?,
     })
 }
 
@@ -1165,6 +1280,82 @@ mod tests {
             c.add_track(&id, "NLA1B2600003", "x", 1),
             Err(Error::Locked)
         ));
+    }
+
+    #[test]
+    fn territories_and_commercial_models() {
+        assert_eq!(parse_territories("worldwide").as_deref(), Some("Worldwide"));
+        assert_eq!(
+            parse_territories(" nl, BE de nl ").as_deref(),
+            Some("NL BE DE")
+        );
+        for bad in ["", "Worldwide NL", "NLD", "N1", "Netherlands"] {
+            assert_eq!(parse_territories(bad), None, "{bad}");
+        }
+        assert_eq!(
+            parse_commercial_models("Download, streaming download").as_deref(),
+            Some("streaming download")
+        );
+        assert_eq!(
+            parse_commercial_models("streaming").as_deref(),
+            Some("streaming")
+        );
+        assert_eq!(parse_commercial_models("rental"), None);
+        assert_eq!(parse_commercial_models(" , "), None);
+    }
+
+    #[test]
+    fn upgrading_a_first_version_catalogue_keeps_its_rows_and_reads_cover_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("catalogue.db");
+        {
+            let conn = Connection::open(&file).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute_batch(
+                r#"INSERT INTO labels (id, name, ddex_party_id, updated_at, author)
+                   VALUES ('l1', 'Epsilon Records', 'PADPIDA0000000001A', 'x', 'a');
+                   INSERT INTO releases (id, label_id, upc, title, release_type, p_line_year, p_line_text, updated_at, author)
+                   VALUES ('r1', 'l1', '036000291452', 'Night Drive', 'ep', 2026, '2026 Epsilon Records', 'x', 'a');
+                   INSERT INTO recordings (id, isrc, title, updated_at, author)
+                   VALUES ('t1', 'NLA1B2600001', 'Night Drive', 'x', 'a');
+                   INSERT INTO assets (id, owner_kind, owner_id, kind, path, sha256, bytes, report, checked_at, author)
+                   VALUES ('a1', 'release', 'r1', 'artwork', '/covers/nd.png', 'ab', 10,
+                           '{"findings":[],"format":"PNG","width":3000,"height":3000}', 'x', 'a');"#,
+            )
+            .unwrap();
+        }
+        let c = Catalogue::open(&file, "test").unwrap();
+        let version: i64 = c
+            .conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
+        // The label's party ID, the release's lines and the recording stay as they were.
+        assert_eq!(
+            c.label("l1").unwrap().ddex_party_id.as_deref(),
+            Some("PADPIDA0000000001A")
+        );
+        let r = c.release("r1").unwrap();
+        assert_eq!(r.p_line_text.as_deref(), Some("2026 Epsilon Records"));
+        assert_eq!(
+            (
+                r.deal_territories,
+                r.deal_start_date,
+                r.deal_commercial_models
+            ),
+            (None, None, None)
+        );
+        let rec = c.recording("t1").unwrap();
+        assert_eq!((rec.p_line_year, rec.c_line_text), (None, None));
+        let a = c.asset(Owner::Release("r1"), "artwork").unwrap().unwrap();
+        assert_eq!(
+            (a.width, a.height, a.format.as_deref(), a.sha256.as_str()),
+            (Some(3000), Some(3000), Some("PNG"), "ab")
+        );
+        // Opening again runs nothing twice.
+        drop(c);
+        Catalogue::open(&file, "test").unwrap();
     }
 
     #[test]
