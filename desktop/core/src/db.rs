@@ -202,6 +202,26 @@ pub const CREDIT_ROLES: &[&str] = &[
     "mixer",
     "mastering",
 ];
+/// ISO 3166-1 alpha-2 codes currently assigned (249), the countries DDEX's AVS
+/// CurrentTerritoryCode list takes. User-assigned codes such as ZZ are not among them.
+pub const TERRITORY_CODES: &[&str] = &[
+    "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT", "AU", "AW", "AX", "AZ",
+    "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS",
+    "BT", "BV", "BW", "BY", "BZ", "CA", "CC", "CD", "CF", "CG", "CH", "CI", "CK", "CL", "CM", "CN",
+    "CO", "CR", "CU", "CV", "CW", "CX", "CY", "CZ", "DE", "DJ", "DK", "DM", "DO", "DZ", "EC", "EE",
+    "EG", "EH", "ER", "ES", "ET", "FI", "FJ", "FK", "FM", "FO", "FR", "GA", "GB", "GD", "GE", "GF",
+    "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GR", "GS", "GT", "GU", "GW", "GY", "HK", "HM",
+    "HN", "HR", "HT", "HU", "ID", "IE", "IL", "IM", "IN", "IO", "IQ", "IR", "IS", "IT", "JE", "JM",
+    "JO", "JP", "KE", "KG", "KH", "KI", "KM", "KN", "KP", "KR", "KW", "KY", "KZ", "LA", "LB", "LC",
+    "LI", "LK", "LR", "LS", "LT", "LU", "LV", "LY", "MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK",
+    "ML", "MM", "MN", "MO", "MP", "MQ", "MR", "MS", "MT", "MU", "MV", "MW", "MX", "MY", "MZ", "NA",
+    "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NP", "NR", "NU", "NZ", "OM", "PA", "PE", "PF", "PG",
+    "PH", "PK", "PL", "PM", "PN", "PR", "PS", "PT", "PW", "PY", "QA", "RE", "RO", "RS", "RU", "RW",
+    "SA", "SB", "SC", "SD", "SE", "SG", "SH", "SI", "SJ", "SK", "SL", "SM", "SN", "SO", "SR", "SS",
+    "ST", "SV", "SX", "SY", "SZ", "TC", "TD", "TF", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO",
+    "TR", "TT", "TV", "TW", "TZ", "UA", "UG", "UM", "US", "UY", "UZ", "VA", "VC", "VE", "VG", "VI",
+    "VN", "VU", "WF", "WS", "YE", "YT", "ZA", "ZM", "ZW",
+];
 /// How a release may be offered, in the order they are stored.
 pub const COMMERCIAL_MODELS: &[&str] = &["streaming", "download"];
 
@@ -285,19 +305,19 @@ fn tokens(raw: &str) -> impl Iterator<Item = &str> {
         .filter(|t| !t.is_empty())
 }
 
-/// `Worldwide` on its own, or distinct two-letter country codes, upper-cased, in the order typed.
+/// `Worldwide` on its own, or distinct assigned country codes, upper-cased, in the order typed.
 pub fn parse_territories(raw: &str) -> Option<String> {
     let mut codes: Vec<String> = Vec::new();
     for t in tokens(raw) {
         if t.eq_ignore_ascii_case("worldwide") {
             codes.push("Worldwide".into());
-        } else if t.len() == 2 && t.bytes().all(|c| c.is_ascii_alphabetic()) {
+        } else {
+            // Only assigned ISO 3166-1 codes: ZZ has the shape but is not a country.
             let code = t.to_ascii_uppercase();
+            TERRITORY_CODES.binary_search(&code.as_str()).ok()?;
             if !codes.contains(&code) {
                 codes.push(code);
             }
-        } else {
-            return None;
         }
     }
     let worldwide = codes.iter().any(|c| c == "Worldwide");
@@ -1285,11 +1305,23 @@ mod tests {
     #[test]
     fn territories_and_commercial_models() {
         assert_eq!(parse_territories("worldwide").as_deref(), Some("Worldwide"));
+        assert!(TERRITORY_CODES.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(TERRITORY_CODES.len(), 249);
+        assert_eq!(parse_territories("gb us").as_deref(), Some("GB US"));
         assert_eq!(
             parse_territories(" nl, BE de nl ").as_deref(),
             Some("NL BE DE")
         );
-        for bad in ["", "Worldwide NL", "NLD", "N1", "Netherlands"] {
+        for bad in [
+            "",
+            "Worldwide NL",
+            "NLD",
+            "N1",
+            "Netherlands",
+            "ZZ",
+            "nl zz",
+            "XX",
+        ] {
             assert_eq!(parse_territories(bad), None, "{bad}");
         }
         assert_eq!(

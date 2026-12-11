@@ -461,6 +461,15 @@ fn delivery_fields_round_trip_and_readiness_names_each_missing_one() {
         cat.update_release(&release_id, "deal_territories", Some("Netherlands"))
             .is_err()
     );
+    // ZZ has the shape of a country code but is not an assigned one.
+    assert!(
+        cat.update_release(&release_id, "deal_territories", Some("zz"))
+            .is_err()
+    );
+    assert!(
+        cat.update_release(&release_id, "deal_territories", Some("nl ZZ"))
+            .is_err()
+    );
     assert!(
         cat.update_release(&release_id, "deal_commercial_models", Some("rental"))
             .is_err()
@@ -507,4 +516,38 @@ fn a_partial_deal_or_half_a_recording_line_blocks_the_export_by_name() {
     assert!(!paths.contains(&"release.deal_territories"), "{paths:?}");
     let rec_p = format!("recordings.{rec}.p_line_text");
     assert!(paths.contains(&rec_p.as_str()), "{paths:?}");
+}
+
+#[test]
+fn an_unassigned_territory_code_blocks_the_export() {
+    let cat = Catalogue::open_in_memory("tester").unwrap();
+    let label = cat.ensure_label("Fictional Tone Records").unwrap();
+    let id = cat
+        .create_release(&label, "4006381333931", "Ferrous", "single")
+        .unwrap();
+    cat.add_track(&id, "ZZX9T2600010", "Ferrous", 1).unwrap();
+    for (field, value) in [
+        ("deal_territories", "nl"),
+        ("deal_start_date", "2027-02-05"),
+        ("deal_commercial_models", "streaming"),
+    ] {
+        cat.update_release(&id, field, Some(value)).unwrap();
+    }
+    let ctx = ErnContext {
+        sender_dpid: "PADPIDA0000000001A".into(),
+        recipient_dpid: "PADPIDA0000000002B".into(),
+    };
+    let mut snapshot = Snapshot::load(&cat, &id).unwrap();
+    assert_eq!(snapshot.release.deal_territories.as_deref(), Some("NL"));
+    let territory_findings = |s: &Snapshot| {
+        generate(s, &ctx, datetime!(2026-12-10 20:00 UTC), "m-5")
+            .findings
+            .into_iter()
+            .filter(|f| f.path == "release.deal_territories")
+            .count()
+    };
+    assert_eq!(territory_findings(&snapshot), 0);
+    // A value that reached the file some other way is still refused at export.
+    snapshot.release.deal_territories = Some("NL ZZ".into());
+    assert_eq!(territory_findings(&snapshot), 1);
 }

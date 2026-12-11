@@ -17,10 +17,11 @@ catalogue; nothing leaves the machine.
   track. Masters: sample rate, bit depth, stereo, integrated loudness (LUFS), true peak, clipping,
   and silence at either end. Covers: JPEG or PNG, RGB, square, at least 3000 × 3000 px. Files stay
   where they are; LabelKit keeps their path and SHA-256, and a cover's size and format.
-- **Before stores** lists everything a release still needs, and each item jumps to the field or
-  file that fixes it: among them the label's DDEX party ID, the ℗ and © lines on the release and
-  its recordings, the original release date, and the deal terms (territories, start date, and
-  streaming, download or both).
+- **Before stores** lists everything a release still needs, among them the label's DDEX party
+  ID, the ℗ and © lines on the release and its recordings, the original release date, and the deal
+  terms (territories, start date, and streaming, download or both). An item jumps to the field or
+  file that fixes it when the app has an editor for it; the deal terms and the recordings' ℗ and ©
+  lines have none yet, so those items are listed without a jump.
 - **Export** a DDEX ERN 4.3.2 message (⌘E). It is a test message for checking with partners, not a
   delivery.
 
