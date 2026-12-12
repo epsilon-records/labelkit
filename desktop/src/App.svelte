@@ -409,14 +409,17 @@
 
 		<main>
 			{#if detail && info}
-				<ReleaseView
-					{detail}
-					{info}
-					bind:selected={selectedTrack}
-					onchange={refresh}
-					onerror={(m) => toast(m)}
-					onexport={openExport}
-				/>
+				<!-- A new view per release, so nothing typed for one carries over to the next. -->
+				{#key detail.release.id}
+					<ReleaseView
+						{detail}
+						{info}
+						bind:selected={selectedTrack}
+						onchange={refresh}
+						onerror={(m) => toast(m)}
+						onexport={openExport}
+					/>
+				{/key}
 			{:else}
 				<div class="welcome">
 					<h1>Your label's catalogue, on your computer.</h1>

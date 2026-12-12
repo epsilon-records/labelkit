@@ -18,6 +18,10 @@ export type Recording = {
 	parental_warning: string | null;
 	display_artist_name: string | null;
 	metadata_language: string | null;
+	p_line_year: number | null;
+	p_line_text: string | null;
+	c_line_year: number | null;
+	c_line_text: string | null;
 	updated_at: string;
 };
 
@@ -40,6 +44,9 @@ export type Release = {
 	p_line_text: string | null;
 	c_line_year: number | null;
 	c_line_text: string | null;
+	deal_territories: string | null;
+	deal_start_date: string | null;
+	deal_commercial_models: string | null;
 	locked_at: string | null;
 	updated_at: string;
 };
@@ -79,6 +86,9 @@ export type Asset = {
 	sha256: string;
 	bytes: number;
 	report: CheckReport;
+	width: number | null;
+	height: number | null;
+	format: string | null;
 	checked_at: string;
 };
 
