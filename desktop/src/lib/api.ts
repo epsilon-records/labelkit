@@ -354,3 +354,16 @@ export function isoDate(v: string): string {
 	const m = /^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$/.exec(v.trim());
 	return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : v.trim();
 }
+
+// ---- sign-in (decision 0068)
+
+export type AuthState = { signed_in: boolean; email: string | null; offline: boolean };
+
+export const auth = {
+	state: () => invoke<AuthState>('auth_state'),
+	sendCode: (email: string) => invoke<void>('auth_send_code', { email }),
+	verify: (email: string, code: string) => invoke<AuthState>('auth_verify', { email, code }),
+	signOut: () => invoke<void>('auth_sign_out'),
+	requestAccess: (email: string, name: string, label: string) =>
+		invoke<void>('auth_request_access', { email, name, label })
+};

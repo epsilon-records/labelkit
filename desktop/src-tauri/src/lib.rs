@@ -11,6 +11,7 @@ use labelkit_core::{Catalogue, Owner};
 use serde::Serialize;
 use tauri::Manager;
 
+mod auth;
 mod royalties_cmds;
 use royalties_cmds::*;
 
@@ -364,6 +365,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            auth::auth_state,
+            auth::auth_send_code,
+            auth::auth_verify,
+            auth::auth_sign_out,
+            auth::auth_request_access,
             info,
             list_releases,
             release_detail,

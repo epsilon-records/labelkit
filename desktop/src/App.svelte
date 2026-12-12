@@ -14,6 +14,9 @@
 		type ReleaseSummary
 	} from './lib/api';
 
+	type Props = { account: string | null; offline: boolean; onsignout: () => void };
+	let { account, offline, onsignout }: Props = $props();
+
 	let info = $state<Info | null>(null);
 	let query = $state('');
 	let releases = $state<ReleaseSummary[]>([]);
@@ -346,6 +349,16 @@
 			<option value="dark">Dark</option>
 			<option value="system">System</option>
 		</select>
+		<div class="account">
+			{#if offline}<span
+					class="offline"
+					title="Signed in on this Mac; changes sync when you're back online"
+				>
+					Offline
+				</span>{/if}
+			<span class="who" title={account ?? ''}>{account}</span>
+			<button class="btn small" type="button" onclick={onsignout}>Sign out</button>
+		</div>
 	</header>
 
 	{#if mode === 'royalties'}
@@ -639,6 +652,24 @@
 	.modes button.on {
 		background: var(--accent);
 		color: var(--on-accent);
+	}
+	.account {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-size: var(--step--1);
+	}
+	.account .who {
+		max-width: 180px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.account .offline {
+		border: var(--border-width) solid var(--line);
+		border-radius: var(--radius-sm);
+		padding: 0 var(--space-1);
+		font-weight: var(--weight-heading);
 	}
 	main.full {
 		grid-column: 1 / -1;
