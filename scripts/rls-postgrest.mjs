@@ -290,7 +290,12 @@ cases.push(
 	{
 		name: 'anon can request access',
 		expect: '2xx',
-		run: async () => ok((await call('POST', '/rpc/request_access', ANON_KEY, REQUEST)).status)
+		run: async () => {
+			const response = await call('POST', '/rpc/request_access', ANON_KEY, REQUEST);
+			if (!ok(response.status))
+				throw new Error(`${response.status} ${JSON.stringify(response.body)}`);
+			return true;
+		}
 	},
 	{
 		name: 'asking twice is answered the same and stores one request',

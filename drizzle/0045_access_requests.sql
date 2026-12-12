@@ -30,6 +30,9 @@ REVOKE ALL ON TABLE app.access_requests FROM PUBLIC, anon, authenticated, servic
 
 CREATE FUNCTION public.request_access(email text, name text, label text) RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
+-- The parameters share the table's column names, which PostgREST uses as the JSON keys; inside
+-- the body, a bare name means the column.
+#variable_conflict use_column
 DECLARE
 	clean_email text := lower(btrim(coalesce(email, '')));
 	clean_name text := btrim(coalesce(name, ''));
