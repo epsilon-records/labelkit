@@ -278,6 +278,9 @@ describe.skipIf(!spec)('contract.ts matches AudioKit’s openapi.yaml', () => {
 			...['Format', 'SampleRate', 'JobStatus', 'Decibels', 'KeyName', 'Camelot', 'StemsModel'],
 			...['StreamFields', 'LoudnessFields', 'TempoFields', 'KeyFields', 'FingerprintFields'],
 			...['TagsFields', 'AudioOutputFields'],
+			// The fields a `fair_use_exceeded` refusal adds to Error and JobError, checked through
+			// those two.
+			...['FairUseLimit', 'FairUseLimitValue', 'FairUseUsed', 'FairUseResetsAt'],
 			// The admin client API (billing service: key sync and account erasure), not part of the
 			// Jobs API ERMS calls.
 			'ClientUpsert',
