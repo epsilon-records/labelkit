@@ -118,6 +118,7 @@ CREATE TABLE changes (
     detail TEXT
 );
 "#,
+    crate::royalties::MIGRATION,
     // Delivery fields (EPSILON-262): ℗ and © lines on recordings, deal terms per release, and the
     // cover's size and format next to its path and hash. Additive only; existing rows keep NULLs,
     // and attached files get their size and format back from the stored check report.
@@ -400,12 +401,26 @@ impl Catalogue {
     fn setup(conn: Connection, author: &str) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        for (i, step) in MIGRATIONS.iter().enumerate().skip(version.max(0) as usize) {
-            let tx = conn.unchecked_transaction()?;
-            tx.execute_batch(step)?;
-            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
-            tx.commit()?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        // Each step takes the write lock before it reads the version, so two processes opening
+        // the same catalogue during an upgrade run every step exactly once.
+        for (i, step) in MIGRATIONS.iter().enumerate() {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let done = (|| -> Result<()> {
+                let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+                if version.max(0) as usize <= i {
+                    conn.execute_batch(step)?;
+                    conn.pragma_update(None, "user_version", (i + 1) as i64)?;
+                }
+                Ok(())
+            })();
+            match done {
+                Ok(()) => conn.execute_batch("COMMIT")?,
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    return Err(e);
+                }
+            }
         }
         Ok(Self {
             conn,
@@ -1337,13 +1352,23 @@ mod tests {
     }
 
     #[test]
-    fn upgrading_a_first_version_catalogue_keeps_its_rows_and_reads_cover_size() {
+    fn upgrading_a_shipped_catalogue_keeps_its_rows_and_reads_cover_size() {
+        // 1: the first build; 2: a build that added royalties.
+        for shipped in [1, 2] {
+            upgrade_from(shipped);
+        }
+    }
+
+    fn upgrade_from(shipped: usize) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("catalogue.db");
         {
             let conn = Connection::open(&file).unwrap();
-            conn.execute_batch(MIGRATIONS[0]).unwrap();
-            conn.pragma_update(None, "user_version", 1).unwrap();
+            for step in &MIGRATIONS[..shipped] {
+                conn.execute_batch(step).unwrap();
+            }
+            conn.pragma_update(None, "user_version", shipped as i64)
+                .unwrap();
             conn.execute_batch(
                 r#"INSERT INTO labels (id, name, ddex_party_id, updated_at, author)
                    VALUES ('l1', 'Epsilon Records', 'PADPIDA0000000001A', 'x', 'a');
