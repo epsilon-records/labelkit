@@ -98,6 +98,23 @@ const CONTRIBUTORS: &[(&str, &str)] = &[
     ("mastering", "MasteringEngineer"),
 ];
 
+/// How each way of offering a release is written as an ERN deal: its commercial models and uses.
+pub const DEALS: &[(&str, &[&str], &[&str])] = &[
+    (
+        "streaming",
+        &["SubscriptionModel", "AdvertisementSupportedModel"],
+        &["OnDemandStream", "NonInteractiveStream"],
+    ),
+    ("download", &["PayAsYouGoModel"], &["PermanentDownload"]),
+];
+
+fn lookup_deal(model: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    DEALS
+        .iter()
+        .find(|(m, _, _)| *m == model)
+        .map(|(_, c, u)| (*c, *u))
+}
+
 fn lookup(table: &[(&str, &'static str)], key: &str) -> Option<&'static str> {
     table.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
 }
@@ -393,15 +410,79 @@ pub fn findings(s: &Snapshot, context: Option<&ErnContext>) -> Vec<Finding> {
             });
         }
     }
-    if r.release_date
+    for (date, field, what) in [
+        (r.release_date.as_deref(), "release_date", "release date"),
+        (
+            r.original_release_date.as_deref(),
+            "original_release_date",
+            "original release date",
+        ),
+        (
+            r.deal_start_date.as_deref(),
+            "deal_start_date",
+            "deal start date",
+        ),
+    ] {
+        if date.is_some_and(|d| crate::db::valid_date(d).is_none()) {
+            out.push(Finding {
+                kind: Invalid,
+                target: release_target.clone(),
+                path: format!("release.{field}"),
+                message: format!("The {what} is invalid."),
+            });
+        }
+    }
+    // Deal terms are written only whole: a deal needs territories, a start date and how it is
+    // offered. Each missing part is named once any of them is set.
+    let deal = [
+        (
+            r.deal_territories.as_deref(),
+            "deal_territories",
+            "Add the territories the release may be sold in (Worldwide, or country codes).",
+        ),
+        (
+            r.deal_start_date.as_deref(),
+            "deal_start_date",
+            "Add the date stores may start offering the release.",
+        ),
+        (
+            r.deal_commercial_models.as_deref(),
+            "deal_commercial_models",
+            "Choose streaming, download, or both.",
+        ),
+    ];
+    if deal.iter().any(|(v, _, _)| v.is_some()) {
+        for (value, field, message) in deal {
+            if value.is_none() {
+                out.push(Finding {
+                    kind: MissingRequired,
+                    target: release_target.clone(),
+                    path: format!("release.{field}"),
+                    message: message.into(),
+                });
+            }
+        }
+    }
+    if r.deal_territories
         .as_deref()
-        .is_some_and(|d| crate::db::valid_date(d).is_none())
+        .is_some_and(|t| crate::db::parse_territories(t).as_deref() != Some(t))
     {
         out.push(Finding {
             kind: Invalid,
             target: release_target.clone(),
-            path: "release.release_date".into(),
-            message: "The release date is invalid.".into(),
+            path: "release.deal_territories".into(),
+            message: "Use Worldwide, or two-letter country codes such as NL BE DE.".into(),
+        });
+    }
+    if r.deal_commercial_models
+        .as_deref()
+        .is_some_and(|m| crate::db::parse_commercial_models(m).as_deref() != Some(m))
+    {
+        out.push(Finding {
+            kind: Invalid,
+            target: release_target.clone(),
+            path: "release.deal_commercial_models".into(),
+            message: "Choose streaming, download, or both.".into(),
         });
     }
     for (year, text, which) in [
@@ -445,6 +526,24 @@ pub fn findings(s: &Snapshot, context: Option<&ErnContext>) -> Vec<Finding> {
                 message: message.into(),
             })
         };
+        for (year, text, which, sign) in [
+            (rec.p_line_year, rec.p_line_text.as_deref(), "p_line", "℗"),
+            (rec.c_line_year, rec.c_line_text.as_deref(), "c_line", "©"),
+        ] {
+            if year.is_some() != text.is_some() {
+                add(
+                    MissingRequired,
+                    &format!("{which}_text"),
+                    &format!("Give the {sign} line both a year and its text."),
+                );
+            } else if text.is_some() && !valid_text(text) {
+                add(
+                    Invalid,
+                    &format!("{which}_text"),
+                    &format!("The {sign} line contains characters XML cannot hold; retype it."),
+                );
+            }
+        }
         if !crate::ids::is_valid_isrc(&rec.isrc) {
             add(Invalid, "isrc", "A canonical ISRC is required.");
         }
@@ -655,6 +754,13 @@ pub fn generate(s: &Snapshot, ctx: &ErnContext, now: OffsetDateTime, message_id:
         x.open("ResourceId", &[]);
         x.leaf("ISRC", &rec.isrc);
         x.close("ResourceId");
+        // ERN 4.3.2 keeps a sound recording's ℗ line on its edition; it has no © line.
+        if let (Some(year), Some(text)) = (rec.p_line_year, rec.p_line_text.as_deref()) {
+            x.open("PLine", &[]);
+            x.leaf("Year", &year.to_string());
+            x.leaf("PLineText", text);
+            x.close("PLine");
+        }
         x.close("SoundRecordingEdition");
         titles(&mut x, &rec.title, rec.version_title.as_deref());
         let credits = s.credits_for(&rec.id);
@@ -735,6 +841,9 @@ pub fn generate(s: &Snapshot, ctx: &ErnContext, now: OffsetDateTime, message_id:
     if let Some(d) = r.release_date.as_deref() {
         x.leaf("ReleaseDate", d);
     }
+    if let Some(d) = r.original_release_date.as_deref() {
+        x.leaf("OriginalReleaseDate", d);
+    }
     x.leaf(
         "ParentalWarningType",
         r.parental_warning.as_deref().unwrap_or_default(),
@@ -764,6 +873,38 @@ pub fn generate(s: &Snapshot, ctx: &ErnContext, now: OffsetDateTime, message_id:
     x.close("ResourceGroup");
     x.close("Release");
     x.close("ReleaseList");
+    if let (Some(territories), Some(start), Some(models)) = (
+        r.deal_territories.as_deref(),
+        r.deal_start_date.as_deref(),
+        r.deal_commercial_models.as_deref(),
+    ) {
+        x.open("DealList", &[]);
+        x.open("ReleaseDeal", &[]);
+        x.leaf("DealReleaseReference", &format!("R{}", r.id));
+        for model in models.split(' ') {
+            let Some((commercial, uses)) = lookup_deal(model) else {
+                continue;
+            };
+            x.open("Deal", &[]);
+            x.open("DealTerms", &[]);
+            for t in territories.split(' ') {
+                x.leaf("TerritoryCode", t);
+            }
+            x.open("ValidityPeriod", &[]);
+            x.leaf("StartDate", start);
+            x.close("ValidityPeriod");
+            for c in commercial {
+                x.leaf("CommercialModelType", c);
+            }
+            for u in uses {
+                x.leaf("UseType", u);
+            }
+            x.close("DealTerms");
+            x.close("Deal");
+        }
+        x.close("ReleaseDeal");
+        x.close("DealList");
+    }
     x.close("ern:NewReleaseMessage");
     Export {
         findings: Vec::new(),

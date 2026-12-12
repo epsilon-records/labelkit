@@ -31,6 +31,12 @@ pub struct Recording {
     pub parental_warning: Option<String>,
     pub display_artist_name: Option<String>,
     pub metadata_language: Option<String>,
+    /// The ℗ line: the year the recording was first published, and who owns it.
+    pub p_line_year: Option<i64>,
+    pub p_line_text: Option<String>,
+    /// The © line. Kept in the catalogue; ERN 4.3.2 has no © line on a sound recording.
+    pub c_line_year: Option<i64>,
+    pub c_line_text: Option<String>,
     pub updated_at: String,
 }
 
@@ -55,6 +61,12 @@ pub struct Release {
     pub p_line_text: Option<String>,
     pub c_line_year: Option<i64>,
     pub c_line_text: Option<String>,
+    /// Where the release may be sold: `Worldwide`, or ISO 3166 country codes separated by spaces.
+    pub deal_territories: Option<String>,
+    /// The first day stores may offer the release.
+    pub deal_start_date: Option<String>,
+    /// How stores may offer it: `streaming`, `download`, or both, separated by a space.
+    pub deal_commercial_models: Option<String>,
     /// Set once the release is sent to stores; a locked release no longer takes edits.
     pub locked_at: Option<String>,
     pub updated_at: String,
@@ -93,6 +105,10 @@ pub struct Asset {
     pub sha256: String,
     pub bytes: i64,
     pub report: crate::checks::CheckReport,
+    /// Artwork size in pixels and the file format (JPEG, PNG, WAV), as the check read them.
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub format: Option<String>,
     pub checked_at: String,
 }
 
