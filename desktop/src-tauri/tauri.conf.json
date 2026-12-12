@@ -41,5 +41,13 @@
 			"minimumSystemVersion": "12.0",
 			"signingIdentity": "-"
 		}
+	},
+	"plugins": {
+		"updater": {
+			"pubkey": "REPLACE-WITH-LABELKIT-UPDATE-PUBLIC-KEY",
+			"endpoints": [
+				"https://github.com/epsilon-records/labelkit/releases/latest/download/latest.json"
+			]
+		}
 	}
 }

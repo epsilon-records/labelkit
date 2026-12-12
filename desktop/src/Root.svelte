@@ -4,6 +4,7 @@
 	import { onMount } from 'svelte';
 	import App from './App.svelte';
 	import AuthScreen from './lib/AuthScreen.svelte';
+	import Updates from './lib/Updates.svelte';
 	import { auth, type AuthState } from './lib/api';
 
 	let state = $state<AuthState | null>(null);
@@ -30,6 +31,7 @@
 {:else}
 	<AuthScreen onsignedin={(s) => (state = s)} />
 {/if}
+<Updates />
 
 <style>
 	.starting {
