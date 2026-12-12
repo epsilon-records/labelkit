@@ -36,6 +36,11 @@
 		onchange();
 	};
 	const has = (path: string) => missingPaths.has(path);
+	const commercialModels = [
+		{ value: 'streaming', label: 'Streaming' },
+		{ value: 'download', label: 'Download' },
+		{ value: 'streaming download', label: 'Streaming and download' }
+	];
 
 	/** Jump from a missing item to the field or file that fixes it. */
 	async function jump(path: string) {
@@ -175,7 +180,11 @@
 		<section class="label" aria-labelledby="label-h">
 			<h2 id="label-h">Label</h2>
 			<p>{detail.label.name}</p>
-			<div class="field-row">
+			<div
+				class="field-row"
+				class:missing={has('label.ddex_party_id')}
+				data-path="label.ddex_party_id"
+			>
 				<label for="dpid">DDEX party ID (sender)</label>
 				<input
 					id="dpid"
@@ -206,6 +215,7 @@
 				label="Title"
 				value={r.title}
 				path="release.title"
+				missing={has('release.title')}
 				disabled={locked}
 				onsave={saveRelease('title')}
 			/>
@@ -213,6 +223,7 @@
 				label="Version"
 				value={r.version_title}
 				path="release.version_title"
+				missing={has('release.version_title')}
 				disabled={locked}
 				onsave={saveRelease('version_title')}
 			/>
@@ -248,6 +259,7 @@
 				kind="date"
 				value={r.original_release_date}
 				path="release.original_release_date"
+				missing={has('release.original_release_date')}
 				disabled={locked}
 				onsave={saveRelease('original_release_date')}
 			/>
@@ -263,6 +275,7 @@
 				label="Subgenre"
 				value={r.subgenre}
 				path="release.subgenre"
+				missing={has('release.subgenre')}
 				disabled={locked}
 				onsave={saveRelease('subgenre')}
 			/>
@@ -335,6 +348,39 @@
 				/>
 			</div>
 		</div>
+		<h3>Deal terms</h3>
+		<div class="grid">
+			<Field
+				label="Territories"
+				value={r.deal_territories}
+				path="release.deal_territories"
+				placeholder="Worldwide"
+				hint="Worldwide, or two-letter country codes such as NL BE DE."
+				missing={has('release.deal_territories')}
+				disabled={locked}
+				onsave={saveRelease('deal_territories')}
+			/>
+			<Field
+				label="Start date"
+				kind="date"
+				value={r.deal_start_date}
+				path="release.deal_start_date"
+				hint="The first day stores may offer the release."
+				missing={has('release.deal_start_date')}
+				disabled={locked}
+				onsave={saveRelease('deal_start_date')}
+			/>
+			<Field
+				label="Offered as"
+				kind="select"
+				options={commercialModels}
+				value={r.deal_commercial_models}
+				path="release.deal_commercial_models"
+				missing={has('release.deal_commercial_models')}
+				disabled={locked}
+				onsave={saveRelease('deal_commercial_models')}
+			/>
+		</div>
 		<h3>Release artists</h3>
 		<Credits
 			ownerKind="release"
@@ -351,7 +397,7 @@
 		<Splits releaseId={r.id} {onerror} />
 	</section>
 
-	<section aria-labelledby="tracks-h">
+	<section aria-labelledby="tracks-h" data-path="tracks">
 		<h2 id="tracks-h">
 			Tracks <span class="count">{detail.tracks.length}</span>
 			<span class="keys">↑↓ select · ⏎ edit · ⌥↑↓ move · ⌫ remove</span>
@@ -539,6 +585,45 @@
 						disabled={locked}
 						onsave={saveRecording(rec.id, 'subgenre')}
 					/>
+					<div class="pair">
+						<Field
+							label="℗ year"
+							kind="year"
+							value={rec.p_line_year?.toString() ?? null}
+							path="{p}.p_line_year"
+							mono
+							disabled={locked}
+							onsave={saveRecording(rec.id, 'p_line_year')}
+						/>
+						<Field
+							label="℗ line"
+							value={rec.p_line_text}
+							path="{p}.p_line_text"
+							missing={has(`${p}.p_line_text`)}
+							disabled={locked}
+							onsave={saveRecording(rec.id, 'p_line_text')}
+						/>
+					</div>
+					<div class="pair">
+						<Field
+							label="© year"
+							kind="year"
+							value={rec.c_line_year?.toString() ?? null}
+							path="{p}.c_line_year"
+							mono
+							disabled={locked}
+							onsave={saveRecording(rec.id, 'c_line_year')}
+						/>
+						<Field
+							label="© line"
+							value={rec.c_line_text}
+							path="{p}.c_line_text"
+							missing={has(`${p}.c_line_text`)}
+							hint="Kept in the catalogue; ERN has no © line on a recording."
+							disabled={locked}
+							onsave={saveRecording(rec.id, 'c_line_text')}
+						/>
+					</div>
 				</div>
 			</div>
 			<h3>Track artists and contributors</h3>
@@ -686,6 +771,13 @@
 		font-weight: var(--weight-heading);
 		color: var(--muted);
 	}
+	.field-row.missing label::after {
+		content: ' · missing';
+		color: var(--danger);
+	}
+	.label .missing input {
+		background: color-mix(in srgb, var(--danger-fill) 14%, var(--surface));
+	}
 	.grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
@@ -696,6 +788,7 @@
 		display: grid;
 		grid-template-columns: 80px 1fr;
 		gap: var(--space-2);
+		align-items: start;
 		grid-column: span 2;
 	}
 	.count {
