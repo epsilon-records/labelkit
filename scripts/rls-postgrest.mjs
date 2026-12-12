@@ -281,6 +281,59 @@ for (const [label, key] of [
 	});
 }
 
+// Access requests (0045, decision 0068): anyone may ask for access through the one function, and
+// nobody but the database owner can read what was asked.
+// A void function answers 204, or 200 with an empty body on some PostgREST versions.
+const ok = (status) => status === 204 || status === 200;
+const REQUEST = { email: 'rls-request@example.test', name: 'RLS test', label: 'RLS Label' };
+cases.push(
+	{
+		name: 'anon can request access',
+		expect: '2xx',
+		run: async () => {
+			const response = await call('POST', '/rpc/request_access', ANON_KEY, REQUEST);
+			if (!ok(response.status))
+				throw new Error(`${response.status} ${JSON.stringify(response.body)}`);
+			return true;
+		}
+	},
+	{
+		name: 'asking twice is answered the same and stores one request',
+		expect: '2xx, one row',
+		run: async () => {
+			const again = await call('POST', '/rpc/request_access', ANON_KEY, {
+				...REQUEST,
+				email: REQUEST.email.toUpperCase()
+			});
+			const db = postgres(DB_URL, { max: 1 });
+			const [{ n }] =
+				await db`SELECT count(*)::int AS n FROM app.access_requests WHERE lower(email) = ${REQUEST.email}`;
+			await db.end();
+			return ok(again.status) && n === 1;
+		}
+	},
+	{
+		name: 'a bad address is refused',
+		expect: '400',
+		run: async () =>
+			(await call('POST', '/rpc/request_access', ANON_KEY, { ...REQUEST, email: 'not-an-email' }))
+				.status === 400
+	},
+	{
+		name: 'no role reads access requests',
+		expect: 'no privilege',
+		run: async () => {
+			const db = postgres(DB_URL, { max: 1 });
+			const rows = await db`
+				SELECT r.rolname FROM pg_roles r
+				WHERE r.rolname IN ('anon', 'authenticated', 'service_role', 'labelkit_app')
+				AND has_table_privilege(r.rolname, 'app.access_requests', 'SELECT, INSERT, UPDATE, DELETE')`;
+			await db.end();
+			return rows.length === 0;
+		}
+	}
+);
+
 let failed = 0;
 for (const testCase of cases) {
 	let passed = false;
@@ -298,6 +351,7 @@ for (const testCase of cases) {
 }
 
 const cleanup = postgres(DB_URL, { max: 1 });
+await cleanup`DELETE FROM app.access_requests WHERE lower(email) = ${REQUEST.email}`;
 await cleanup`DELETE FROM labels WHERE id IN (${IDS.labelA}, ${IDS.labelB})`;
 // Orgs first: their memberships cascade, and a sole owner's membership alone cannot be deleted.
 await cleanup`DELETE FROM orgs WHERE id IN (${IDS.orgA}, ${IDS.orgB})`;
