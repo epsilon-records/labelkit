@@ -1,0 +1,460 @@
+//! Sign-in (decision 0068): LabelKit accounts live in Supabase Auth. People sign in with their
+//! email and the 6-digit code it sends; nobody gets an account by signing in, because LabelKit is
+//! invite only. "Create account" records an access request instead.
+//!
+//! The session is kept in the system keychain, so the app opens offline once someone has signed in
+//! on this computer. Only Supabase's publishable key is in the app; it is meant for clients.
+
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::{CmdResult, err};
+
+const SUPABASE_URL: &str = "https://efalpthvvmvpaikuxymd.supabase.co";
+const PUBLISHABLE_KEY: &str = "sb_publishable_Kho0UjxPnJe5uDk128oMMA_JMewD0NE";
+const KEYCHAIN_SERVICE: &str = "co.labelkit.desktop";
+const KEYCHAIN_ACCOUNT: &str = "session";
+
+/// What the app keeps between launches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub email: String,
+    pub user_id: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    /// Unix seconds.
+    pub expires_at: u64,
+}
+
+/// What the screen needs to know.
+#[derive(Debug, Clone, Serialize)]
+pub struct AuthState {
+    pub signed_in: bool,
+    pub email: Option<String>,
+    /// Signed in from the stored session without reaching Supabase.
+    pub offline: bool,
+}
+
+/// Where the session is kept. The keychain in the app; memory in tests.
+pub trait Store: Send + Sync {
+    fn load(&self) -> Option<Session>;
+    fn save(&self, s: &Session) -> Result<(), String>;
+    fn clear(&self) -> Result<(), String>;
+}
+
+pub struct Keychain;
+
+impl Keychain {
+    fn entry() -> Result<keyring::Entry, String> {
+        keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(err)
+    }
+}
+
+impl Store for Keychain {
+    fn load(&self) -> Option<Session> {
+        let secret = Self::entry().ok()?.get_password().ok()?;
+        serde_json::from_str(&secret).ok()
+    }
+    fn save(&self, s: &Session) -> Result<(), String> {
+        let json = serde_json::to_string(s).map_err(err)?;
+        Self::entry()?.set_password(&json).map_err(err)
+    }
+    fn clear(&self) -> Result<(), String> {
+        match Self::entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(err(e)),
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// A refusal people can act on, from Supabase's error body.
+fn refusal(status: reqwest::StatusCode, body: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let code = v["error_code"]
+        .as_str()
+        .or(v["code"].as_str())
+        .unwrap_or("");
+    let msg = v["msg"]
+        .as_str()
+        .or(v["message"].as_str())
+        .or(v["error_description"].as_str())
+        .unwrap_or("");
+    match code {
+        "otp_disabled" | "signup_disabled" | "user_not_found" => {
+            "There's no LabelKit account for this address yet. Use Create account to ask for access."
+                .into()
+        }
+        "otp_expired" => "That code is wrong or has expired. Check it, or send a new one.".into(),
+        "over_email_send_rate_limit" | "over_request_rate_limit" => {
+            "Too many attempts. Wait a minute and try again.".into()
+        }
+        _ if msg.to_lowercase().contains("signups not allowed") => {
+            "There's no LabelKit account for this address yet. Use Create account to ask for access."
+                .into()
+        }
+        _ if !msg.is_empty() => msg.to_string(),
+        _ => format!("LabelKit couldn't reach its account service ({status})."),
+    }
+}
+
+fn valid_email(email: &str) -> bool {
+    let e = email.trim();
+    match e.split_once('@') {
+        Some((a, b)) => !a.is_empty() && b.contains('.') && !e.contains(char::is_whitespace),
+        None => false,
+    }
+}
+
+pub struct Client {
+    http: reqwest::Client,
+    base: String,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self::new(SUPABASE_URL)
+    }
+}
+
+impl Client {
+    pub fn new(base: &str) -> Self {
+        Self {
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .expect("HTTP client"),
+            base: base.trim_end_matches('/').to_string(),
+        }
+    }
+
+    async fn post(&self, path: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        let res = self
+            .http
+            .post(format!("{}{path}", self.base))
+            .header("apikey", PUBLISHABLE_KEY)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_connect() || e.is_timeout() {
+                    "You're offline, or LabelKit's account service can't be reached. Try again when you're online.".to_string()
+                } else {
+                    err(e)
+                }
+            })?;
+        let status = res.status();
+        let text = res.text().await.map_err(err)?;
+        if !status.is_success() {
+            return Err(refusal(status, &text));
+        }
+        Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
+    }
+
+    /// Email a sign-in code. Refuses an address with no account: signing in never creates one.
+    pub async fn send_code(&self, email: &str) -> Result<(), String> {
+        let email = email.trim().to_lowercase();
+        if !valid_email(&email) {
+            return Err("Enter your email address.".into());
+        }
+        self.post(
+            "/auth/v1/otp",
+            serde_json::json!({ "email": email, "create_user": false }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Exchange the emailed code for a session.
+    pub async fn verify(&self, email: &str, code: &str) -> Result<Session, String> {
+        let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+        if code.len() != 6 {
+            return Err("Enter the 6-digit code from the email.".into());
+        }
+        let v = self
+            .post(
+                "/auth/v1/verify",
+                serde_json::json!({ "type": "email", "email": email.trim().to_lowercase(), "token": code }),
+            )
+            .await?;
+        session_from(&v).ok_or_else(|| "The account service sent an unexpected answer.".into())
+    }
+
+    /// A new session for a stored one. `Ok(None)` only when Supabase rejects the refresh token;
+    /// being offline, a rate limit or a server error is `Err`, and the stored session is kept.
+    pub async fn refresh(&self, s: &Session) -> Result<Option<Session>, String> {
+        let res = self
+            .http
+            .post(format!(
+                "{}/auth/v1/token?grant_type=refresh_token",
+                self.base
+            ))
+            .header("apikey", PUBLISHABLE_KEY)
+            .json(&serde_json::json!({ "refresh_token": s.refresh_token }))
+            .send()
+            .await
+            .map_err(|e| format!("You're offline: {e}"))?;
+        let status = res.status();
+        let text = res.text().await.map_err(err)?;
+        if status.is_success() {
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            return Ok(session_from(&v));
+        }
+        if refresh_rejected(status) {
+            return Ok(None);
+        }
+        Err(refusal(status, &text))
+    }
+
+    /// Ask for an account (invite only).
+    pub async fn request_access(&self, email: &str, name: &str, label: &str) -> Result<(), String> {
+        if !valid_email(email) {
+            return Err("Enter your email address.".into());
+        }
+        if name.trim().is_empty() || label.trim().is_empty() {
+            return Err("Enter your name and your label's name.".into());
+        }
+        self.post(
+            "/rest/v1/rpc/request_access",
+            serde_json::json!({ "email": email.trim(), "name": name.trim(), "label": label.trim() }),
+        )
+        .await
+        .map(|_| ())
+    }
+}
+
+/// Supabase answers a revoked, used or unknown refresh token with 400 (invalid_grant), or 401/403.
+/// Anything else (429, 5xx) is temporary.
+fn refresh_rejected(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 400 | 401 | 403)
+}
+
+fn session_from(v: &serde_json::Value) -> Option<Session> {
+    let access = v["access_token"].as_str()?;
+    let refresh = v["refresh_token"].as_str()?;
+    let expires_in = v["expires_in"].as_u64().unwrap_or(3600);
+    let expires_at = v["expires_at"].as_u64().unwrap_or(now() + expires_in);
+    Some(Session {
+        email: v["user"]["email"].as_str().unwrap_or("").to_string(),
+        user_id: v["user"]["id"].as_str().unwrap_or("").to_string(),
+        access_token: access.to_string(),
+        refresh_token: refresh.to_string(),
+        expires_at,
+    })
+}
+
+/// The state at launch: a stored session counts as signed in; an expired one is refreshed when
+/// online and kept as it is when offline.
+pub async fn current(store: &dyn Store, client: &Client) -> AuthState {
+    let Some(s) = store.load() else {
+        return AuthState {
+            signed_in: false,
+            email: None,
+            offline: false,
+        };
+    };
+    if s.expires_at > now() + 60 {
+        return AuthState {
+            signed_in: true,
+            email: Some(s.email),
+            offline: false,
+        };
+    }
+    match client.refresh(&s).await {
+        Ok(Some(fresh)) => {
+            let email = if fresh.email.is_empty() {
+                s.email.clone()
+            } else {
+                fresh.email.clone()
+            };
+            let _ = store.save(&Session {
+                email: email.clone(),
+                ..fresh
+            });
+            AuthState {
+                signed_in: true,
+                email: Some(email),
+                offline: false,
+            }
+        }
+        Ok(None) => {
+            let _ = store.clear();
+            AuthState {
+                signed_in: false,
+                email: None,
+                offline: false,
+            }
+        }
+        Err(_) => AuthState {
+            signed_in: true,
+            email: Some(s.email),
+            offline: true,
+        },
+    }
+}
+
+// ---- commands
+
+#[tauri::command]
+pub async fn auth_state() -> AuthState {
+    current(&Keychain, &Client::default()).await
+}
+
+#[tauri::command]
+pub async fn auth_send_code(email: String) -> CmdResult<()> {
+    Client::default().send_code(&email).await
+}
+
+#[tauri::command]
+pub async fn auth_verify(email: String, code: String) -> CmdResult<AuthState> {
+    let mut s = Client::default().verify(&email, &code).await?;
+    if s.email.is_empty() {
+        s.email = email.trim().to_lowercase();
+    }
+    Keychain.save(&s)?;
+    Ok(AuthState {
+        signed_in: true,
+        email: Some(s.email),
+        offline: false,
+    })
+}
+
+#[tauri::command]
+pub async fn auth_sign_out() -> CmdResult<()> {
+    if let Some(s) = Keychain.load() {
+        // Best effort: end the session on the server too; signing out works offline.
+        let _ = reqwest::Client::new()
+            .post(format!("{SUPABASE_URL}/auth/v1/logout"))
+            .header("apikey", PUBLISHABLE_KEY)
+            .bearer_auth(&s.access_token)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await;
+    }
+    Keychain.clear()
+}
+
+#[tauri::command]
+pub async fn auth_request_access(email: String, name: String, label: String) -> CmdResult<()> {
+    Client::default()
+        .request_access(&email, &name, &label)
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Mem(Mutex<Option<Session>>);
+    impl Store for Mem {
+        fn load(&self) -> Option<Session> {
+            self.0.lock().unwrap().clone()
+        }
+        fn save(&self, s: &Session) -> Result<(), String> {
+            *self.0.lock().unwrap() = Some(s.clone());
+            Ok(())
+        }
+        fn clear(&self) -> Result<(), String> {
+            *self.0.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+    fn session(expires_at: u64) -> Session {
+        Session {
+            email: "rook@example.test".into(),
+            user_id: "u1".into(),
+            access_token: "a".into(),
+            refresh_token: "r".into(),
+            expires_at,
+        }
+    }
+
+    #[test]
+    fn refusals_read_as_next_steps() {
+        let s = reqwest::StatusCode::UNPROCESSABLE_ENTITY;
+        assert!(
+            refusal(
+                s,
+                r#"{"error_code":"otp_disabled","msg":"Signups not allowed for otp"}"#
+            )
+            .contains("Create account")
+        );
+        assert!(refusal(s, r#"{"error_code":"otp_expired"}"#).contains("expired"));
+        assert!(refusal(s, "not json").contains("couldn't reach"));
+    }
+
+    #[test]
+    fn a_session_is_read_from_supabase_answer() {
+        let v = serde_json::json!({
+            "access_token": "a", "refresh_token": "r", "expires_in": 3600, "expires_at": 2000000000u64,
+            "user": { "id": "u1", "email": "rook@example.test" }
+        });
+        assert_eq!(session_from(&v), Some(session(2_000_000_000)));
+        assert_eq!(session_from(&serde_json::json!({ "user": {} })), None);
+    }
+
+    #[test]
+    fn only_a_rejected_refresh_signs_out() {
+        use reqwest::StatusCode as S;
+        assert!(refresh_rejected(S::BAD_REQUEST));
+        assert!(refresh_rejected(S::UNAUTHORIZED));
+        assert!(!refresh_rejected(S::TOO_MANY_REQUESTS));
+        assert!(!refresh_rejected(S::SERVICE_UNAVAILABLE));
+        assert!(!refresh_rejected(S::INTERNAL_SERVER_ERROR));
+    }
+
+    #[test]
+    fn addresses_are_checked_before_asking() {
+        assert!(valid_email("rook@example.test"));
+        assert!(!valid_email("rook"));
+        assert!(!valid_email("rook @example.test"));
+    }
+
+    #[tokio::test]
+    async fn no_session_is_signed_out_and_a_fresh_one_is_signed_in() {
+        let client = Client::new("http://127.0.0.1:9"); // never reached
+        let store = Mem::default();
+        assert!(!current(&store, &client).await.signed_in);
+        store.save(&session(now() + 3600)).unwrap();
+        let st = current(&store, &client).await;
+        assert!(st.signed_in && !st.offline);
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_stays_signed_in_offline() {
+        // Port 9 (discard) refuses connections, as when the computer is offline.
+        let client = Client::new("http://127.0.0.1:9");
+        let store = Mem::default();
+        store.save(&session(now() - 10)).unwrap();
+        let st = current(&store, &client).await;
+        assert!(st.signed_in && st.offline);
+        assert!(store.load().is_some(), "the session is kept");
+    }
+
+    #[tokio::test]
+    async fn bad_codes_never_reach_the_server() {
+        let client = Client::new("http://127.0.0.1:9");
+        assert!(
+            client
+                .verify("rook@example.test", "12a4")
+                .await
+                .unwrap_err()
+                .contains("6-digit")
+        );
+        assert!(
+            client
+                .send_code("nope")
+                .await
+                .unwrap_err()
+                .contains("email")
+        );
+    }
+}
