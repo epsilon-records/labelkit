@@ -126,6 +126,17 @@ describe('auth email copy', () => {
 		expect(`${m.subject}${m.html}`).not.toMatch(/epsilon records|label a/i);
 	});
 
+	it('magic link also carries the 6-digit code for the desktop app', () => {
+		const [m] = render(ctx('magiclink'));
+		expect(m.html).toContain('Or enter this code in the LabelKit app: 123456');
+		expect(m.text ?? m.html).toContain('123456');
+	});
+
+	it('magic link without a code leaves the code line out', () => {
+		const [m] = render(ctx('magiclink', {}, { token: '' }));
+		expect(m.html).not.toContain('enter this code');
+	});
+
 	it('secure email change: two emails, with Supabase’s crossed token fields', () => {
 		const c = ctx(
 			'email_change',
