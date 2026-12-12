@@ -15,6 +15,8 @@
 	let name = $state('');
 	let label = $state('');
 	let busy = $state(false);
+	// The address the code went to (or the request was made for), fixed when it was sent.
+	let sentTo = $state('');
 	let problem = $state('');
 	let notice = $state('');
 
@@ -39,24 +41,34 @@
 	const sendCode = (event?: SubmitEvent) => {
 		event?.preventDefault();
 		return attempt(async () => {
-			await auth.sendCode(email);
-			localStorage.setItem('lastEmail', email.trim());
+			const to = email.trim();
+			await auth.sendCode(to);
+			localStorage.setItem('lastEmail', to);
+			sentTo = to;
 			code = '';
 			step = 'code';
-			notice = `We sent a 6-digit code to ${email.trim()}. It's valid for an hour.`;
+			notice = `We sent a 6-digit code to ${to}. It's valid for an hour.`;
 		});
+	};
+
+	// A new code goes to the same address as the first.
+	const resend = () => {
+		email = sentTo;
+		return sendCode();
 	};
 
 	const verify = (event: SubmitEvent) => {
 		event.preventDefault();
-		return attempt(async () => onsignedin(await auth.verify(email, code)));
+		return attempt(async () => onsignedin(await auth.verify(sentTo, code)));
 	};
 
 	const request = (event: SubmitEvent) => {
 		event.preventDefault();
 		return attempt(async () => {
-			await auth.requestAccess(email, name, label);
-			localStorage.setItem('lastEmail', email.trim());
+			const to = email.trim();
+			await auth.requestAccess(to, name, label);
+			localStorage.setItem('lastEmail', to);
+			sentTo = to;
 			step = 'requested';
 		});
 	};
@@ -70,6 +82,7 @@
 			<button
 				type="button"
 				role="tab"
+				disabled={busy}
 				aria-selected={tab === 'signin'}
 				class:on={tab === 'signin'}
 				onclick={() => show('signin')}
@@ -79,6 +92,7 @@
 			<button
 				type="button"
 				role="tab"
+				disabled={busy}
 				aria-selected={tab === 'create'}
 				class:on={tab === 'create'}
 				onclick={() => show('create')}
@@ -93,7 +107,14 @@
 				<p class="quiet">Enter your email and we'll send you a code. No password needed.</p>
 				<form onsubmit={sendCode}>
 					<label>
-						Email <input type="email" bind:value={email} autocomplete="email" required use:focus />
+						Email <input
+							disabled={busy}
+							type="email"
+							bind:value={email}
+							autocomplete="email"
+							required
+							use:focus
+						/>
 					</label>
 					<button class="btn primary" type="submit" disabled={busy}>
 						{busy ? 'Sending…' : 'Send code'}
@@ -105,6 +126,7 @@
 				<form onsubmit={verify}>
 					<label>
 						Code <input
+							disabled={busy}
 							class="code"
 							bind:value={code}
 							inputmode="numeric"
@@ -120,10 +142,10 @@
 					</button>
 				</form>
 				<div class="links">
-					<button type="button" class="link" disabled={busy} onclick={() => sendCode()}>
+					<button type="button" class="link" disabled={busy} onclick={resend}>
 						Send a new code
 					</button>
-					<button type="button" class="link" onclick={() => (step = 'email')}>
+					<button type="button" class="link" disabled={busy} onclick={() => (step = 'email')}>
 						Use another email
 					</button>
 				</div>
@@ -144,6 +166,7 @@
 			<form onsubmit={request}>
 				<label>
 					Your name <input
+						disabled={busy}
 						bind:value={name}
 						autocomplete="name"
 						maxlength="120"
@@ -152,9 +175,23 @@
 					/>
 				</label>
 				<label>
-					Label <input bind:value={label} autocomplete="organization" maxlength="120" required />
+					Label <input
+						disabled={busy}
+						bind:value={label}
+						autocomplete="organization"
+						maxlength="120"
+						required
+					/>
 				</label>
-				<label>Email <input type="email" bind:value={email} autocomplete="email" required /></label>
+				<label>
+					Email <input
+						disabled={busy}
+						type="email"
+						bind:value={email}
+						autocomplete="email"
+						required
+					/>
+				</label>
 				<button class="btn primary" type="submit" disabled={busy}>
 					{busy ? 'Sending…' : 'Request access'}
 				</button>

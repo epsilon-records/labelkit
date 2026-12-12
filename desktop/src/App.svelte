@@ -14,8 +14,16 @@
 		type ReleaseSummary
 	} from './lib/api';
 
-	type Props = { account: string | null; offline: boolean; onsignout: () => void };
+	type Props = { account: string | null; offline: boolean; onsignout: () => Promise<void> };
 	let { account, offline, onsignout }: Props = $props();
+
+	async function signOut() {
+		try {
+			await onsignout();
+		} catch (e) {
+			toast(`Couldn't sign out: ${e}. Try again.`);
+		}
+	}
 
 	let info = $state<Info | null>(null);
 	let query = $state('');
@@ -352,12 +360,12 @@
 		<div class="account">
 			{#if offline}<span
 					class="offline"
-					title="Signed in on this Mac; changes sync when you're back online"
+					title="Signed in on this computer; LabelKit reconnects to your account when you're back online"
 				>
 					Offline
 				</span>{/if}
 			<span class="who" title={account ?? ''}>{account}</span>
-			<button class="btn small" type="button" onclick={onsignout}>Sign out</button>
+			<button class="btn small" type="button" onclick={signOut}>Sign out</button>
 		</div>
 	</header>
 

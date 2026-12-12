@@ -16,12 +16,10 @@
 		}
 	});
 
+	// Shows the sign-in screen only once the stored session is gone; a failure reaches the caller.
 	async function signOut() {
-		try {
-			await auth.signOut();
-		} finally {
-			state = { signed_in: false, email: null, offline: false };
-		}
+		await auth.signOut();
+		state = { signed_in: false, email: null, offline: false };
 	}
 </script>
 

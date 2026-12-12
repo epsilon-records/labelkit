@@ -186,20 +186,30 @@ impl Client {
         session_from(&v).ok_or_else(|| "The account service sent an unexpected answer.".into())
     }
 
-    /// A new session for a stored one. `Ok(None)` when the session is no longer valid.
+    /// A new session for a stored one. `Ok(None)` only when Supabase rejects the refresh token;
+    /// being offline, a rate limit or a server error is `Err`, and the stored session is kept.
     pub async fn refresh(&self, s: &Session) -> Result<Option<Session>, String> {
-        match self
-            .post(
-                "/auth/v1/token?grant_type=refresh_token",
-                serde_json::json!({ "refresh_token": s.refresh_token }),
-            )
+        let res = self
+            .http
+            .post(format!(
+                "{}/auth/v1/token?grant_type=refresh_token",
+                self.base
+            ))
+            .header("apikey", PUBLISHABLE_KEY)
+            .json(&serde_json::json!({ "refresh_token": s.refresh_token }))
+            .send()
             .await
-        {
-            Ok(v) => Ok(session_from(&v)),
-            // Offline: keep the stored session.
-            Err(e) if e.starts_with("You're offline") => Err(e),
-            Err(_) => Ok(None),
+            .map_err(|e| format!("You're offline: {e}"))?;
+        let status = res.status();
+        let text = res.text().await.map_err(err)?;
+        if status.is_success() {
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            return Ok(session_from(&v));
         }
+        if refresh_rejected(status) {
+            return Ok(None);
+        }
+        Err(refusal(status, &text))
     }
 
     /// Ask for an account (invite only).
@@ -217,6 +227,12 @@ impl Client {
         .await
         .map(|_| ())
     }
+}
+
+/// Supabase answers a revoked, used or unknown refresh token with 400 (invalid_grant), or 401/403.
+/// Anything else (429, 5xx) is temporary.
+fn refresh_rejected(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 400 | 401 | 403)
 }
 
 fn session_from(v: &serde_json::Value) -> Option<Session> {
@@ -383,6 +399,16 @@ mod tests {
         });
         assert_eq!(session_from(&v), Some(session(2_000_000_000)));
         assert_eq!(session_from(&serde_json::json!({ "user": {} })), None);
+    }
+
+    #[test]
+    fn only_a_rejected_refresh_signs_out() {
+        use reqwest::StatusCode as S;
+        assert!(refresh_rejected(S::BAD_REQUEST));
+        assert!(refresh_rejected(S::UNAUTHORIZED));
+        assert!(!refresh_rejected(S::TOO_MANY_REQUESTS));
+        assert!(!refresh_rejected(S::SERVICE_UNAVAILABLE));
+        assert!(!refresh_rejected(S::INTERNAL_SERVER_ERROR));
     }
 
     #[test]
