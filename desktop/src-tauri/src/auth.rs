@@ -204,9 +204,12 @@ impl Client {
         let text = res.text().await.map_err(err)?;
         if status.is_success() {
             let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-            return Ok(session_from(&v));
+            // A garbled answer is not a rejection: keep the stored session and try again later.
+            return session_from(&v)
+                .map(Some)
+                .ok_or_else(|| "The account service sent an unexpected answer.".into());
         }
-        if refresh_rejected(status) {
+        if refresh_rejected(status, &text) {
             return Ok(None);
         }
         Err(refusal(status, &text))
@@ -229,10 +232,27 @@ impl Client {
     }
 }
 
-/// Supabase answers a revoked, used or unknown refresh token with 400 (invalid_grant), or 401/403.
-/// Anything else (429, 5xx) is temporary.
-fn refresh_rejected(status: reqwest::StatusCode) -> bool {
-    matches!(status.as_u16(), 400 | 401 | 403)
+/// Whether Supabase says the refresh token itself is no good (revoked, used, expired, or its
+/// session or account gone). Only then is the stored session dropped; any other refusal,
+/// including a 400 without one of these codes, is treated as temporary.
+fn refresh_rejected(status: reqwest::StatusCode, body: &str) -> bool {
+    if !matches!(status.as_u16(), 400 | 401 | 403) {
+        return false;
+    }
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let code = v["error_code"]
+        .as_str()
+        .or(v["code"].as_str())
+        .unwrap_or("");
+    matches!(
+        code,
+        "refresh_token_not_found"
+            | "refresh_token_already_used"
+            | "session_not_found"
+            | "session_expired"
+            | "user_not_found"
+            | "user_banned"
+    ) || v["error"].as_str() == Some("invalid_grant")
 }
 
 fn session_from(v: &serde_json::Value) -> Option<Session> {
@@ -404,11 +424,19 @@ mod tests {
     #[test]
     fn only_a_rejected_refresh_signs_out() {
         use reqwest::StatusCode as S;
-        assert!(refresh_rejected(S::BAD_REQUEST));
-        assert!(refresh_rejected(S::UNAUTHORIZED));
-        assert!(!refresh_rejected(S::TOO_MANY_REQUESTS));
-        assert!(!refresh_rejected(S::SERVICE_UNAVAILABLE));
-        assert!(!refresh_rejected(S::INTERNAL_SERVER_ERROR));
+        let used = r#"{"error_code":"refresh_token_already_used","msg":"Invalid Refresh Token"}"#;
+        assert!(refresh_rejected(S::BAD_REQUEST, used));
+        assert!(refresh_rejected(
+            S::BAD_REQUEST,
+            r#"{"error":"invalid_grant"}"#
+        ));
+        assert!(!refresh_rejected(
+            S::BAD_REQUEST,
+            r#"{"error_code":"validation_failed"}"#
+        ));
+        assert!(!refresh_rejected(S::BAD_REQUEST, "<html>proxy</html>"));
+        assert!(!refresh_rejected(S::TOO_MANY_REQUESTS, used));
+        assert!(!refresh_rejected(S::SERVICE_UNAVAILABLE, used));
     }
 
     #[test]

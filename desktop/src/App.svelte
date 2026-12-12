@@ -286,12 +286,14 @@
 
 	onMount(() => {
 		let unlisten: (() => void) | undefined;
+		// Signing out can unmount the app before the listener is registered; drop it then too.
+		let disposed = false;
 		(async () => {
 			try {
 				info = await api.info();
 				await loadList();
 				await loadDetail();
-				unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+				const stop = await getCurrentWebview().onDragDropEvent((event) => {
 					const p = event.payload;
 					if (p.type === 'enter' || p.type === 'over') dragging = true;
 					else if (p.type === 'leave') dragging = false;
@@ -300,11 +302,16 @@
 						dropped(p.paths);
 					}
 				});
+				if (disposed) stop();
+				else unlisten = stop;
 			} catch (e) {
 				toast(String(e));
 			}
 		})();
-		return () => unlisten?.();
+		return () => {
+			disposed = true;
+			unlisten?.();
+		};
 	});
 </script>
 
