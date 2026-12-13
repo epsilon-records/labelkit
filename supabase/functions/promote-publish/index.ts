@@ -32,6 +32,7 @@ const CLAIM_WINDOW_MS = 20_000;
 const POST_BUDGET_MS = 100_000;
 const DB_TIMEOUT_MS = 10_000;
 const RUN_DEADLINE_MS = 140_000;
+const RESULT_RESERVE_MS = 25_000;
 const MEDIA_PATH = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|jpeg|mp4|mov)$/;
 
 interface Post {
@@ -93,8 +94,14 @@ async function token(db: Supa, account: string): Promise<{ token: StoredToken; r
 	return stored;
 }
 
-async function work(db: Supa, post: Post, run: AbortSignal): Promise<string> {
-	const platformFetch = bounded(30_000, AbortSignal.timeout(POST_BUDGET_MS), run);
+async function work(db: Supa, post: Post, run: AbortSignal, runEndsAt: number): Promise<string> {
+	// The post's budget ends early enough to leave 25 s for writing its result (two tries), however
+	// late in the run it was claimed.
+	const budget = Math.max(0, Math.min(POST_BUDGET_MS, runEndsAt - RESULT_RESERVE_MS - Date.now()));
+	const postSignal = AbortSignal.timeout(budget);
+	const platformFetch = bounded(30_000, postSignal, run);
+	// Reading the media is part of the post's work, so it stops with the post too.
+	const media: Supa = { ...db, fetch: bounded(DB_TIMEOUT_MS, postSignal, run) };
 	const finish = (ok: boolean, extra: { id?: string; link?: string | null; error?: string }) =>
 		rpc<boolean>(db, 'promote_finish_post', {
 			p_id: post.id,
@@ -157,9 +164,9 @@ async function work(db: Supa, post: Post, run: AbortSignal): Promise<string> {
 			{
 				kind: post.kind,
 				caption: post.caption,
-				mediaUrl: () => signedUrl(db, post.media_path),
-				mediaSize: () => size(db, post.media_path),
-				mediaRange: (start, end) => range(db, post.media_path, start, end),
+				mediaUrl: () => signedUrl(media, post.media_path),
+				mediaSize: () => size(media, post.media_path),
+				mediaRange: (start, end) => range(media, post.media_path, start, end),
 				contentType: post.media_path.endsWith('.mov') ? 'video/quicktime' : 'video/mp4',
 				pendingRef: post.pending_ref,
 				handle: account.handle
@@ -251,7 +258,7 @@ Deno.serve(async (request) => {
 		const [post] = await rpc<Post[]>(db, 'promote_claim_next', {});
 		if (!post) break;
 		try {
-			results[post.id] = await work(db, post, run);
+			results[post.id] = await work(db, post, run, started + RUN_DEADLINE_MS);
 		} catch (error) {
 			// The post stays in publishing; it is claimed again later (and failed after three tries).
 			console.error('promote-publish', post.id, error);
