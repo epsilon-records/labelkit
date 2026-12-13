@@ -398,6 +398,8 @@ export type PromotePost = {
 	last_error: string | null;
 	permalink: string | null;
 	published_at: string | null;
+	/** On a failed post: the platform may have it, so it can't be edited back into a draft. */
+	pending_ref: string | null;
 };
 
 export type PostDraft = {

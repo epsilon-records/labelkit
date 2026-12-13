@@ -20,7 +20,7 @@ post is retried 5 and then 30 minutes later, then stays `failed`; so does a post
 three times without a result. Once the platform gives a reference it is recorded at once, so a
 later run checks on it rather than posting again. Media of an approved post cannot be removed or
 replaced, so what was approved is what goes out. Closed labels do not post. A post a platform is still processing stays `publishing` with
-`pending_ref` set and is checked every 2 minutes for up to 30 minutes. If the platform still hasn't confirmed by then, or a call fails after the platform has the post, the post is never sent again automatically: it stays checking, or ends `failed` with a note to look at the account first. A revoked or expired token marks
+`pending_ref` set and is checked every 2 minutes for up to 30 minutes. If the platform still hasn't confirmed by then, or a call fails after the platform has the post, the post is never sent again automatically: it stays checking, or ends `failed` with a note to look at the account first. Such a post can be canceled but not edited back into a draft. An Instagram publish call is recorded before it goes out (`sent:`), so it is never sent twice; a TikTok upload that breaks off before its last part is retried, one that breaks off on the last part is treated as unknown. A revoked or expired token marks
 the account disconnected and fails its queued posts with a note to connect it again.
 
 ## Platform limits (checked 13 Dec 2026)

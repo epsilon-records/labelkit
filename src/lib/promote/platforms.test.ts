@@ -69,7 +69,9 @@ const opts = (fetch: Fetch, waitMs = 0) => {
 		onRef: async (ref: string) => {
 			refs.push(ref);
 		},
-		beforePublish: async () => {}
+		beforePublish: async (ref: string) => {
+			refs.push(ref);
+		}
 	};
 };
 
@@ -268,9 +270,10 @@ describe('Instagram publishing', () => {
 		expect(calls[0].url).toBe('https://graph.instagram.com/v25.0/1784/media');
 		expect(created.get('media_type')).toBe('REELS');
 		expect(created.get('video_url')).toBe(MEDIA_URL);
-		expect(refs).toEqual(['c1']);
 		expect(created.get('caption')).toBe('Out now');
 		expect(new URLSearchParams(String(calls[2].body)).get('creation_id')).toBe('c1');
+		// The container is recorded when made, and again as sent just before the publish call.
+		expect(refs).toEqual(['c1', 'sent:c1']);
 	});
 
 	it('sends an image as image_url without a media type', async () => {
@@ -351,6 +354,48 @@ describe('Instagram publishing', () => {
 			step('instagram', cfg, '1784', token, post({ pendingRef: 'c1' }), lost)
 		).rejects.toThrow('took over');
 		expect(calls.some((c) => c.url.endsWith('/media_publish'))).toBe(false);
+	});
+
+	it('never sends the publish call twice for a container already sent', async () => {
+		const { fetch, calls } = platform([[200, { status_code: 'FINISHED' }]]);
+		const result = await step(
+			'instagram',
+			cfg,
+			'1784',
+			token,
+			post({ pendingRef: 'sent:c1' }),
+			opts(fetch)
+		);
+		expect(result).toEqual({ state: 'pending', ref: 'sent:c1' });
+		expect(calls[0].url).toContain('/c1?');
+		expect(calls.some((c) => c.url.endsWith('/media_publish'))).toBe(false);
+	});
+
+	it('finds a sent container published', async () => {
+		const { fetch } = platform([[200, { status_code: 'PUBLISHED' }]]);
+		expect(
+			await step('instagram', cfg, '1784', token, post({ pendingRef: 'sent:c1' }), opts(fetch))
+		).toEqual({
+			state: 'published',
+			postId: null,
+			permalink: null
+		});
+	});
+
+	it('makes no check when there is no budget left', async () => {
+		const { fetch, calls } = platform([]);
+		const late = {
+			...opts(fetch, 1000),
+			now: (() => {
+				let t = 0;
+				return () => (t += 2000);
+			})()
+		};
+		expect(await step('instagram', cfg, '1784', token, post({ pendingRef: 'c1' }), late)).toEqual({
+			state: 'pending',
+			ref: 'c1'
+		});
+		expect(calls).toHaveLength(0);
 	});
 
 	it('never starts a status check after the budget is spent', async () => {
@@ -443,6 +488,26 @@ describe('TikTok publishing', () => {
 			state: 'published',
 			postId: '7123',
 			permalink: 'https://www.tiktok.com/@epsilon/video/7123'
+		});
+	});
+
+	it('treats a failed last part as unknown, an earlier one as a failure', async () => {
+		const size = 100 * MB;
+		const big = (status: number[]) => {
+			const answers: Array<[number, unknown]> = [
+				[200, { data: { privacy_level_options: ['SELF_ONLY'] }, ...ok }],
+				[200, { data: { publish_id: 'p1', upload_url: 'https://upload.tiktok/x' }, ...ok }],
+				...status.map((s) => [s, {}] as [number, unknown])
+			];
+			return platform(answers).fetch;
+		};
+		const video = post({ kind: 'video', mediaSize: async () => size });
+		expect(await step('tiktok', cfg, 'o', token, video, opts(big([206, 206, 503])))).toEqual({
+			state: 'pending',
+			ref: 'p1'
+		});
+		expect(await step('tiktok', cfg, 'o', token, video, opts(big([503])))).toMatchObject({
+			state: 'failed'
 		});
 	});
 

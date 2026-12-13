@@ -22,10 +22,14 @@ import {
 
 const env = { get: (name: string) => Deno.env.get(name) };
 const GIVE_UP_MS = 30 * 60 * 1000;
-// A run stops claiming after 60 s and gives each post at most 60 s, so it ends inside the
-// function's 150 s limit, and before claim_next would hand a pending post to the next run (2 min).
-const RUN_BUDGET_MS = 60_000;
-const POST_BUDGET_MS = 60_000;
+// The function may run 150 s. A run claims a new post only in its first 20 s and gives a post at
+// most 100 s of platform work (a TikTok upload included), which is also less than the 2 minutes
+// after which claim_next hands a pending post to the next run. Database calls get 10 s each; media
+// cleanup runs only if 30 s are left.
+const LIMIT_MS = 150_000;
+const CLAIM_WINDOW_MS = 20_000;
+const POST_BUDGET_MS = 100_000;
+const DB_TIMEOUT_MS = 10_000;
 const MEDIA_PATH = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|jpeg|mp4|mov)$/;
 
 interface Post {
@@ -48,12 +52,13 @@ interface Account {
 	handle: string;
 }
 
-/** Every request gets its own deadline, and, for platform calls, the post's: nothing a post does
- * can run past its budget. */
+/** Every request gets its own deadline and, for platform calls, the post's, so nothing a post does
+ * runs past its budget. Uploads get only the post's: a large part may take a while. */
 function bounded(ms: number, post?: AbortSignal): Fetch {
 	return (input, init) => {
 		const own = AbortSignal.timeout(ms);
-		return fetch(input, { ...init, signal: post ? AbortSignal.any([own, post]) : own });
+		const signal = !post ? own : init?.method === 'PUT' ? post : AbortSignal.any([own, post]);
+		return fetch(input, { ...init, signal });
 	};
 }
 
@@ -64,7 +69,7 @@ function sameSecret(a: string, b: string): boolean {
 	return diff === 0;
 }
 
-async function withRetries<T>(f: () => Promise<T>, tries = 3): Promise<T> {
+async function withRetries<T>(f: () => Promise<T>, tries = 2): Promise<T> {
 	for (let i = 1; ; i++) {
 		try {
 			return await f();
@@ -104,13 +109,13 @@ async function work(db: Supa, post: Post): Promise<string> {
 	}
 	if (post.pending_since && Date.now() - Date.parse(post.pending_since) > GIVE_UP_MS) {
 		// The platform has it but never confirmed: it may be up. Stop without retrying.
-		await rpc(db, 'promote_fail_post_final', {
+		const ended = await rpc<boolean>(db, 'promote_fail_post_final', {
 			p_id: post.id,
 			p_claim: post.claim_token,
 			p_error:
 				'the platform had not confirmed this post after 30 minutes; check the account before posting it again'
 		});
-		return 'gave up';
+		return ended ? 'gave up' : 'lost claim';
 	}
 	const [account] = await select<Account>(
 		db,
@@ -173,12 +178,15 @@ async function work(db: Supa, post: Post): Promise<string> {
 					if (!held) throw new Error('another run took over this post');
 					handedOver = ref;
 				},
-				beforePublish: async () => {
-					const held = await rpc<boolean>(db, 'promote_claim_held', {
+				beforePublish: async (ref) => {
+					// Recorded before the call goes out, so no later run sends it again.
+					const held = await rpc<boolean>(db, 'promote_mark_pending', {
 						p_id: post.id,
-						p_claim: post.claim_token
+						p_claim: post.claim_token,
+						p_ref: ref
 					});
 					if (!held) throw new Error('another run took over this post');
+					handedOver = ref;
 				}
 			}
 		);
@@ -194,12 +202,12 @@ async function work(db: Supa, post: Post): Promise<string> {
 		if (handedOver) {
 			// The outcome is unknown (a timeout, a lost answer): keep the reference and check it on
 			// the next run rather than posting again. A lost claim writes nothing.
-			await rpc(db, 'promote_mark_pending', {
+			const held = await rpc<boolean>(db, 'promote_mark_pending', {
 				p_id: post.id,
 				p_claim: post.claim_token,
 				p_ref: handedOver
 			});
-			return 'unknown, checking again';
+			return held ? 'unknown, checking again' : 'lost claim';
 		}
 		await finish(false, { error: message });
 		return 'failed';
@@ -234,10 +242,10 @@ Deno.serve(async (request) => {
 	const db: Supa = {
 		url: must(env, 'SUPABASE_URL'),
 		key: serviceKey(env),
-		fetch: bounded(30_000)
+		fetch: bounded(DB_TIMEOUT_MS)
 	};
 	const results: Record<string, string> = {};
-	while (Date.now() - started < RUN_BUDGET_MS) {
+	while (Date.now() - started < CLAIM_WINDOW_MS) {
 		const [post] = await rpc<Post[]>(db, 'promote_claim_next', {});
 		if (!post) break;
 		try {
@@ -250,6 +258,7 @@ Deno.serve(async (request) => {
 	}
 	let purged = 0;
 	try {
+		if (Date.now() - started > LIMIT_MS - 30_000) throw new Error('no time left this run');
 		for (const folder of await rpc<string[]>(db, 'promote_orphan_folders', {})) {
 			purged += await removeFolder(db, folder);
 		}

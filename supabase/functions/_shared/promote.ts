@@ -323,10 +323,14 @@ export interface StepOptions {
 	 * can fail, so a later run checks on it instead of posting again. Throws if the run lost its
 	 * claim on the post. */
 	onRef: (ref: string) => Promise<void>;
-	/** Throws if the run no longer holds its claim; called right before a post is made public. */
-	beforePublish: () => Promise<void>;
+	/** Records that the publish call is about to be sent (as a new reference), so no later run sends
+	 * it again; throws if the run no longer holds its claim. */
+	beforePublish: (ref: string) => Promise<void>;
 	now?: () => number;
 }
+
+/** The reference an Instagram container gets once its publish call has been sent. */
+export const SENT = 'sent:';
 
 /** A TikTok username, which is what a post link needs; a display name is not. */
 const TIKTOK_USERNAME = /^[A-Za-z0-9._]{2,24}$/;
@@ -356,6 +360,9 @@ async function poll<T>(
 	const clock = opts.now ?? Date.now;
 	const left = () => started + opts.waitMs - clock();
 	for (;;) {
+		// Past the budget already (setting up took it all): don't start a check. A budget of zero
+		// still allows the one check.
+		if (left() < 0) return { state: 'pending', ref } as const;
 		const result = await check();
 		if (result !== null) return result;
 		if (left() <= 0) return { state: 'pending', ref } as const;
@@ -388,7 +395,9 @@ async function instagramStep(
 		container = String(created.id);
 		await opts.onRef(container);
 	}
-	const ref = container;
+	// A container whose publish call went out but whose answer was lost: only its status can say.
+	const sent = container.startsWith(SENT);
+	const ref = sent ? container.slice(SENT.length) : container;
 	const ready = await poll<Step | 'go'>(
 		opts,
 		started,
@@ -400,7 +409,11 @@ async function instagramStep(
 				'Instagram container status'
 			);
 			const code = String(status.status_code);
-			if (code === 'FINISHED') return 'go';
+			if (code === 'FINISHED') {
+				if (!sent) return 'go';
+				// Sent before, not shown as published: maybe still on its way. Never send it twice.
+				return null;
+			}
 			// Published by an earlier run whose result was not recorded: done, not a failure.
 			if (code === 'PUBLISHED') return { state: 'published', postId: null, permalink: null };
 			if (code === 'ERROR' || code === 'EXPIRED') {
@@ -411,10 +424,10 @@ async function instagramStep(
 			}
 			return null;
 		},
-		ref
+		container
 	);
 	if (ready !== 'go') return ready;
-	await opts.beforePublish();
+	await opts.beforePublish(`${SENT}${ref}`);
 	const published = await json(
 		await fetch(`${IG_GRAPH}/${igUser}/media_publish`, {
 			method: 'POST',
@@ -488,17 +501,27 @@ async function tiktokStep(
 		publishId = String(data.publish_id);
 		await opts.onRef(publishId);
 		const uploadUrl = String(data.upload_url);
-		for (const [start, end] of plan.ranges) {
-			const response = await fetch(uploadUrl, {
-				method: 'PUT',
-				headers: {
-					'Content-Type': post.contentType,
-					'Content-Length': String(end - start + 1),
-					'Content-Range': `bytes ${start}-${end}/${size}`
-				},
-				body: await post.mediaRange(start, end)
-			});
+		for (const [i, [start, end]] of plan.ranges.entries()) {
+			const last = i === plan.ranges.length - 1;
+			let response: Response;
+			try {
+				response = await fetch(uploadUrl, {
+					method: 'PUT',
+					headers: {
+						'Content-Type': post.contentType,
+						'Content-Length': String(end - start + 1),
+						'Content-Range': `bytes ${start}-${end}/${size}`
+					},
+					body: await post.mediaRange(start, end)
+				});
+			} catch (error) {
+				// Before the last part TikTok can't have a whole video, so trying again is safe. The
+				// last part may have arrived: only the status can say.
+				if (last) return { state: 'pending', ref: publishId };
+				return { state: 'failed', error: `the upload to TikTok broke off (${String(error)})` };
+			}
 			if (!response.ok && response.status !== 206) {
+				if (last) return { state: 'pending', ref: publishId };
 				return { state: 'failed', error: `TikTok refused part of the upload (${response.status})` };
 			}
 		}
