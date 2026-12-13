@@ -310,7 +310,7 @@ export interface PostInput {
 }
 
 export type Step =
-	| { state: 'published'; postId: string; permalink: string | null }
+	| { state: 'published'; postId: string | null; permalink: string | null }
 	| { state: 'pending'; ref: string }
 	| { state: 'failed'; error: string };
 
@@ -323,6 +323,8 @@ export interface StepOptions {
 	 * can fail, so a later run checks on it instead of posting again. Throws if the run lost its
 	 * claim on the post. */
 	onRef: (ref: string) => Promise<void>;
+	/** Throws if the run no longer holds its claim; called right before a post is made public. */
+	beforePublish: () => Promise<void>;
 	now?: () => number;
 }
 
@@ -343,7 +345,8 @@ export async function step(
 		: tiktokStep(cfg, token, post, opts);
 }
 
-/** Waits for `check` to return a result, until the run's budget is spent. */
+/** Waits for `check` to return a result, until the run's budget is spent. Never starts a check
+ * once the budget is gone. */
 async function poll<T>(
 	opts: StepOptions,
 	started: number,
@@ -351,12 +354,13 @@ async function poll<T>(
 	ref: string
 ) {
 	const clock = opts.now ?? Date.now;
+	const left = () => started + opts.waitMs - clock();
 	for (;;) {
 		const result = await check();
 		if (result !== null) return result;
-		const left = started + opts.waitMs - clock();
-		if (left <= 0) return { state: 'pending', ref } as const;
-		await opts.sleep(Math.min(5000, left));
+		if (left() <= 0) return { state: 'pending', ref } as const;
+		await opts.sleep(Math.min(5000, left()));
+		if (left() <= 0) return { state: 'pending', ref } as const;
 	}
 }
 
@@ -398,7 +402,7 @@ async function instagramStep(
 			const code = String(status.status_code);
 			if (code === 'FINISHED') return 'go';
 			// Published by an earlier run whose result was not recorded: done, not a failure.
-			if (code === 'PUBLISHED') return { state: 'published', postId: ref, permalink: null };
+			if (code === 'PUBLISHED') return { state: 'published', postId: null, permalink: null };
 			if (code === 'ERROR' || code === 'EXPIRED') {
 				return {
 					state: 'failed',
@@ -410,6 +414,7 @@ async function instagramStep(
 		ref
 	);
 	if (ready !== 'go') return ready;
+	await opts.beforePublish();
 	const published = await json(
 		await fetch(`${IG_GRAPH}/${igUser}/media_publish`, {
 			method: 'POST',

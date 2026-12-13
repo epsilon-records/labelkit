@@ -68,7 +68,8 @@ const opts = (fetch: Fetch, waitMs = 0) => {
 		waitMs,
 		onRef: async (ref: string) => {
 			refs.push(ref);
-		}
+		},
+		beforePublish: async () => {}
 	};
 };
 
@@ -323,7 +324,7 @@ describe('Instagram publishing', () => {
 			post({ pendingRef: 'c1' }),
 			opts(fetch)
 		);
-		expect(result).toEqual({ state: 'published', postId: 'c1', permalink: null });
+		expect(result).toEqual({ state: 'published', postId: null, permalink: null });
 		expect(calls.some((c) => c.url.endsWith('/media_publish'))).toBe(false);
 	});
 
@@ -336,6 +337,40 @@ describe('Instagram publishing', () => {
 			}
 		};
 		await expect(step('instagram', cfg, '1784', token, post(), lost)).rejects.toThrow('took over');
+	});
+
+	it('does not publish once the run has lost its claim', async () => {
+		const { fetch, calls } = platform([[200, { status_code: 'FINISHED' }]]);
+		const lost = {
+			...opts(fetch),
+			beforePublish: async () => {
+				throw new Error('another run took over this post');
+			}
+		};
+		await expect(
+			step('instagram', cfg, '1784', token, post({ pendingRef: 'c1' }), lost)
+		).rejects.toThrow('took over');
+		expect(calls.some((c) => c.url.endsWith('/media_publish'))).toBe(false);
+	});
+
+	it('never starts a status check after the budget is spent', async () => {
+		let clock = 0;
+		const { fetch, calls } = platform([
+			[200, { status_code: 'IN_PROGRESS' }],
+			[200, { status_code: 'IN_PROGRESS' }]
+		]);
+		const timed = {
+			...opts(fetch, 8000),
+			now: () => clock,
+			sleep: async (ms: number) => {
+				clock += ms;
+			}
+		};
+		const result = await step('instagram', cfg, '1784', token, post({ pendingRef: 'c1' }), timed);
+		expect(result).toEqual({ state: 'pending', ref: 'c1' });
+		// One check at 0 s, a 5 s wait, one at 5 s, a 3 s wait to the end of the budget: two checks.
+		expect(calls).toHaveLength(2);
+		expect(clock).toBe(8000);
 	});
 
 	it('fails when Instagram cannot process the media', async () => {
