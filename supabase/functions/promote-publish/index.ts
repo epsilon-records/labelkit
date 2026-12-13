@@ -24,12 +24,14 @@ const env = { get: (name: string) => Deno.env.get(name) };
 const GIVE_UP_MS = 30 * 60 * 1000;
 // The function may run 150 s. A run claims a new post only in its first 20 s and gives a post at
 // most 100 s of platform work (a TikTok upload included), which is also less than the 2 minutes
-// after which claim_next hands a pending post to the next run. Database calls get 10 s each; media
-// cleanup runs only if 30 s are left.
-const LIMIT_MS = 150_000;
+// after which claim_next hands a pending post to the next run. Database calls get 10 s each. Every
+// call, cleanup's included, also stops at 140 s, which leaves the result of a post started by 20 s
+// (and done by 120 s) time to be written. A result that is cut off anyway is not lost: the post
+// keeps its reference and the next run checks it.
 const CLAIM_WINDOW_MS = 20_000;
 const POST_BUDGET_MS = 100_000;
 const DB_TIMEOUT_MS = 10_000;
+const RUN_DEADLINE_MS = 140_000;
 const MEDIA_PATH = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|jpeg|mp4|mov)$/;
 
 interface Post {
@@ -54,11 +56,10 @@ interface Account {
 
 /** Every request gets its own deadline and, for platform calls, the post's, so nothing a post does
  * runs past its budget. Uploads get only the post's: a large part may take a while. */
-function bounded(ms: number, post?: AbortSignal): Fetch {
+function bounded(ms: number, ...limits: AbortSignal[]): Fetch {
 	return (input, init) => {
-		const own = AbortSignal.timeout(ms);
-		const signal = !post ? own : init?.method === 'PUT' ? post : AbortSignal.any([own, post]);
-		return fetch(input, { ...init, signal });
+		const signals = init?.method === 'PUT' ? limits : [AbortSignal.timeout(ms), ...limits];
+		return fetch(input, { ...init, signal: AbortSignal.any(signals) });
 	};
 }
 
@@ -92,8 +93,8 @@ async function token(db: Supa, account: string): Promise<{ token: StoredToken; r
 	return stored;
 }
 
-async function work(db: Supa, post: Post): Promise<string> {
-	const platformFetch = bounded(30_000, AbortSignal.timeout(POST_BUDGET_MS));
+async function work(db: Supa, post: Post, run: AbortSignal): Promise<string> {
+	const platformFetch = bounded(30_000, AbortSignal.timeout(POST_BUDGET_MS), run);
 	const finish = (ok: boolean, extra: { id?: string; link?: string | null; error?: string }) =>
 		rpc<boolean>(db, 'promote_finish_post', {
 			p_id: post.id,
@@ -239,17 +240,18 @@ Deno.serve(async (request) => {
 		return new Response('not found', { status: 404 });
 	}
 	const started = Date.now();
+	const run = AbortSignal.timeout(RUN_DEADLINE_MS);
 	const db: Supa = {
 		url: must(env, 'SUPABASE_URL'),
 		key: serviceKey(env),
-		fetch: bounded(DB_TIMEOUT_MS)
+		fetch: bounded(DB_TIMEOUT_MS, run)
 	};
 	const results: Record<string, string> = {};
 	while (Date.now() - started < CLAIM_WINDOW_MS) {
 		const [post] = await rpc<Post[]>(db, 'promote_claim_next', {});
 		if (!post) break;
 		try {
-			results[post.id] = await work(db, post);
+			results[post.id] = await work(db, post, run);
 		} catch (error) {
 			// The post stays in publishing; it is claimed again later (and failed after three tries).
 			console.error('promote-publish', post.id, error);
@@ -258,7 +260,7 @@ Deno.serve(async (request) => {
 	}
 	let purged = 0;
 	try {
-		if (Date.now() - started > LIMIT_MS - 30_000) throw new Error('no time left this run');
+		if (Date.now() - started > RUN_DEADLINE_MS - 20_000) throw new Error('no time left this run');
 		for (const folder of await rpc<string[]>(db, 'promote_orphan_folders', {})) {
 			purged += await removeFolder(db, folder);
 		}

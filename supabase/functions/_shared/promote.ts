@@ -360,9 +360,9 @@ async function poll<T>(
 	const clock = opts.now ?? Date.now;
 	const left = () => started + opts.waitMs - clock();
 	for (;;) {
-		// Past the budget already (setting up took it all): don't start a check. A budget of zero
-		// still allows the one check.
-		if (left() < 0) return { state: 'pending', ref } as const;
+		// A positive budget already spent (setting up took it all): don't start a check. A budget
+		// of zero means exactly one check.
+		if (opts.waitMs > 0 && left() <= 0) return { state: 'pending', ref } as const;
 		const result = await check();
 		if (result !== null) return result;
 		if (left() <= 0) return { state: 'pending', ref } as const;
