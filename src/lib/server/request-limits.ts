@@ -2,7 +2,7 @@
  * Request limits (labelkit#292, knowledge labelkit 0061).
  *
  * One database-backed limiter serves every limit: the table `request_limits` and the function
- * `app.hit_rate_limit(bucket, max_hits, win)` (drizzle/0045_request_limits.sql). No per-process
+ * `app.hit_rate_limit(bucket, max_hits, win)` (drizzle/0046_request_limits.sql). No per-process
  * counters. The numbers live here, in config, so they can be tuned without touching call sites.
  *
  * Invitations are enforced inside the database by a trigger on `org_invitations`, so the 20 in 24 hours
@@ -13,7 +13,7 @@
  */
 
 export const REQUEST_LIMITS = {
-	/** Invitations a label can send in 24 hours (0061). Mirrored in the trigger of migration 0045. */
+	/** Invitations a label can send in 24 hours (0061). Mirrored in the trigger of migration 0046. */
 	invite_per_label_per_day: 20,
 	/** Sign-in and sign-up forms, per address, an hour (0061). */
 	signin_per_address_per_hour: 5,

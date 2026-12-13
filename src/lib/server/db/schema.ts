@@ -242,7 +242,7 @@ export const orgInvitations = pgTable(
 export type OrgInvitation = typeof orgInvitations.$inferSelect;
 
 /**
- * The request limiter's counters (migration 0045, labelkit#292): one row per bucket, a fixed window.
+ * The request limiter's counters (migration 0046, labelkit#292): one row per bucket, a fixed window.
  * Nothing reads or writes it directly: only app.hit_rate_limit() does, as its owner (RLS on, no
  * grants), so it is not queried through Drizzle. Declared here so migrations and the schema agree.
  */
