@@ -85,11 +85,18 @@ export async function range(
 	const response = await s.fetch(`${s.url}/storage/v1/object/${BUCKET}/${encodePath(path)}`, {
 		headers: headers(s, { Range: `bytes=${start}-${end}` })
 	});
-	if (response.status !== 206 && response.status !== 200)
+	if (response.status === 200) {
+		// A server that ignored the range would send the whole file; never read that into memory.
+		const length = Number(response.headers.get('content-length'));
+		if (!(start === 0 && length === end + 1)) {
+			await response.body?.cancel();
+			throw new Error('media: storage ignored the range request');
+		}
+	} else if (response.status !== 206) {
+		await response.body?.cancel();
 		throw new Error(`media: ${response.status}`);
+	}
 	const bytes = new Uint8Array(await response.arrayBuffer());
-	// A server that ignored the range sent the whole file: take the part asked for.
-	if (response.status === 200) return bytes.slice(start, end + 1);
 	if (bytes.byteLength !== end - start + 1) throw new Error('media: short read');
 	return bytes;
 }

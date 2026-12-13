@@ -45,6 +45,8 @@ pub struct PromotePost {
     pub last_error: Option<String>,
     pub permalink: Option<String>,
     pub published_at: Option<String>,
+    /// Set while a platform has the post; on a failed post it means it may be live.
+    pub pending_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -214,7 +216,7 @@ pub async fn promote_state(org_id: String) -> CmdResult<PromoteState> {
         .await?;
     let posts = api
         .get(&format!(
-            "/rest/v1/promote_posts?select=id,account_id,kind,caption,media_path,release_ref,scheduled_at,status,attempts,last_error,permalink,published_at&org_id=eq.{org_id}&order=scheduled_at.desc&limit=200"
+            "/rest/v1/promote_posts?select=id,account_id,kind,caption,media_path,release_ref,scheduled_at,status,attempts,last_error,permalink,published_at,pending_ref&org_id=eq.{org_id}&order=scheduled_at.desc&limit=200"
         ))
         .await?;
     Ok(PromoteState {

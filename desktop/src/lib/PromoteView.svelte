@@ -271,7 +271,9 @@
 		const r = releases.find((x) => x.upc === upc);
 		return r ? `${r.title}${r.display_artist_name ? ` — ${r.display_artist_name}` : ''}` : upc;
 	};
-	const editable = (p: PromotePost) => ['draft', 'approved', 'failed'].includes(p.status);
+	const editable = (p: PromotePost) =>
+		['draft', 'approved', 'failed'].includes(p.status) && !(p.status === 'failed' && p.pending_ref);
+	const cancelable = (p: PromotePost) => ['draft', 'approved', 'failed'].includes(p.status);
 </script>
 
 <div class="promote">
@@ -381,6 +383,8 @@
 									{/if}
 									{#if canWrite && editable(p)}
 										<button class="btn small" type="button" onclick={() => edit(p)}>Edit</button>
+									{/if}
+									{#if canWrite && cancelable(p)}
 										<button class="btn small" type="button" onclick={() => cancel(p)}>
 											Cancel
 										</button>

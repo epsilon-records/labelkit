@@ -22,7 +22,17 @@ import {
 
 const env = { get: (name: string) => Deno.env.get(name) };
 const GIVE_UP_MS = 30 * 60 * 1000;
-const RUN_BUDGET_MS = 90_000;
+// The function may run 150 s. A run claims a new post only in its first 20 s and gives a post at
+// most 100 s of platform work (a TikTok upload included), which is also less than the 2 minutes
+// after which claim_next hands a pending post to the next run. Database calls get 10 s each. Every
+// call, cleanup's included, also stops at 140 s, which leaves the result of a post started by 20 s
+// (and done by 120 s) time to be written. A result that is cut off anyway is not lost: the post
+// keeps its reference and the next run checks it.
+const CLAIM_WINDOW_MS = 20_000;
+const POST_BUDGET_MS = 100_000;
+const DB_TIMEOUT_MS = 10_000;
+const RUN_DEADLINE_MS = 140_000;
+const RESULT_RESERVE_MS = 25_000;
 const MEDIA_PATH = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|jpeg|mp4|mov)$/;
 
 interface Post {
@@ -45,10 +55,13 @@ interface Account {
 	handle: string;
 }
 
-/** Every request gets a deadline, uploads a longer one, so no single call can hold up the run. */
-function bounded(ms: number, uploadMs: number): Fetch {
-	return (input, init) =>
-		fetch(input, { ...init, signal: AbortSignal.timeout(init?.method === 'PUT' ? uploadMs : ms) });
+/** Every request gets its own deadline and, for platform calls, the post's, so nothing a post does
+ * runs past its budget. Uploads get only the post's: a large part may take a while. */
+function bounded(ms: number, ...limits: AbortSignal[]): Fetch {
+	return (input, init) => {
+		const signals = init?.method === 'PUT' ? limits : [AbortSignal.timeout(ms), ...limits];
+		return fetch(input, { ...init, signal: AbortSignal.any(signals) });
+	};
 }
 
 function sameSecret(a: string, b: string): boolean {
@@ -58,7 +71,7 @@ function sameSecret(a: string, b: string): boolean {
 	return diff === 0;
 }
 
-async function withRetries<T>(f: () => Promise<T>, tries = 3): Promise<T> {
+async function withRetries<T>(f: () => Promise<T>, tries = 2): Promise<T> {
 	for (let i = 1; ; i++) {
 		try {
 			return await f();
@@ -81,7 +94,14 @@ async function token(db: Supa, account: string): Promise<{ token: StoredToken; r
 	return stored;
 }
 
-async function work(db: Supa, post: Post, platformFetch: Fetch): Promise<string> {
+async function work(db: Supa, post: Post, run: AbortSignal, runEndsAt: number): Promise<string> {
+	// The post's budget ends early enough to leave 25 s for writing its result (two tries), however
+	// late in the run it was claimed.
+	const budget = Math.max(0, Math.min(POST_BUDGET_MS, runEndsAt - RESULT_RESERVE_MS - Date.now()));
+	const postSignal = AbortSignal.timeout(budget);
+	const platformFetch = bounded(30_000, postSignal, run);
+	// Reading the media is part of the post's work, so it stops with the post too.
+	const media: Supa = { ...db, fetch: bounded(DB_TIMEOUT_MS, postSignal, run) };
 	const finish = (ok: boolean, extra: { id?: string; link?: string | null; error?: string }) =>
 		rpc<boolean>(db, 'promote_finish_post', {
 			p_id: post.id,
@@ -96,8 +116,14 @@ async function work(db: Supa, post: Post, platformFetch: Fetch): Promise<string>
 		return 'bad media';
 	}
 	if (post.pending_since && Date.now() - Date.parse(post.pending_since) > GIVE_UP_MS) {
-		await finish(false, { error: 'the platform was still processing the media after 30 minutes' });
-		return 'gave up';
+		// The platform has it but never confirmed: it may be up. Stop without retrying.
+		const ended = await rpc<boolean>(db, 'promote_fail_post_final', {
+			p_id: post.id,
+			p_claim: post.claim_token,
+			p_error:
+				'the platform had not confirmed this post after 30 minutes; check the account before posting it again'
+		});
+		return ended ? 'gave up' : 'lost claim';
 	}
 	const [account] = await select<Account>(
 		db,
@@ -112,6 +138,8 @@ async function work(db: Supa, post: Post, platformFetch: Fetch): Promise<string>
 	// Talking to the platform. Anything that fails here, before the platform has the post, is a
 	// failed attempt; once it has a reference, onRef has recorded it and a later run checks on it.
 	let result: Step;
+	// Set once the platform has the post (a reference was recorded, now or by an earlier run).
+	let handedOver: string | null = post.pending_ref;
 	try {
 		const cfg = appConfig(env);
 		let stored = await token(db, account.id);
@@ -136,9 +164,9 @@ async function work(db: Supa, post: Post, platformFetch: Fetch): Promise<string>
 			{
 				kind: post.kind,
 				caption: post.caption,
-				mediaUrl: () => signedUrl(db, post.media_path),
-				mediaSize: () => size(db, post.media_path),
-				mediaRange: (start, end) => range(db, post.media_path, start, end),
+				mediaUrl: () => signedUrl(media, post.media_path),
+				mediaSize: () => size(media, post.media_path),
+				mediaRange: (start, end) => range(media, post.media_path, start, end),
 				contentType: post.media_path.endsWith('.mov') ? 'video/quicktime' : 'video/mp4',
 				pendingRef: post.pending_ref,
 				handle: account.handle
@@ -156,6 +184,17 @@ async function work(db: Supa, post: Post, platformFetch: Fetch): Promise<string>
 						})
 					);
 					if (!held) throw new Error('another run took over this post');
+					handedOver = ref;
+				},
+				beforePublish: async (ref) => {
+					// Recorded before the call goes out, so no later run sends it again.
+					const held = await rpc<boolean>(db, 'promote_mark_pending', {
+						p_id: post.id,
+						p_claim: post.claim_token,
+						p_ref: ref
+					});
+					if (!held) throw new Error('another run took over this post');
+					handedOver = ref;
 				}
 			}
 		);
@@ -168,6 +207,16 @@ async function work(db: Supa, post: Post, platformFetch: Fetch): Promise<string>
 			});
 			return 'disconnected';
 		}
+		if (handedOver) {
+			// The outcome is unknown (a timeout, a lost answer): keep the reference and check it on
+			// the next run rather than posting again. A lost claim writes nothing.
+			const held = await rpc<boolean>(db, 'promote_mark_pending', {
+				p_id: post.id,
+				p_claim: post.claim_token,
+				p_ref: handedOver
+			});
+			return held ? 'unknown, checking again' : 'lost claim';
+		}
 		await finish(false, { error: message });
 		return 'failed';
 	}
@@ -175,7 +224,9 @@ async function work(db: Supa, post: Post, platformFetch: Fetch): Promise<string>
 	// Recording the result. A failure here is not a failed post: the post stays in publishing with
 	// its reference, and the next run finds it published (or still processing) at the platform.
 	if (result.state === 'published') {
-		await withRetries(() => finish(true, { id: result.postId, link: result.permalink }));
+		await withRetries(() =>
+			finish(true, { id: result.postId ?? undefined, link: result.permalink })
+		);
 	} else if (result.state === 'pending') {
 		await withRetries(() =>
 			rpc(db, 'promote_mark_pending', {
@@ -196,18 +247,18 @@ Deno.serve(async (request) => {
 		return new Response('not found', { status: 404 });
 	}
 	const started = Date.now();
+	const run = AbortSignal.timeout(RUN_DEADLINE_MS);
 	const db: Supa = {
 		url: must(env, 'SUPABASE_URL'),
 		key: serviceKey(env),
-		fetch: bounded(30_000, 120_000)
+		fetch: bounded(DB_TIMEOUT_MS, run)
 	};
-	const platformFetch = bounded(30_000, 120_000);
 	const results: Record<string, string> = {};
-	while (Date.now() - started < RUN_BUDGET_MS) {
+	while (Date.now() - started < CLAIM_WINDOW_MS) {
 		const [post] = await rpc<Post[]>(db, 'promote_claim_next', {});
 		if (!post) break;
 		try {
-			results[post.id] = await work(db, post, platformFetch);
+			results[post.id] = await work(db, post, run, started + RUN_DEADLINE_MS);
 		} catch (error) {
 			// The post stays in publishing; it is claimed again later (and failed after three tries).
 			console.error('promote-publish', post.id, error);
@@ -216,6 +267,7 @@ Deno.serve(async (request) => {
 	}
 	let purged = 0;
 	try {
+		if (Date.now() - started > RUN_DEADLINE_MS - 20_000) throw new Error('no time left this run');
 		for (const folder of await rpc<string[]>(db, 'promote_orphan_folders', {})) {
 			purged += await removeFolder(db, folder);
 		}
