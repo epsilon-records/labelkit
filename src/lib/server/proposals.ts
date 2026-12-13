@@ -9,7 +9,7 @@ import { uuidv7 } from './db/uuidv7';
  *
  * A proposal holds the fields it would change with their current and proposed values, who proposed
  * it, and a risk. Step 1 only creates and lists them: nothing decides or applies one, so every row
- * stays `pending`. The database is the authority on who may read and propose (migration 0046); the
+ * stays `pending`. The database is the authority on who may read and propose (migration 0047); the
  * checks here shape the data and set the risk.
  *
  * Risk fails closed. Only the fields below are `low`; every other field, and every entity not listed,

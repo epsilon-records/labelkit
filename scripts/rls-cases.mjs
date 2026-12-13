@@ -1305,7 +1305,7 @@ RLS_CASES.push(
 	}
 );
 
-// Approval inbox, step 1 (labelkit#281, migration 0046): a label's members read its proposed changes,
+// Approval inbox, step 1 (labelkit#281, migration 0047): a label's members read its proposed changes,
 // writers propose as themselves and only as pending, and nothing can update or delete one yet. Each
 // case seeds on the owner connection, then acts as the case's role and claim.
 const PROP = {
@@ -1387,7 +1387,7 @@ RLS_CASES.push({
 		"SELECT relrowsecurity::text FROM pg_class WHERE oid = 'public.proposed_changes'::regclass",
 	expect: 'true'
 });
-// The request limiter and the invitation cap (labelkit#292, migration 0045). The cap is a trigger on
+// The request limiter and the invitation cap (labelkit#292, migration 0046). The cap is a trigger on
 // org_invitations, so it holds for any code that inserts invitations as an account. A refusal's retry
 // time is what is left of the 24-hour window, measured from the limiter's own clock reading.
 const asAccount = (/** @type {string} */ claim) =>
@@ -1404,6 +1404,7 @@ const tryRefused = (/** @type {string} */ statement) =>
 const bucketHits = (/** @type {string} */ org) =>
 	`SELECT coalesce((SELECT hits FROM request_limits WHERE bucket = 'invite:${org}'), 0)::text`;
 const DUP_USER = '99999999-9999-4999-8999-999999999999';
+// The retry time is read from a running clock, so these cases allow up to a minute of runner delay.
 RLS_CASES.push(
 	{
 		name: 'request limits: an owner sends 20 invitations in a day',
@@ -1429,7 +1430,7 @@ RLS_CASES.push(
 		probe: inviteMany(IDS.orgA, IDS.u1, 1),
 		expect: 'error',
 		errorCode: 'LK429',
-		errorMatch: '(^|\\s)rate_limited retry_after=86400$'
+		errorMatch: '(^|\\s)rate_limited retry_after=(86400|863[4-9]\\d)$'
 	},
 	{
 		name: 'request limits: another label is not affected by a full one',
@@ -1465,7 +1466,7 @@ RLS_CASES.push(
 		probe: inviteMany(IDS.orgA, IDS.u1, 1),
 		expect: 'error',
 		errorCode: 'LK429',
-		errorMatch: '(^|\\s)rate_limited retry_after=3600$'
+		errorMatch: '(^|\\s)rate_limited retry_after=(3600|35[4-9]\\d)$'
 	},
 	{
 		name: 'request limits: a refused invitation is not counted',
@@ -1590,8 +1591,8 @@ RLS_CASES.push(
 			"SELECT app.hit_rate_limit('probe', 2, interval '1 hour')",
 			"SELECT app.hit_rate_limit('probe', 2, interval '1 hour')"
 		],
-		probe: "SELECT app.hit_rate_limit('probe', 2, interval '1 hour')::text",
-		expect: '3600'
+		probe: "SELECT (app.hit_rate_limit('probe', 2, interval '1 hour') BETWEEN 3540 AND 3600)::text",
+		expect: 'true'
 	},
 	{
 		name: 'request limits: the counter rejects a nonsense cap',
