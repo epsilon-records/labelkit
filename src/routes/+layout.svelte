@@ -69,6 +69,7 @@
 		{ href: '/artists', label: 'Artists' },
 		{ href: '/recordings', label: 'Recordings' },
 		{ href: '/compositions', label: 'Compositions' },
+		{ href: '/inbox', label: 'Inbox' },
 		...(canRights ? [{ href: '/rights', label: 'Rights' }] : []),
 		...(canImport ? [{ href: '/import', label: 'Import' }] : []),
 		...(canManageMembers ? [{ href: '/members', label: 'Members' }] : []),

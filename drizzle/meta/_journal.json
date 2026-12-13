@@ -330,6 +330,13 @@
       "when": 1797146585845,
       "tag": "0046_request_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797151552525,
+      "tag": "0047_proposed_changes",
+      "breakpoints": true
     }
   ]
 }
