@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Fictional catalogue for tests. Names, codes and parties are invented. -->
+<ern:NewReleaseMessage xmlns:ern="http://ddex.net/xml/ern/43" AvsVersionId="12" LanguageAndScriptCode="en">
+  <MessageHeader>
+    <MessageId>test-0001</MessageId>
+    <MessageSender><PartyId>PADPIDA0000000001A</PartyId></MessageSender>
+    <MessageRecipient><PartyId>PADPIDA0000000002B</PartyId></MessageRecipient>
+    <MessageCreatedDateTime>2026-12-01T10:00:00Z</MessageCreatedDateTime>
+    <MessageControlType>TestMessage</MessageControlType>
+  </MessageHeader>
+  <PartyList>
+    <Party><PartyReference>PLabel</PartyReference><PartyName><FullName>Fictional Tone Records</FullName></PartyName></Party>
+    <Party><PartyReference>PRook</PartyReference><PartyName><FullName>Rook Sable</FullName></PartyName></Party>
+    <Party><PartyReference>PLanthorn</PartyReference><PartyName><FullName>Lanthorn</FullName></PartyName></Party>
+    <Party><PartyReference>PMira</PartyReference><PartyName><FullName>Mira Okon</FullName></PartyName><PartyId><DPID>PADPIDA0000000003C</DPID></PartyId></Party>
+  </PartyList>
+  <ResourceList>
+    <SoundRecording>
+      <ResourceReference>A1</ResourceReference>
+      <Type>MusicalWorkSoundRecording</Type>
+      <SoundRecordingEdition>
+        <ResourceId><ISRC>ZZ-X9T-26-00001</ISRC></ResourceId>
+        <ResourceId IsReplaced="true"><ISRC>ZZX9T2500099</ISRC></ResourceId>
+      </SoundRecordingEdition>
+      <DisplayTitleText>Glasshouse</DisplayTitleText>
+      <DisplayTitle><TitleText>Glasshouse</TitleText></DisplayTitle>
+      <DisplayArtistName>Rook Sable &amp; Lanthorn</DisplayArtistName>
+      <DisplayArtist SequenceNumber="1"><ArtistPartyReference>PRook</ArtistPartyReference><DisplayArtistRole>MainArtist</DisplayArtistRole></DisplayArtist>
+      <DisplayArtist SequenceNumber="2"><ArtistPartyReference>PLanthorn</ArtistPartyReference><DisplayArtistRole>FeaturedArtist</DisplayArtistRole></DisplayArtist>
+      <Contributor SequenceNumber="1"><ContributorPartyReference>PMira</ContributorPartyReference><Role>MasteringEngineer</Role><Role>Lyricist</Role></Contributor>
+      <Duration>PT6M16S</Duration>
+      <ParentalWarningType>NotExplicit</ParentalWarningType>
+      <ContainsAI>None</ContainsAI>
+    </SoundRecording>
+    <SoundRecording LanguageAndScriptCode="nl">
+      <ResourceReference>A2</ResourceReference>
+      <Type>MusicalWorkSoundRecording</Type>
+      <SoundRecordingEdition><ResourceId><ISRC>ZZX9T2600002</ISRC></ResourceId></SoundRecordingEdition>
+      <DisplayTitleText>Glasshouse (Night Version)</DisplayTitleText>
+      <DisplayTitle><TitleText>Glasshouse</TitleText><SubTitle>Night Version</SubTitle></DisplayTitle>
+      <DisplayArtistName>Rook Sable</DisplayArtistName>
+      <DisplayArtist SequenceNumber="1"><ArtistPartyReference>PRook</ArtistPartyReference><DisplayArtistRole>MainArtist</DisplayArtistRole></DisplayArtist>
+      <Duration>PT7M2.5S</Duration>
+      <ParentalWarningType>NotExplicit</ParentalWarningType>
+    </SoundRecording>
+  </ResourceList>
+  <ReleaseList>
+    <Release>
+      <ReleaseReference>R1</ReleaseReference>
+      <ReleaseType>Album</ReleaseType>
+      <ReleaseId><ICPN>0036000291452</ICPN><CatalogNumber>FTR001</CatalogNumber></ReleaseId>
+      <DisplayTitleText>Glasshouse</DisplayTitleText>
+      <DisplayTitle><TitleText>Glasshouse</TitleText></DisplayTitle>
+      <DisplayArtistName>Rook Sable</DisplayArtistName>
+      <DisplayArtist SequenceNumber="1"><ArtistPartyReference>PRook</ArtistPartyReference><DisplayArtistRole>MainArtist</DisplayArtistRole></DisplayArtist>
+      <ReleaseLabelReference>PLabel</ReleaseLabelReference>
+      <PLine><Year>2026</Year><PLineText>2026 Fictional Tone Records</PLineText></PLine>
+      <CLine><Year>2026</Year><CLineText>2026 Fictional Tone Records</CLineText></CLine>
+      <DisplayGenre><GenreText>Electronic</GenreText><SubGenre>Techno</SubGenre></DisplayGenre>
+      <ReleaseDate ApplicableTerritoryCode="NL">2027-01-08</ReleaseDate>
+      <ReleaseDate IsDefault="true">2027-01-15</ReleaseDate>
+      <OriginalReleaseDate>2027</OriginalReleaseDate>
+      <ParentalWarningType>NotExplicit</ParentalWarningType>
+      <ResourceGroup>
+        <ResourceGroup ResourceGroupType="Component">
+          <SequenceNumber>1</SequenceNumber>
+          <ResourceGroupContentItem><SequenceNumber>1</SequenceNumber><ReleaseResourceReference>A1</ReleaseResourceReference></ResourceGroupContentItem>
+        </ResourceGroup>
+        <ResourceGroup ResourceGroupType="Component">
+          <SequenceNumber>2</SequenceNumber>
+          <ResourceGroupContentItem><SequenceNumber>1</SequenceNumber><ReleaseResourceReference>A2</ReleaseResourceReference></ResourceGroupContentItem>
+        </ResourceGroup>
+      </ResourceGroup>
+    </Release>
+  </ReleaseList>
+  <DealList>
+    <ReleaseDeal><DealReleaseReference>R1</DealReleaseReference><Deal><DealTerms><TerritoryCode>Worldwide</TerritoryCode></DealTerms></Deal></ReleaseDeal>
+  </DealList>
+</ern:NewReleaseMessage>
