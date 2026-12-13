@@ -15,7 +15,8 @@ CREATE TABLE "proposed_changes" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"decided_by" uuid,
 	"decided_at" timestamp with time zone,
-	CONSTRAINT "proposed_changes_decided_consistent" CHECK (("proposed_changes"."status" = 'pending') = ("proposed_changes"."decided_at" IS NULL AND "proposed_changes"."decided_by" IS NULL))
+	CONSTRAINT "proposed_changes_decided_consistent" CHECK (("proposed_changes"."status" = 'pending' AND "proposed_changes"."decided_at" IS NULL AND "proposed_changes"."decided_by" IS NULL) OR ("proposed_changes"."status" <> 'pending' AND "proposed_changes"."decided_at" IS NOT NULL AND "proposed_changes"."decided_by" IS NOT NULL)),
+	CONSTRAINT "proposed_changes_snapshots_are_objects" CHECK (jsonb_typeof("proposed_changes"."before") = 'object' AND jsonb_typeof("proposed_changes"."after") = 'object')
 );
 --> statement-breakpoint
 ALTER TABLE "proposed_changes" ADD CONSTRAINT "proposed_changes_org_id_orgs_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."orgs"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint

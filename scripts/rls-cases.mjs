@@ -1343,8 +1343,8 @@ prop('an account in no label sees nothing', IDS.u3, countAs('proposed_changes'),
 prop(
 	'a session pinned to one label sees that label only',
 	IDS.u7,
-	countAs('proposed_changes'),
-	'1',
+	`SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM proposed_changes`,
+	PROP.inA,
 	{
 		pin: IDS.orgA
 	}

@@ -3,7 +3,12 @@
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
-	const show = (v: unknown) => (v === null || v === undefined ? '—' : String(v));
+	const show = (v: unknown) =>
+		v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+	const when = (d: Date) => {
+		const t = d.toISOString();
+		return `${t.slice(8, 10)}/${t.slice(5, 7)}/${t.slice(0, 4)} ${t.slice(11, 16)}`;
+	};
 	const WHO = { user: 'a member', agent: 'an agent', system: 'the system' } as const;
 </script>
 
@@ -31,10 +36,7 @@
 					<span>{p.risk === 'sensitive' ? 'Needs a person' : 'Low risk'}</span>
 				</div>
 				<p class="soft">
-					Proposed by {WHO[p.proposedByKind]} on {p.createdAt
-						.toISOString()
-						.slice(0, 16)
-						.replace('T', ' ')} UTC.
+					Proposed by {WHO[p.proposedByKind]} on {when(p.createdAt)} UTC.
 					{#if p.reason}{p.reason}{/if}
 				</p>
 				<div class="table-wrap">

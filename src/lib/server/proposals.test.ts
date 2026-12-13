@@ -48,3 +48,29 @@ describe('proposalSchema', () => {
 		expect(proposalSchema.safeParse({ ...ok, before: { genre: 'x' } }).success).toBe(false);
 	});
 });
+
+describe('proposal hardening', () => {
+	const ok = { entity: 'release', entityId: 'r1' };
+	it('treats inherited names as unknown entities', () => {
+		expect(riskOf('constructor', ['title'])).toBe('sensitive');
+	});
+	it('rejects non-JSON values and mismatched or NUL field names', () => {
+		expect(proposalSchema.safeParse({ ...ok, before: { n: 1 }, after: { n: 2n } }).success).toBe(
+			false
+		);
+		expect(
+			proposalSchema.safeParse({ ...ok, before: { a: 1, b: 1 }, after: { 'a\u0000b': 2 } }).success
+		).toBe(false);
+		expect(
+			proposalSchema.safeParse({ ...ok, before: { 'a\u0000b': 1 }, after: { 'a\u0000b': 2 } })
+				.success
+		).toBe(false);
+	});
+	it('ignores object key order but not array order, and stores a cleared field as null', () => {
+		expect(changedFields({ f: { x: 1, y: 2 } }, { f: { y: 2, x: 1 } })).toEqual([]);
+		expect(changedFields({ f: [1, 2] }, { f: [2, 1] })).toHaveLength(1);
+		expect(changedFields({ title: 'A' }, { title: undefined as never })).toEqual([
+			{ field: 'title', before: 'A', after: null }
+		]);
+	});
+});

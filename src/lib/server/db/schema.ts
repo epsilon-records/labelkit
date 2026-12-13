@@ -278,7 +278,11 @@ export const proposedChanges = pgTable(
 		index('proposed_changes_entity_idx').on(t.orgId, t.entity, t.entityId),
 		check(
 			'proposed_changes_decided_consistent',
-			sql`(${t.status} = 'pending') = (${t.decidedAt} IS NULL AND ${t.decidedBy} IS NULL)`
+			sql`(${t.status} = 'pending' AND ${t.decidedAt} IS NULL AND ${t.decidedBy} IS NULL) OR (${t.status} <> 'pending' AND ${t.decidedAt} IS NOT NULL AND ${t.decidedBy} IS NOT NULL)`
+		),
+		check(
+			'proposed_changes_snapshots_are_objects',
+			sql`jsonb_typeof(${t.before}) = 'object' AND jsonb_typeof(${t.after}) = 'object'`
 		)
 	]
 );

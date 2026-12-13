@@ -24,12 +24,27 @@ export const LOW_RISK_FIELDS: Readonly<Record<string, readonly string[]>> = {
 export type Risk = 'low' | 'sensitive';
 
 export function riskOf(entity: string, fields: readonly string[]): Risk {
-	const allowed = LOW_RISK_FIELDS[entity];
+	const allowed = Object.hasOwn(LOW_RISK_FIELDS, entity) ? LOW_RISK_FIELDS[entity] : undefined;
 	if (!allowed || fields.length === 0) return 'sensitive';
 	return fields.every((f) => allowed.includes(f)) ? 'low' : 'sensitive';
 }
 
-const values = z.record(z.string().min(1), z.unknown());
+type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+const json: z.ZodType<Json> = z.lazy(() =>
+	z.union([
+		z.null(),
+		z.boolean(),
+		z.number().finite(),
+		z.string(),
+		z.array(json),
+		z.record(z.string(), json)
+	])
+);
+const fieldName = z
+	.string()
+	.min(1)
+	.refine((k) => !k.includes('\u0000'), { error: 'A field name cannot contain NUL.' });
+const values = z.record(fieldName, json);
 
 export const proposalSchema = z
 	.object({
@@ -42,13 +57,36 @@ export const proposalSchema = z
 	.refine((p) => Object.keys(p.after).length > 0, { error: 'Propose at least one field.' })
 	.refine(
 		(p) => {
-			const a = Object.keys(p.after).sort().join('\u0000');
-			return a === Object.keys(p.before).sort().join('\u0000');
+			const b = Object.keys(p.before);
+			const a = Object.keys(p.after);
+			return a.length === b.length && a.every((k) => Object.hasOwn(p.before, k));
 		},
 		{ error: 'The before and after must name the same fields.' }
 	);
 
 export type ProposalInput = z.input<typeof proposalSchema>;
+
+/** JSON equality that ignores object key order and keeps array order. */
+function sameJson(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (Array.isArray(a) || Array.isArray(b)) {
+		return (
+			Array.isArray(a) &&
+			Array.isArray(b) &&
+			a.length === b.length &&
+			a.every((x, i) => sameJson(x, b[i]))
+		);
+	}
+	if (a && b && typeof a === 'object' && typeof b === 'object') {
+		const ka = Object.keys(a);
+		const kb = Object.keys(b);
+		return (
+			ka.length === kb.length &&
+			ka.every((k) => Object.hasOwn(b, k) && sameJson((a as never)[k], (b as never)[k]))
+		);
+	}
+	return false;
+}
 
 /** The fields whose proposed value differs from the current one, with both values. */
 export function changedFields(
@@ -56,9 +94,9 @@ export function changedFields(
 	after: Record<string, unknown>
 ): { field: string; before: unknown; after: unknown }[] {
 	return Object.keys(after)
-		.filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null))
+		.filter((k) => !sameJson(before[k] ?? null, after[k] ?? null))
 		.sort()
-		.map((field) => ({ field, before: before[field] ?? null, after: after[field] }));
+		.map((field) => ({ field, before: before[field] ?? null, after: after[field] ?? null }));
 }
 
 /**

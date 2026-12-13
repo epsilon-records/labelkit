@@ -1,5 +1,5 @@
 {
-  "id": "7061503f-7912-445b-9933-9d8ff5dea189",
+  "id": "9b8aa694-ad32-4803-bd7c-aaf34ff0dff8",
   "prevId": "b176c52d-a90c-4016-bd12-689dbd0e819f",
   "version": "7",
   "dialect": "postgresql",
@@ -3190,7 +3190,11 @@
       "checkConstraints": {
         "proposed_changes_decided_consistent": {
           "name": "proposed_changes_decided_consistent",
-          "value": "(\"proposed_changes\".\"status\" = 'pending') = (\"proposed_changes\".\"decided_at\" IS NULL AND \"proposed_changes\".\"decided_by\" IS NULL)"
+          "value": "(\"proposed_changes\".\"status\" = 'pending' AND \"proposed_changes\".\"decided_at\" IS NULL AND \"proposed_changes\".\"decided_by\" IS NULL) OR (\"proposed_changes\".\"status\" <> 'pending' AND \"proposed_changes\".\"decided_at\" IS NOT NULL AND \"proposed_changes\".\"decided_by\" IS NOT NULL)"
+        },
+        "proposed_changes_snapshots_are_objects": {
+          "name": "proposed_changes_snapshots_are_objects",
+          "value": "jsonb_typeof(\"proposed_changes\".\"before\") = 'object' AND jsonb_typeof(\"proposed_changes\".\"after\") = 'object'"
         }
       },
       "isRLSEnabled": false
