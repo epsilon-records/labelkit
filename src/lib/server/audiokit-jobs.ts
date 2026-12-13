@@ -8,7 +8,7 @@ import { type Actor, type Database, recordSystemAudit, withAudit } from './audit
 import { audiokitJobs, masters, recordings, type Role } from './db/schema';
 import { uuidv7 } from './db/uuidv7';
 import { hasScope } from './rbac';
-import type { MasterStorage } from './storage/r2';
+import { CREATE_ONCE_HEADERS, type MasterStorage } from './storage/r2';
 
 /**
  * AudioKit job submission (EPSILON-30). Users queue analysis jobs for a recording's master;
@@ -284,12 +284,15 @@ export async function submitQueuedJob(
 	const inputUrl = await storage.presignGet(job.masterKey, 3600);
 
 	// Issue presigned PUT URLs for outputs (if any)
-	const outputsMap: Record<string, { url: string }> = {};
+	// `presignPut` signs the create-once header into the URL, so storage refuses a PUT that lacks it.
+	// AudioKit's output target carries the headers its signature needs; send them (A-31).
+	const outputsMap: Record<string, { url: string; headers: Record<string, string> }> = {};
 	for (const outputName of opDef.outputs) {
 		// Outputs go in R2 under orgs/{orgId}/recordings/{recordingId}/audiokit/{jobId}/{outputName}
 		const outputKey = `orgs/${job.orgId}/recordings/${job.recordingId}/audiokit/${job.id}/${outputName}`;
 		outputsMap[outputName] = {
-			url: await storage.presignPut(outputKey, 3600)
+			url: await storage.presignPut(outputKey, 3600),
+			headers: { ...CREATE_ONCE_HEADERS }
 		};
 	}
 
