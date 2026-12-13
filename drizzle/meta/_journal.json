@@ -337,6 +337,13 @@
       "when": 1797151552525,
       "tag": "0047_proposed_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797180051934,
+      "tag": "0048_promote",
+      "breakpoints": true
     }
   ]
 }
