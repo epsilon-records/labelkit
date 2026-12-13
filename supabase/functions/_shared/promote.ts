@@ -57,7 +57,7 @@ export class PromoteError extends Error {
 }
 
 export const INSTAGRAM_SCOPES = ['instagram_business_basic', 'instagram_business_content_publish'];
-export const TIKTOK_SCOPES = ['user.info.basic', 'video.publish'];
+export const TIKTOK_SCOPES = ['user.info.basic', 'user.info.profile', 'video.publish'];
 
 function need(value: string | undefined, name: string): string {
 	if (!value) throw new PromoteError(`${name} is not set`);
@@ -195,15 +195,16 @@ export async function connect(
 	if (body.error) throw new PromoteError(`TikTok sign-in: ${platformMessage(body)}`);
 	const token = tiktokToken(body);
 	const info = await json(
-		await fetch(`${TIKTOK_API}/user/info/?fields=open_id,display_name`, {
+		await fetch(`${TIKTOK_API}/user/info/?fields=open_id,display_name,username`, {
 			headers: { Authorization: `Bearer ${token.access_token}` }
 		}),
 		'TikTok account'
 	);
 	const user = ((info.data as Record<string, unknown>)?.user ?? {}) as Record<string, unknown>;
+	// The username makes the post links; the display name is only a fallback for the label.
 	return {
 		externalId: String(user.open_id ?? body.open_id),
-		handle: String(user.display_name ?? ''),
+		handle: String(user.username || user.display_name || ''),
 		token
 	};
 }
@@ -299,9 +300,11 @@ export interface PostInput {
 	kind: Kind;
 	caption: string;
 	/** Instagram fetches the media itself from this public (signed) URL. */
-	mediaUrl: string;
-	/** TikTok gets the bytes uploaded. */
-	media: () => Promise<{ bytes: Uint8Array; contentType: string }>;
+	mediaUrl: () => Promise<string>;
+	/** TikTok gets the bytes uploaded, one chunk at a time so a large video never sits in memory. */
+	mediaSize: () => Promise<number>;
+	mediaRange: (start: number, end: number) => Promise<Uint8Array<ArrayBuffer>>;
+	contentType: string;
 	pendingRef: string | null;
 	handle: string;
 }
@@ -316,7 +319,15 @@ export interface StepOptions {
 	sleep: (ms: number) => Promise<void>;
 	/** How long to wait in this run for the platform to finish before leaving it for the next run. */
 	waitMs: number;
+	/** Records the platform's reference for the post as soon as there is one, before anything else
+	 * can fail, so a later run checks on it instead of posting again. Throws if the run lost its
+	 * claim on the post. */
+	onRef: (ref: string) => Promise<void>;
+	now?: () => number;
 }
+
+/** A TikTok username, which is what a post link needs; a display name is not. */
+const TIKTOK_USERNAME = /^[A-Za-z0-9._]{2,24}$/;
 
 /** One run's worth of work on a post: start it, or check on it, and publish when it is ready. */
 export async function step(
@@ -332,53 +343,77 @@ export async function step(
 		: tiktokStep(cfg, token, post, opts);
 }
 
+/** Waits for `check` to return a result, until the run's budget is spent. */
+async function poll<T>(
+	opts: StepOptions,
+	started: number,
+	check: () => Promise<T | null>,
+	ref: string
+) {
+	const clock = opts.now ?? Date.now;
+	for (;;) {
+		const result = await check();
+		if (result !== null) return result;
+		const left = started + opts.waitMs - clock();
+		if (left <= 0) return { state: 'pending', ref } as const;
+		await opts.sleep(Math.min(5000, left));
+	}
+}
+
 async function instagramStep(
 	igUser: string,
 	token: StoredToken,
 	post: PostInput,
 	opts: StepOptions
 ): Promise<Step> {
+	const started = (opts.now ?? Date.now)();
 	const { fetch } = opts;
 	const auth = { access_token: token.access_token };
 	let container = post.pendingRef;
 	if (!container) {
 		const params = new URLSearchParams({ ...auth, caption: post.caption });
-		if (post.kind === 'image') params.set('image_url', post.mediaUrl);
+		if (post.kind === 'image') params.set('image_url', await post.mediaUrl());
 		else if (post.kind === 'reel') {
 			params.set('media_type', 'REELS');
-			params.set('video_url', post.mediaUrl);
+			params.set('video_url', await post.mediaUrl());
 		} else return { state: 'failed', error: 'Instagram takes reels and images' };
 		const created = await json(
 			await fetch(`${IG_GRAPH}/${igUser}/media`, { method: 'POST', body: params }),
 			'Instagram container'
 		);
 		container = String(created.id);
+		await opts.onRef(container);
 	}
-	const deadline = Date.now() + opts.waitMs;
-	for (;;) {
-		const status = await json(
-			await fetch(
-				`${IG_GRAPH}/${container}?${new URLSearchParams({ ...auth, fields: 'status_code,status' })}`
-			),
-			'Instagram container status'
-		);
-		const code = String(status.status_code);
-		if (code === 'FINISHED') break;
-		if (code === 'PUBLISHED')
-			return { state: 'failed', error: 'Instagram says this container was already published' };
-		if (code === 'ERROR' || code === 'EXPIRED') {
-			return {
-				state: 'failed',
-				error: `Instagram could not process the media (${code}${status.status ? `: ${status.status}` : ''})`
-			};
-		}
-		if (Date.now() >= deadline) return { state: 'pending', ref: container };
-		await opts.sleep(5000);
-	}
+	const ref = container;
+	const ready = await poll<Step | 'go'>(
+		opts,
+		started,
+		async () => {
+			const status = await json(
+				await fetch(
+					`${IG_GRAPH}/${ref}?${new URLSearchParams({ ...auth, fields: 'status_code,status' })}`
+				),
+				'Instagram container status'
+			);
+			const code = String(status.status_code);
+			if (code === 'FINISHED') return 'go';
+			// Published by an earlier run whose result was not recorded: done, not a failure.
+			if (code === 'PUBLISHED') return { state: 'published', postId: ref, permalink: null };
+			if (code === 'ERROR' || code === 'EXPIRED') {
+				return {
+					state: 'failed',
+					error: `Instagram could not process the media (${code}${status.status ? `: ${status.status}` : ''})`
+				};
+			}
+			return null;
+		},
+		ref
+	);
+	if (ready !== 'go') return ready;
 	const published = await json(
 		await fetch(`${IG_GRAPH}/${igUser}/media_publish`, {
 			method: 'POST',
-			body: new URLSearchParams({ ...auth, creation_id: container })
+			body: new URLSearchParams({ ...auth, creation_id: ref })
 		}),
 		'Instagram publish'
 	);
@@ -404,6 +439,7 @@ async function tiktokStep(
 	post: PostInput,
 	opts: StepOptions
 ): Promise<Step> {
+	const started = (opts.now ?? Date.now)();
 	const { fetch } = opts;
 	const headers = {
 		Authorization: `Bearer ${token.access_token}`,
@@ -425,8 +461,8 @@ async function tiktokStep(
 		if (!options.includes(privacy)) {
 			return { state: 'failed', error: `TikTok does not offer ${privacy} for this account` };
 		}
-		const { bytes, contentType } = await post.media();
-		const plan = tiktokChunks(bytes.byteLength);
+		const size = await post.mediaSize();
+		const plan = tiktokChunks(size);
 		const init = await json(
 			await fetch(`${TIKTOK_API}/post/publish/video/init/`, {
 				method: 'POST',
@@ -435,7 +471,7 @@ async function tiktokStep(
 					post_info: { title: post.caption, privacy_level: privacy },
 					source_info: {
 						source: 'FILE_UPLOAD',
-						video_size: bytes.byteLength,
+						video_size: size,
 						chunk_size: plan.chunkSize,
 						total_chunk_count: plan.count
 					}
@@ -445,48 +481,56 @@ async function tiktokStep(
 		);
 		const data = (init.data ?? {}) as Record<string, unknown>;
 		publishId = String(data.publish_id);
+		await opts.onRef(publishId);
 		const uploadUrl = String(data.upload_url);
 		for (const [start, end] of plan.ranges) {
 			const response = await fetch(uploadUrl, {
 				method: 'PUT',
 				headers: {
-					'Content-Type': contentType,
+					'Content-Type': post.contentType,
 					'Content-Length': String(end - start + 1),
-					'Content-Range': `bytes ${start}-${end}/${bytes.byteLength}`
+					'Content-Range': `bytes ${start}-${end}/${size}`
 				},
-				body: bytes.slice(start, end + 1)
+				body: await post.mediaRange(start, end)
 			});
 			if (!response.ok && response.status !== 206) {
 				return { state: 'failed', error: `TikTok refused part of the upload (${response.status})` };
 			}
 		}
 	}
-	const deadline = Date.now() + opts.waitMs;
-	for (;;) {
-		const status = await json(
-			await fetch(`${TIKTOK_API}/post/publish/status/fetch/`, {
-				method: 'POST',
-				headers,
-				body: JSON.stringify({ publish_id: publishId })
-			}),
-			'TikTok status'
-		);
-		const data = (status.data ?? {}) as Record<string, unknown>;
-		if (data.status === 'PUBLISH_COMPLETE') {
-			// Spelled this way in TikTok's API. Present only once a public post passes moderation.
-			const ids = (data.publicaly_available_post_id ?? []) as (string | number)[];
-			const id = ids.length ? String(ids[0]) : null;
-			return {
-				state: 'published',
-				postId: id ?? publishId,
-				permalink: id && post.handle ? `https://www.tiktok.com/@${post.handle}/video/${id}` : null
-			};
-		}
-		if (data.status === 'FAILED')
-			return { state: 'failed', error: `TikTok: ${data.fail_reason ?? 'failed'}` };
-		if (Date.now() >= deadline) return { state: 'pending', ref: publishId };
-		await opts.sleep(5000);
-	}
+	const ref = publishId;
+	return poll<Step>(
+		opts,
+		started,
+		async () => {
+			const status = await json(
+				await fetch(`${TIKTOK_API}/post/publish/status/fetch/`, {
+					method: 'POST',
+					headers,
+					body: JSON.stringify({ publish_id: ref })
+				}),
+				'TikTok status'
+			);
+			const data = (status.data ?? {}) as Record<string, unknown>;
+			if (data.status === 'PUBLISH_COMPLETE') {
+				// Spelled this way in TikTok's API. Present only once a public post passes moderation.
+				const ids = (data.publicaly_available_post_id ?? []) as (string | number)[];
+				const id = ids.length ? String(ids[0]) : null;
+				return {
+					state: 'published',
+					postId: id ?? ref,
+					permalink:
+						id && TIKTOK_USERNAME.test(post.handle)
+							? `https://www.tiktok.com/@${post.handle}/video/${id}`
+							: null
+				};
+			}
+			if (data.status === 'FAILED')
+				return { state: 'failed', error: `TikTok: ${data.fail_reason ?? 'failed'}` };
+			return null;
+		},
+		ref
+	);
 }
 
 /** Signs the round trip through a platform's sign-in page, so the callback knows who asked and for

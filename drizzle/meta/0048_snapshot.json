@@ -1,5 +1,5 @@
 {
-  "id": "4f9b45ed-e349-4690-bd14-bd153ab9ddc7",
+  "id": "b7239959-90c3-4b94-84a7-ea4933c6e606",
   "prevId": "9b8aa694-ad32-4803-bd7c-aaf34ff0dff8",
   "version": "7",
   "dialect": "postgresql",
@@ -3273,6 +3273,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "claim_token": {
+          "name": "claim_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "pending_ref": {
           "name": "pending_ref",
           "type": "text",
@@ -3394,6 +3400,13 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": true
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
         },
         "updated_at": {
           "name": "updated_at",

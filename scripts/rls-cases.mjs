@@ -1611,7 +1611,9 @@ RLS_CASES.push(
 const PROMO = {
 	accA: 'aa000000-0000-4000-8000-0000000000a1',
 	accB: 'bb000000-0000-4000-8000-0000000000b1',
-	postA: 'ac000000-0000-4000-8000-0000000000a2'
+	postA: 'ac000000-0000-4000-8000-0000000000a2',
+	// Media names are <org>/<uuid>.<ext>, the name the Mac app gives an upload.
+	file: '0f000000-0000-4000-8000-0000000000f1'
 };
 /** @param {string} claim */
 const promoteSeed = (claim) => [
@@ -1620,7 +1622,7 @@ const promoteSeed = (claim) => [
 		('${PROMO.accA}', '${IDS.orgA}', 'instagram', 'ig-a', 'label_a', '${IDS.u1}'),
 		('${PROMO.accB}', '${IDS.orgB}', 'tiktok', 'tt-b', 'label_b', '${IDS.u2}')`,
 	`INSERT INTO promote_posts (id, org_id, account_id, kind, caption, media_path, scheduled_at, created_by)
-		VALUES ('${PROMO.postA}', '${IDS.orgA}', '${PROMO.accA}', 'reel', 'out now', '${IDS.orgA}/a.mp4', now(), '${IDS.u1}')`,
+		VALUES ('${PROMO.postA}', '${IDS.orgA}', '${PROMO.accA}', 'reel', 'out now', '${IDS.orgA}/${PROMO.file}.mp4', now(), '${IDS.u1}')`,
 	`SELECT set_config('role', 'authenticated', true), set_config('request.jwt.claim.sub', '${claim}', true)`
 ];
 /** @type {(name: string, claim: string, probe: string, expect: string, extra?: object) => unknown} */
@@ -1635,9 +1637,9 @@ const promo = (name, claim, probe, expect, extra = {}) =>
 		expect,
 		...extra
 	});
-/** @param {string} org @param {string} account @param {string} folder */
-const savePost = (org, account, folder) =>
-	`SELECT promote_save_post(NULL, '${org}', '${account}', 'reel', 'x', '${folder}/b.mp4', now(), NULL) IS NOT NULL`;
+/** @param {string} org @param {string} account @param {string} folder @param {string} [kind] @param {string} [file] */
+const savePost = (org, account, folder, kind = 'reel', file = `${PROMO.file}.mp4`) =>
+	`SELECT promote_save_post(NULL, '${org}', '${account}', '${kind}', 'x', '${folder}/${file}', now(), NULL) IS NOT NULL`;
 
 promo(
 	'an owner reads their label’s posts and accounts',
@@ -1683,10 +1685,21 @@ promo(
 promo(
 	'another label’s account cannot be used',
 	IDS.u1,
-	savePost(IDS.orgA, PROMO.accB, IDS.orgA),
+	savePost(IDS.orgA, PROMO.accB, IDS.orgA, 'video'),
 	'error',
 	{
-		errorCode: '22023'
+		errorCode: '22023',
+		errorMatch: 'unknown account'
+	}
+);
+promo(
+	'a path that climbs out of the label’s folder is refused',
+	IDS.u1,
+	savePost(IDS.orgA, PROMO.accA, IDS.orgA, 'reel', `../${IDS.orgB}/${PROMO.file}.mp4`),
+	'error',
+	{
+		errorCode: '22023',
+		errorMatch: 'uploaded to the label'
 	}
 );
 promo(
@@ -1723,7 +1736,7 @@ promo('tokens are out of reach', IDS.u1, countAs('promote_tokens'), 'error', {
 promo(
 	'the publisher’s functions are out of reach',
 	IDS.u1,
-	'SELECT count(*) FROM promote_claim_due(5)',
+	'SELECT count(*) FROM promote_claim_next()',
 	'error',
 	{
 		errorCode: '42501'

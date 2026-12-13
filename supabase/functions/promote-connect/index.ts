@@ -6,7 +6,7 @@
  *   GET  /promote-connect/callback  ?code&state         the platform sends the browser back here;
  *        the token goes into Vault (promote_store_account) and the page says it can be closed.
  *
- * Only a label's owner may connect an account. JWT checking is off for this function in
+ * Only a label's owner may connect an account, and each sign-in link works once, within 10 minutes. JWT checking is off for this function in
  * config.toml because the callback comes from the platform, not from LabelKit; the start route
  * checks the user's token itself.
  */
@@ -27,17 +27,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const reply = (status: number, body: unknown) =>
 	new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+// Plain text: Supabase serves function responses on its own domain as text/plain anyway, and a
+// sentence reads fine in a browser tab.
 const page = (status: number, title: string, text: string) =>
-	new Response(
-		`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">` +
-			`<title>LabelKit</title><body style="font-family:system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem">` +
-			`<h1>${escape(title)}</h1><p>${escape(text)}</p></body>`,
-		{ status, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
-	);
-
-function escape(text: string): string {
-	return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
+	new Response(`${title}\n\n${text}\n`, {
+		status,
+		headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+	});
 
 async function start(request: Request): Promise<Response> {
 	const token = request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '');
@@ -63,7 +59,7 @@ async function start(request: Request): Promise<Response> {
 			org: body.org,
 			user,
 			platform,
-			exp: Math.floor(Date.now() / 1000) + 900,
+			exp: Math.floor(Date.now() / 1000) + 600,
 			nonce: crypto.randomUUID()
 		},
 		must(env, 'PROMOTE_STATE_SECRET')
@@ -93,7 +89,8 @@ async function callback(url: URL): Promise<Response> {
 		p_handle: connected.handle,
 		p_token: connected.token,
 		p_expires_at: new Date(connected.token.expires_at * 1000).toISOString(),
-		p_connected_by: state.user
+		p_connected_by: state.user,
+		p_nonce: state.nonce
 	});
 	const name = state.platform === 'instagram' ? 'Instagram' : 'TikTok';
 	return page(

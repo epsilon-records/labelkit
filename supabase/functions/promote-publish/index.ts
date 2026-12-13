@@ -1,24 +1,29 @@
 /**
  * Promote: the publisher (knowledge labelkit 0070). A scheduled call every minute (see
- * docs/promote.md) runs it; it claims the posts that are due, or that a platform is still
- * processing, and does one step of work on each: start the post, check on it, publish it.
+ * docs/promote.md) runs it. It claims one post at a time, does one step of work on it (start it,
+ * check on it, publish it), and stops claiming once its time budget is used, so it ends well
+ * inside the function's time limit. Afterwards it deletes the media of labels that were purged.
  *
  * Called with the x-promote-secret header (PROMOTE_CRON_SECRET), never by users. JWT checking is
  * off for this function in config.toml for that reason.
  */
 import { appConfig, must, serviceKey } from '../_shared/config.ts';
-import { download, rpc, select, signedUrl, type Supa } from '../_shared/db.ts';
+import { range, removeFolder, rpc, select, signedUrl, size, type Supa } from '../_shared/db.ts';
 import {
 	freshToken,
 	PromoteError,
 	step,
+	type Fetch,
 	type Kind,
 	type Platform,
+	type Step,
 	type StoredToken
 } from '../_shared/promote.ts';
 
 const env = { get: (name: string) => Deno.env.get(name) };
 const GIVE_UP_MS = 30 * 60 * 1000;
+const RUN_BUDGET_MS = 90_000;
+const MEDIA_PATH = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|jpeg|mp4|mov)$/;
 
 interface Post {
 	id: string;
@@ -29,6 +34,7 @@ interface Post {
 	media_path: string;
 	pending_ref: string | null;
 	pending_since: string | null;
+	claim_token: string;
 }
 
 interface Account {
@@ -39,6 +45,12 @@ interface Account {
 	handle: string;
 }
 
+/** Every request gets a deadline, uploads a longer one, so no single call can hold up the run. */
+function bounded(ms: number, uploadMs: number): Fetch {
+	return (input, init) =>
+		fetch(input, { ...init, signal: AbortSignal.timeout(init?.method === 'PUT' ? uploadMs : ms) });
+}
+
 function sameSecret(a: string, b: string): boolean {
 	if (a.length !== b.length) return false;
 	let diff = 0;
@@ -46,15 +58,43 @@ function sameSecret(a: string, b: string): boolean {
 	return diff === 0;
 }
 
-async function work(db: Supa, post: Post): Promise<string> {
+async function withRetries<T>(f: () => Promise<T>, tries = 3): Promise<T> {
+	for (let i = 1; ; i++) {
+		try {
+			return await f();
+		} catch (error) {
+			if (i >= tries) throw error;
+			await new Promise((resolve) => setTimeout(resolve, 500 * i));
+		}
+	}
+}
+
+async function token(db: Supa, account: string): Promise<{ token: StoredToken; revision: number }> {
+	const stored = await rpc<{ token: StoredToken; revision: number } | null>(
+		db,
+		'promote_account_token',
+		{
+			p_account: account
+		}
+	);
+	if (!stored) throw new PromoteError('the account has no token; connect it again', true);
+	return stored;
+}
+
+async function work(db: Supa, post: Post, platformFetch: Fetch): Promise<string> {
 	const finish = (ok: boolean, extra: { id?: string; link?: string | null; error?: string }) =>
-		rpc(db, 'promote_finish_post', {
+		rpc<boolean>(db, 'promote_finish_post', {
 			p_id: post.id,
+			p_claim: post.claim_token,
 			p_ok: ok,
 			p_platform_post_id: extra.id ?? null,
 			p_permalink: extra.link ?? null,
 			p_error: extra.error ?? null
 		});
+	if (!MEDIA_PATH.test(post.media_path) || !post.media_path.startsWith(`${post.org_id}/`)) {
+		await finish(false, { error: 'the media is not in the label’s folder' });
+		return 'bad media';
+	}
 	if (post.pending_since && Date.now() - Date.parse(post.pending_since) > GIVE_UP_MS) {
 		await finish(false, { error: 'the platform was still processing the media after 30 minutes' });
 		return 'gave up';
@@ -68,44 +108,57 @@ async function work(db: Supa, post: Post): Promise<string> {
 		await finish(false, { error: 'the account is gone' });
 		return 'no account';
 	}
-	const cfg = appConfig(env);
+
+	// Talking to the platform. Anything that fails here, before the platform has the post, is a
+	// failed attempt; once it has a reference, onRef has recorded it and a later run checks on it.
+	let result: Step;
 	try {
-		const stored = await rpc<StoredToken | null>(db, 'promote_account_token', {
-			p_account: account.id
-		});
-		if (!stored) throw new PromoteError('the account has no token; connect it again', true);
-		const { token, changed } = await freshToken(account.platform, cfg, stored, fetch);
-		if (changed) {
-			await rpc(db, 'promote_update_token', {
+		const cfg = appConfig(env);
+		let stored = await token(db, account.id);
+		const refreshed = await freshToken(account.platform, cfg, stored.token, platformFetch);
+		if (refreshed.changed) {
+			const saved = await rpc<boolean>(db, 'promote_update_token', {
 				p_account: account.id,
-				p_token: token,
-				p_expires_at: new Date(token.expires_at * 1000).toISOString()
+				p_token: refreshed.token,
+				p_expires_at: new Date(refreshed.token.expires_at * 1000).toISOString(),
+				p_revision: stored.revision
 			});
+			// A reconnect landed while we refreshed: its token wins.
+			stored = saved
+				? { token: refreshed.token, revision: stored.revision + 1 }
+				: await token(db, account.id);
 		}
-		const result = await step(
+		result = await step(
 			account.platform,
 			cfg,
 			account.external_id,
-			token,
+			stored.token,
 			{
 				kind: post.kind,
 				caption: post.caption,
-				mediaUrl:
-					account.platform === 'instagram' && !post.pending_ref
-						? await signedUrl(db, post.media_path)
-						: '',
-				media: () => download(db, post.media_path),
+				mediaUrl: () => signedUrl(db, post.media_path),
+				mediaSize: () => size(db, post.media_path),
+				mediaRange: (start, end) => range(db, post.media_path, start, end),
+				contentType: post.media_path.endsWith('.mov') ? 'video/quicktime' : 'video/mp4',
 				pendingRef: post.pending_ref,
 				handle: account.handle
 			},
-			{ fetch, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), waitMs: 20_000 }
+			{
+				fetch: platformFetch,
+				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+				waitMs: 20_000,
+				onRef: async (ref) => {
+					const held = await withRetries(() =>
+						rpc<boolean>(db, 'promote_mark_pending', {
+							p_id: post.id,
+							p_claim: post.claim_token,
+							p_ref: ref
+						})
+					);
+					if (!held) throw new Error('another run took over this post');
+				}
+			}
 		);
-		if (result.state === 'published')
-			await finish(true, { id: result.postId, link: result.permalink });
-		else if (result.state === 'pending')
-			await rpc(db, 'promote_mark_pending', { p_id: post.id, p_ref: result.ref });
-		else await finish(false, { error: result.error });
-		return result.state;
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		if (error instanceof PromoteError && error.reconnect) {
@@ -118,6 +171,23 @@ async function work(db: Supa, post: Post): Promise<string> {
 		await finish(false, { error: message });
 		return 'failed';
 	}
+
+	// Recording the result. A failure here is not a failed post: the post stays in publishing with
+	// its reference, and the next run finds it published (or still processing) at the platform.
+	if (result.state === 'published') {
+		await withRetries(() => finish(true, { id: result.postId, link: result.permalink }));
+	} else if (result.state === 'pending') {
+		await withRetries(() =>
+			rpc(db, 'promote_mark_pending', {
+				p_id: post.id,
+				p_claim: post.claim_token,
+				p_ref: result.ref
+			})
+		);
+	} else {
+		await withRetries(() => finish(false, { error: result.error }));
+	}
+	return result.state;
 }
 
 Deno.serve(async (request) => {
@@ -125,19 +195,34 @@ Deno.serve(async (request) => {
 	if (request.method !== 'POST' || !sameSecret(given, must(env, 'PROMOTE_CRON_SECRET'))) {
 		return new Response('not found', { status: 404 });
 	}
-	const db: Supa = { url: must(env, 'SUPABASE_URL'), key: serviceKey(env), fetch };
-	const posts = await rpc<Post[]>(db, 'promote_claim_due', { p_limit: 5 });
+	const started = Date.now();
+	const db: Supa = {
+		url: must(env, 'SUPABASE_URL'),
+		key: serviceKey(env),
+		fetch: bounded(30_000, 120_000)
+	};
+	const platformFetch = bounded(30_000, 120_000);
 	const results: Record<string, string> = {};
-	for (const post of posts) {
+	while (Date.now() - started < RUN_BUDGET_MS) {
+		const [post] = await rpc<Post[]>(db, 'promote_claim_next', {});
+		if (!post) break;
 		try {
-			results[post.id] = await work(db, post);
+			results[post.id] = await work(db, post, platformFetch);
 		} catch (error) {
-			// The post stays in publishing; claim_due picks it up again after 15 minutes.
+			// The post stays in publishing; it is claimed again later (and failed after three tries).
 			console.error('promote-publish', post.id, error);
 			results[post.id] = 'error';
 		}
 	}
-	return new Response(JSON.stringify({ claimed: posts.length, results }), {
+	let purged = 0;
+	try {
+		for (const folder of await rpc<string[]>(db, 'promote_orphan_folders', {})) {
+			purged += await removeFolder(db, folder);
+		}
+	} catch (error) {
+		console.error('promote-publish: media cleanup', error);
+	}
+	return new Response(JSON.stringify({ worked: results, purged_files: purged }), {
 		headers: { 'Content-Type': 'application/json' }
 	});
 });

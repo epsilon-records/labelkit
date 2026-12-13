@@ -1255,6 +1255,8 @@ export const promoteTokens = pgTable('promote_tokens', {
 		.primaryKey()
 		.references(() => promoteAccounts.id, { onDelete: 'cascade' }),
 	secretId: uuid('secret_id').notNull(),
+	// Bumped on every reconnect, so a refresh that started before it cannot overwrite it.
+	revision: integer('revision').notNull().default(1),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 });
 
@@ -1286,6 +1288,8 @@ export const promotePosts = pgTable(
 		approvedBy: uuid('approved_by'),
 		approvedAt: timestamp('approved_at', { withTimezone: true }),
 		claimedAt: timestamp('claimed_at', { withTimezone: true }),
+		// Set on every claim; a run's results count only while it still holds the claim.
+		claimToken: uuid('claim_token'),
 		// A platform still processing the media: the Instagram container or TikTok publish id, checked
 		// again on the next run, and since when (the run gives up after 30 minutes).
 		pendingRef: text('pending_ref'),

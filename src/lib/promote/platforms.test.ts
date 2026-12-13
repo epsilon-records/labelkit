@@ -47,16 +47,30 @@ const token: StoredToken = {
 	expires_at: 2_000_000_000,
 	issued_at: 1_000_000_000
 };
+const MEDIA_URL = 'https://x.supabase.co/storage/v1/object/sign/promote-media/a.mp4?token=t';
 const post = (over: Partial<PostInput> = {}): PostInput => ({
 	kind: 'reel',
 	caption: 'Out now',
-	mediaUrl: 'https://x.supabase.co/storage/v1/object/sign/promote-media/a.mp4?token=t',
-	media: async () => ({ bytes: new Uint8Array(1000), contentType: 'video/mp4' }),
+	mediaUrl: async () => MEDIA_URL,
+	mediaSize: async () => 1000,
+	mediaRange: async (start, end) => new Uint8Array(end - start + 1),
+	contentType: 'video/mp4',
 	pendingRef: null,
 	handle: 'epsilon',
 	...over
 });
-const opts = (fetch: Fetch, waitMs = 0) => ({ fetch, sleep: async () => {}, waitMs });
+let refs: string[] = [];
+const opts = (fetch: Fetch, waitMs = 0) => {
+	refs = [];
+	return {
+		fetch,
+		sleep: async () => {},
+		waitMs,
+		onRef: async (ref: string) => {
+			refs.push(ref);
+		}
+	};
+};
 
 describe('sign-in links', () => {
 	it('asks Instagram for basic access and publishing only', () => {
@@ -72,7 +86,7 @@ describe('sign-in links', () => {
 	it('asks TikTok for basic info and video publishing only', () => {
 		const url = new URL(authorizeUrl('tiktok', cfg, 'S'));
 		expect(url.searchParams.get('client_key')).toBe('tt-key');
-		expect(url.searchParams.get('scope')).toBe('user.info.basic,video.publish');
+		expect(url.searchParams.get('scope')).toBe('user.info.basic,user.info.profile,video.publish');
 	});
 
 	it('refuses to build a link when the app is not configured', () => {
@@ -252,7 +266,8 @@ describe('Instagram publishing', () => {
 		const created = new URLSearchParams(String(calls[0].body));
 		expect(calls[0].url).toBe('https://graph.instagram.com/v25.0/1784/media');
 		expect(created.get('media_type')).toBe('REELS');
-		expect(created.get('video_url')).toBe(post().mediaUrl);
+		expect(created.get('video_url')).toBe(MEDIA_URL);
+		expect(refs).toEqual(['c1']);
 		expect(created.get('caption')).toBe('Out now');
 		expect(new URLSearchParams(String(calls[2].body)).get('creation_id')).toBe('c1');
 	});
@@ -269,7 +284,7 @@ describe('Instagram publishing', () => {
 			cfg,
 			'1784',
 			token,
-			post({ kind: 'image', mediaUrl: 'https://x/a.jpg' }),
+			post({ kind: 'image', mediaUrl: async () => 'https://x/a.jpg' }),
 			opts(fetch)
 		);
 		const created = new URLSearchParams(String(calls[0].body));
@@ -296,6 +311,31 @@ describe('Instagram publishing', () => {
 		]);
 		await step('instagram', cfg, '1784', token, post({ pendingRef: 'c1' }), opts(fetch));
 		expect(calls.some((c) => c.url.endsWith('/media'))).toBe(false);
+	});
+
+	it('treats a container an earlier run already published as published, not failed', async () => {
+		const { fetch, calls } = platform([[200, { status_code: 'PUBLISHED' }]]);
+		const result = await step(
+			'instagram',
+			cfg,
+			'1784',
+			token,
+			post({ pendingRef: 'c1' }),
+			opts(fetch)
+		);
+		expect(result).toEqual({ state: 'published', postId: 'c1', permalink: null });
+		expect(calls.some((c) => c.url.endsWith('/media_publish'))).toBe(false);
+	});
+
+	it('stops creating if the run lost its claim on the post', async () => {
+		const { fetch } = platform([[200, { id: 'c1' }]]);
+		const lost = {
+			...opts(fetch),
+			onRef: async () => {
+				throw new Error('another run took over this post');
+			}
+		};
+		await expect(step('instagram', cfg, '1784', token, post(), lost)).rejects.toThrow('took over');
 	});
 
 	it('fails when Instagram cannot process the media', async () => {
@@ -345,6 +385,7 @@ describe('TikTok publishing', () => {
 			total_chunk_count: 1
 		});
 		expect(calls[2].headers?.['Content-Range']).toBe('bytes 0-999/1000');
+		expect(refs).toEqual(['p1']);
 	});
 
 	it('posts publicly once audited, and links the public post', async () => {
@@ -368,6 +409,49 @@ describe('TikTok publishing', () => {
 			postId: '7123',
 			permalink: 'https://www.tiktok.com/@epsilon/video/7123'
 		});
+	});
+
+	it('uploads a large video chunk by chunk, reading each part on its own', async () => {
+		const size = 100 * MB + 5;
+		const reads: [number, number][] = [];
+		const { fetch, calls } = platform([
+			[200, { data: { privacy_level_options: ['SELF_ONLY'] }, ...ok }],
+			[200, { data: { publish_id: 'p1', upload_url: 'https://upload.tiktok/x' }, ...ok }],
+			[206, {}],
+			[206, {}],
+			[201, {}],
+			[200, { data: { status: 'PROCESSING_UPLOAD' }, ...ok }]
+		]);
+		const big = post({
+			kind: 'video',
+			mediaSize: async () => size,
+			mediaRange: async (start, end) => {
+				reads.push([start, end]);
+				return new Uint8Array(0);
+			}
+		});
+		await step('tiktok', cfg, 'o', token, big, opts(fetch));
+		expect(reads).toEqual([
+			[0, 32 * MB - 1],
+			[32 * MB, 64 * MB - 1],
+			[64 * MB, size - 1]
+		]);
+		expect(calls[4].headers?.['Content-Range']).toBe(`bytes ${64 * MB}-${size - 1}/${size}`);
+	});
+
+	it('links a post only through a real username', async () => {
+		const { fetch } = platform([
+			[200, { data: { status: 'PUBLISH_COMPLETE', publicaly_available_post_id: [7] }, ...ok }]
+		]);
+		const result = await step(
+			'tiktok',
+			cfg,
+			'o',
+			token,
+			post({ kind: 'video', pendingRef: 'p1', handle: 'Epsilon Records' }),
+			opts(fetch)
+		);
+		expect(result).toEqual({ state: 'published', postId: '7', permalink: null });
 	});
 
 	it('reports TikTok’s reason when a post fails', async () => {

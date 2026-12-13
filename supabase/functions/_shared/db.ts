@@ -63,16 +63,55 @@ export async function signedUrl(s: Supa, path: string): Promise<string> {
 	return `${s.url}/storage/v1${body.signedURL}`;
 }
 
-export async function download(
-	s: Supa,
-	path: string
-): Promise<{ bytes: Uint8Array; contentType: string }> {
+/** The size of a stored file, without downloading it. */
+export async function size(s: Supa, path: string): Promise<number> {
 	const response = await s.fetch(`${s.url}/storage/v1/object/${BUCKET}/${encodePath(path)}`, {
+		method: 'HEAD',
 		headers: headers(s)
 	});
-	if (!response.ok) throw new Error(`media: ${response.status}`);
-	return {
-		bytes: new Uint8Array(await response.arrayBuffer()),
-		contentType: response.headers.get('content-type') ?? 'video/mp4'
-	};
+	const length = Number(response.headers.get('content-length'));
+	if (!response.ok || !Number.isFinite(length) || length <= 0)
+		throw new Error(`media: ${response.status}`);
+	return length;
+}
+
+/** Bytes start..end (inclusive) of a stored file. */
+export async function range(
+	s: Supa,
+	path: string,
+	start: number,
+	end: number
+): Promise<Uint8Array<ArrayBuffer>> {
+	const response = await s.fetch(`${s.url}/storage/v1/object/${BUCKET}/${encodePath(path)}`, {
+		headers: headers(s, { Range: `bytes=${start}-${end}` })
+	});
+	if (response.status !== 206 && response.status !== 200)
+		throw new Error(`media: ${response.status}`);
+	const bytes = new Uint8Array(await response.arrayBuffer());
+	// A server that ignored the range sent the whole file: take the part asked for.
+	if (response.status === 200) return bytes.slice(start, end + 1);
+	if (bytes.byteLength !== end - start + 1) throw new Error('media: short read');
+	return bytes;
+}
+
+/** Deletes every file under a folder of the bucket (a purged label's media). */
+export async function removeFolder(s: Supa, folder: string): Promise<number> {
+	let removed = 0;
+	for (;;) {
+		const response = await s.fetch(`${s.url}/storage/v1/object/list/${BUCKET}`, {
+			method: 'POST',
+			headers: headers(s, { 'Content-Type': 'application/json' }),
+			body: JSON.stringify({ prefix: `${folder}/`, limit: 100, offset: 0 })
+		});
+		if (!response.ok) throw new Error(`list ${folder}: ${response.status}`);
+		const items = (await response.json()) as { name: string }[];
+		if (items.length === 0) return removed;
+		const del = await s.fetch(`${s.url}/storage/v1/object/${BUCKET}`, {
+			method: 'DELETE',
+			headers: headers(s, { 'Content-Type': 'application/json' }),
+			body: JSON.stringify({ prefixes: items.map((i) => `${folder}/${i.name}`) })
+		});
+		if (!del.ok) throw new Error(`delete ${folder}: ${del.status}`);
+		removed += items.length;
+	}
 }
