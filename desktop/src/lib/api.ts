@@ -367,3 +367,75 @@ export const auth = {
 	requestAccess: (email: string, name: string, label: string) =>
 		invoke<void>('auth_request_access', { email, name, label })
 };
+
+// ---- Promote (knowledge labelkit 0070): posts to the label's Instagram and TikTok, through
+// LabelKit's server. Unlike the rest of this file, these calls need a connection.
+
+export type Platform = 'instagram' | 'tiktok';
+export type PostKind = 'reel' | 'image' | 'video';
+export type PostStatus = 'draft' | 'approved' | 'publishing' | 'published' | 'failed' | 'canceled';
+
+export type LabelRef = { org_id: string; name: string; role: string };
+
+export type PromoteAccount = {
+	id: string;
+	platform: Platform;
+	handle: string;
+	connected: boolean;
+	token_expires_at: string | null;
+};
+
+export type PromotePost = {
+	id: string;
+	account_id: string;
+	kind: PostKind;
+	caption: string;
+	media_path: string;
+	release_ref: string | null;
+	scheduled_at: string;
+	status: PostStatus;
+	attempts: number;
+	last_error: string | null;
+	permalink: string | null;
+	published_at: string | null;
+};
+
+export type PostDraft = {
+	id: string | null;
+	org_id: string;
+	account_id: string;
+	kind: PostKind;
+	caption: string;
+	media_path: string;
+	scheduled_at: string;
+	release_ref: string | null;
+};
+
+export const promote = {
+	labels: () => invoke<LabelRef[]>('promote_labels'),
+	state: (orgId: string) =>
+		invoke<{ accounts: PromoteAccount[]; posts: PromotePost[] }>('promote_state', { orgId }),
+	connect: (orgId: string, platform: Platform) =>
+		invoke<void>('promote_connect', { orgId, platform }),
+	upload: (orgId: string, path: string) => invoke<string>('promote_upload', { orgId, path }),
+	save: (draft: PostDraft) => invoke<string>('promote_save', { draft }),
+	approve: (id: string) => invoke<void>('promote_approve', { id }),
+	cancel: (id: string) => invoke<void>('promote_cancel', { id })
+};
+
+/** A timestamp as the person reads it: European date, 24-hour time, local zone. */
+export function euDateTime(iso: string | null): string {
+	if (!iso) return '—';
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return '—';
+	const p = (n: number) => String(n).padStart(2, '0');
+	return `${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** Local date and time fields to RFC 3339 with the local offset. */
+export function localToIso(date: string, time: string): string | null {
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) return null;
+	const d = new Date(`${date}T${time}:00`);
+	if (Number.isNaN(d.getTime())) return null;
+	return d.toISOString();
+}

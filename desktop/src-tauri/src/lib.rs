@@ -12,6 +12,7 @@ use serde::Serialize;
 use tauri::Manager;
 
 mod auth;
+mod promote;
 mod royalties_cmds;
 use royalties_cmds::*;
 
@@ -372,6 +373,13 @@ pub fn run() {
             auth::auth_verify,
             auth::auth_sign_out,
             auth::auth_request_access,
+            promote::promote_labels,
+            promote::promote_state,
+            promote::promote_connect,
+            promote::promote_upload,
+            promote::promote_save,
+            promote::promote_approve,
+            promote::promote_cancel,
             info,
             list_releases,
             release_detail,

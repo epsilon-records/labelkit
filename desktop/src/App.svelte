@@ -4,6 +4,7 @@
 	import { onMount, tick } from 'svelte';
 	import ReleaseView from './lib/ReleaseView.svelte';
 	import RoyaltiesView from './lib/RoyaltiesView.svelte';
+	import PromoteView from './lib/PromoteView.svelte';
 	import {
 		api,
 		euDate,
@@ -36,7 +37,7 @@
 	let theme = $state(localStorage.getItem('theme') ?? 'light');
 	let searchEl = $state<HTMLInputElement>();
 	let listEl = $state<HTMLElement>();
-	let mode = $state<'catalogue' | 'royalties'>('catalogue');
+	let mode = $state<'catalogue' | 'royalties' | 'promote'>('catalogue');
 
 	$effect(() => {
 		if (theme === 'light') document.documentElement.removeAttribute('data-theme');
@@ -275,6 +276,9 @@
 		} else if (mod && event.key === '2') {
 			event.preventDefault();
 			mode = 'royalties';
+		} else if (mod && event.key === '3') {
+			event.preventDefault();
+			mode = 'promote';
 		} else if (mod && event.key.toLowerCase() === 'l') {
 			event.preventDefault();
 			listEl?.focus();
@@ -339,6 +343,15 @@
 			>
 				Royalties <kbd>⌘2</kbd>
 			</button>
+			<button
+				type="button"
+				role="tab"
+				aria-selected={mode === 'promote'}
+				class:on={mode === 'promote'}
+				onclick={() => (mode = 'promote')}
+			>
+				Promote <kbd>⌘3</kbd>
+			</button>
 		</div>
 		<input
 			class="search"
@@ -379,6 +392,10 @@
 	{#if mode === 'royalties'}
 		<main class="full">
 			<RoyaltiesView onerror={(m) => toast(m)} onok={(m) => toast(m, 'ok')} />
+		</main>
+	{:else if mode === 'promote'}
+		<main class="full">
+			<PromoteView onerror={(m) => toast(m)} onok={(m) => toast(m, 'ok')} />
 		</main>
 	{:else}
 		<nav class="list" aria-label="Releases">
@@ -648,9 +665,11 @@
 	}
 	.search {
 		flex: 1;
+		min-width: 6rem;
 	}
 	.modes {
 		display: flex;
+		flex-shrink: 0;
 		border: var(--border-width) solid var(--line);
 		border-radius: var(--radius-sm);
 		overflow: hidden;
@@ -663,6 +682,7 @@
 		border: 0;
 		padding: 4px var(--space-3);
 		cursor: pointer;
+		white-space: nowrap;
 	}
 	.modes button.on {
 		background: var(--accent);
@@ -673,12 +693,18 @@
 		align-items: center;
 		gap: var(--space-2);
 		font-size: var(--step--1);
+		min-width: 0;
+		flex-shrink: 1;
 	}
 	.account .who {
 		max-width: 180px;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.account .btn {
+		flex-shrink: 0;
 	}
 	.account .offline {
 		border: var(--border-width) solid var(--line);

@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{CmdResult, err};
 
-const SUPABASE_URL: &str = "https://efalpthvvmvpaikuxymd.supabase.co";
-const PUBLISHABLE_KEY: &str = "sb_publishable_Kho0UjxPnJe5uDk128oMMA_JMewD0NE";
+pub(crate) const SUPABASE_URL: &str = "https://efalpthvvmvpaikuxymd.supabase.co";
+pub(crate) const PUBLISHABLE_KEY: &str = "sb_publishable_Kho0UjxPnJe5uDk128oMMA_JMewD0NE";
 const KEYCHAIN_SERVICE: &str = "co.labelkit.desktop";
 const KEYCHAIN_ACCOUNT: &str = "session";
 
@@ -317,6 +317,20 @@ pub async fn current(store: &dyn Store, client: &Client) -> AuthState {
             offline: true,
         },
     }
+}
+
+/// The signed-in session with a token good for the next minute, for calls made as the user.
+pub(crate) async fn session() -> Result<Session, String> {
+    let state = current(&Keychain, &Client::default()).await;
+    if !state.signed_in {
+        return Err("Sign in to LabelKit again.".into());
+    }
+    if state.offline {
+        return Err("You're offline. Promote needs a connection to LabelKit's servers.".into());
+    }
+    Keychain
+        .load()
+        .ok_or_else(|| "Sign in to LabelKit again.".to_string())
 }
 
 // ---- commands
