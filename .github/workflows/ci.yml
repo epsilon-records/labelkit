@@ -20,7 +20,7 @@ jobs:
   # local image; stable 2.x tops out at 15.8 while production runs 17.11. Move this to the first
   # stable v3 and delete the pin comment.
   check:
-    runs-on: ubuntu-latest
+    runs-on: runnersio-4vcpu-ubuntu-latest
 
     env:
       SUPABASE_CLI_VERSION: 3.1.0-beta.26
@@ -127,7 +127,7 @@ jobs:
         run: supabase stop
 
   secrets:
-    runs-on: ubuntu-latest
+    runs-on: runnersio-4vcpu-ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -139,7 +139,7 @@ jobs:
   # Shared UI components (EPSILON-166): every story renders in Chromium and passes the
   # accessibility checks, and the static Storybook builds. No database needed.
   storybook:
-    runs-on: ubuntu-latest
+    runs-on: runnersio-4vcpu-ubuntu-latest
     timeout-minutes: 15
     env:
       PUBLIC_SUPABASE_URL: https://example.supabase.co
@@ -157,7 +157,7 @@ jobs:
       - run: pnpm build-storybook
 
   public-pages:
-    runs-on: ubuntu-latest
+    runs-on: runnersio-4vcpu-ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
