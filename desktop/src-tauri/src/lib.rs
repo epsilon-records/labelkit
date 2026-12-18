@@ -413,6 +413,7 @@ pub fn run() {
             entry_add,
             entry_remove,
             period_close,
+            statement_breakdown,
             statement_save_pdf,
             payout_prepare,
             payout_discard,

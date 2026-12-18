@@ -234,7 +234,7 @@ pub fn parse_typed_amount(raw: &str) -> std::result::Result<i64, String> {
 
 /// "1.234,56 EUR": two decimals, European separators, rounded half away from zero.
 pub fn format_money(micros: i64, currency: &str) -> String {
-    let cents = (micros.abs() + 5_000) / 10_000;
+    let cents = (micros.unsigned_abs() + 5_000) / 10_000;
     let whole = cents / 100;
     let mut digits = whole.to_string();
     let mut grouped = String::new();
@@ -265,6 +265,8 @@ pub struct ReportMapping {
     pub territory: Option<String>,
     pub units: Option<String>,
     pub net: String,
+    pub gross: Option<String>,
+    pub fee_percent: Option<String>,
     /// The column with each row's currency, or none when `currency` applies to the whole file.
     pub currency_column: Option<String>,
     pub currency: Option<String>,
@@ -361,6 +363,48 @@ pub struct ReportImport {
     pub problems: Vec<String>,
 }
 
+// A source rate is a decimal percentage, never a currency or a grouped amount.
+fn fee_rate(raw: Option<&str>) -> Result<Option<i64>> {
+    let Some(raw) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let invalid = || {
+        Error::Invalid(
+            "Distributor fee must be at least 0% and below 100%, with up to four decimal places."
+                .into(),
+        )
+    };
+    let v = raw
+        .strip_suffix('%')
+        .unwrap_or(raw)
+        .trim()
+        .replace(',', ".");
+    let (whole, fraction) = v.split_once('.').unwrap_or((&v, ""));
+    if whole.is_empty()
+        || fraction.len() > 4
+        || v.ends_with('.')
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let ppm = parse_amount(&v, '.').ok_or_else(invalid)? / 100;
+    if ppm >= MICROS {
+        return Err(invalid());
+    }
+    Ok(Some(ppm))
+}
+
+// Invert the fee per sale, rounding half away from zero so refunds reverse sales.
+fn derive_gross(net: i64, ppm: i64) -> Result<i64> {
+    let divisor = i128::from(MICROS - ppm);
+    let scaled = i128::from(net) * i128::from(MICROS);
+    i64::try_from((scaled + scaled.signum() * (divisor / 2)) / divisor)
+        .map_err(|_| Error::Invalid("Derived gross is too large.".into()))
+}
+
 /// Import one sales report. The same file is refused a second time (by its SHA-256).
 pub fn import_report(
     cat: &Catalogue,
@@ -447,6 +491,13 @@ pub fn import_report(
     let c_territory = col(&map.territory)?;
     let c_units = col(&map.units)?;
     let c_net = col(&Some(map.net.clone()))?.expect("net is always mapped");
+    let c_gross = col(&map.gross)?;
+    let rate = fee_rate(map.fee_percent.as_deref())?;
+    if c_gross == Some(c_net) || (c_gross.is_some() && rate.is_some()) {
+        return Err(Error::Invalid(
+            "Choose a separate gross column or a source fee for net-only reports.".into(),
+        ));
+    }
     let c_currency = col(&map.currency_column)?;
 
     let tx = cat.conn().unchecked_transaction()?;
@@ -479,6 +530,17 @@ pub fn import_report(
                 .push(format!("line {line}: no readable net amount, skipped"));
             continue;
         };
+        let gross = if let Some(ppm) = rate {
+            Some(derive_gross(net, ppm)?)
+        } else {
+            get(c_gross)
+                .map(|v| {
+                    parse_amount(v, map.decimal).ok_or_else(|| {
+                        Error::Invalid(format!("line {line}: unreadable gross amount"))
+                    })
+                })
+                .transpose()?
+        };
         let currency = get(c_currency)
             .map(str::to_uppercase)
             .or_else(|| fixed_currency.clone());
@@ -501,6 +563,7 @@ pub fn import_report(
             get(c_territory).map(str::to_string),
             units,
             net,
+            gross,
             currency,
         ));
     }
@@ -515,7 +578,7 @@ pub fn import_report(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7, ?8)",
         params![report_id, source, file_name, sha, period_start, period_end, now(), cat.author()],
     )?;
-    for (isrc, upc, store, territory, units, net, currency) in &rows {
+    for (isrc, upc, store, territory, units, net, gross, currency) in &rows {
         let (release_id, recording_id) = match_sale(cat, isrc.as_deref(), upc.as_deref())?;
         if release_id.is_some() {
             out.matched += 1;
@@ -529,9 +592,9 @@ pub fn import_report(
             ))
         })?;
         tx.execute(
-            "INSERT INTO sales (report_id, isrc, upc, release_id, recording_id, store, territory, units, net_micros, currency)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![report_id, isrc, upc, release_id, recording_id, store, territory, units, net, currency],
+            "INSERT INTO sales (report_id, isrc, upc, release_id, recording_id, store, territory, units, net_micros, currency, gross_micros, fee_ppm)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![report_id, isrc, upc, release_id, recording_id, store, territory, units, net, currency, gross, rate],
         )?;
     }
     out.rows = rows.len();
@@ -916,7 +979,7 @@ pub fn remove_split(cat: &Catalogue, release_id: &str, payee_id: &str) -> Result
 }
 
 pub fn format_percent(ppm: i64) -> String {
-    let s = format!("{:.4}", ppm as f64 / 10_000.0);
+    let s = format!("{}.{:04}", ppm / 10_000, ppm % 10_000);
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
@@ -1097,22 +1160,37 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
     )?;
 
     // Net receipts per release, currency and store for this period.
-    // (release, currency) -> [(store, units, net)]
-    type StoreNets = Vec<(String, i64, i64)>;
-    let mut income: BTreeMap<(String, String), StoreNets> = BTreeMap::new();
+    struct Store {
+        name: String,
+        units: i64,
+        net: i64,
+        gross: Option<i64>,
+        derived: i64,
+        count: i64,
+    }
+    let mut income: BTreeMap<(String, String), Vec<Store>> = BTreeMap::new();
     {
         let mut stmt = tx.prepare(
-            "SELECT release_id, currency, store, sum(units), sum(net_micros) FROM sales
+            "SELECT release_id, currency, store, sum(units), sum(net_micros),
+                    CASE WHEN count(gross_micros) = count(*) THEN sum(gross_micros) END,
+                    count(fee_ppm), count(*) FROM sales
              WHERE royalty_period_id = ?1 GROUP BY release_id, currency, store ORDER BY release_id, currency, store",
         )?;
         for row in stmt.query_map([&period_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                (r.get(0)?, r.get(1)?),
+                Store {
+                    name: r.get(2)?,
+                    units: r.get(3)?,
+                    net: r.get(4)?,
+                    gross: r.get(5)?,
+                    derived: r.get(6)?,
+                    count: r.get(7)?,
+                },
+            ))
         })? {
-            let (release, currency, store, units, net): (String, String, String, i64, i64) = row?;
-            income
-                .entry((release, currency))
-                .or_default()
-                .push((store, units, net));
+            let (key, store) = row?;
+            income.entry(key).or_default().push(store);
         }
     }
     let mut result = PeriodResult {
@@ -1132,20 +1210,27 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
     }
     let mut touched: BTreeSet<(String, String)> = BTreeSet::new();
     for ((release, currency), stores) in &income {
-        let net: i64 = stores.iter().map(|(_, _, n)| n).sum();
-        let mut paid_out = 0;
+        fn total(mut values: impl Iterator<Item = i64>) -> Result<i64> {
+            values
+                .try_fold(0i64, i64::checked_add)
+                .ok_or_else(|| Error::Invalid("Release total is too large.".into()))
+        }
+        let net = total(stores.iter().map(|s| s.net))?;
+        if stores.iter().all(|s| s.gross.is_some()) {
+            let gross = total(stores.iter().filter_map(|s| s.gross))?;
+            gross
+                .checked_sub(net)
+                .ok_or_else(|| Error::Invalid("Distributor fee is too large.".into()))?;
+        }
+        let mut paid_out = 0i64;
         for s in splits(cat, release)? {
             // Each store's share is floored on its own; the entry is their sum, so the
             // statement's detail always adds up to its total.
-            let lines: Vec<(&String, i64, i64, i64)> = stores
-                .iter()
-                .map(|(store, units, n)| (store, *units, *n, share(*n, s.share_ppm)))
-                .collect();
-            let amount: i64 = lines.iter().map(|l| l.3).sum();
+            let amount = total(stores.iter().map(|store| share(store.net, s.share_ppm)))?;
             if amount == 0 {
                 continue;
             }
-            paid_out += amount;
+            paid_out = total([paid_out, amount].into_iter())?;
             let ledger_id = new_id();
             tx.execute(
                 "INSERT INTO ledger (id, payee_id, release_id, kind, amount_micros, currency, note, on_date, at, author)
@@ -1154,16 +1239,24 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
                     format!("{}% of {}", format_percent(s.share_ppm), format_money(net, currency)),
                     period_end, at, cat.author()],
             )?;
-            for (store, units, n, a) in lines {
+            for store in stores {
                 tx.execute(
-                    "INSERT INTO royalty_lines (ledger_id, store, units, net_micros, share_ppm, amount_micros)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![ledger_id, store, units, n, s.share_ppm, a],
+                    "INSERT INTO royalty_lines (ledger_id, store, units, net_micros, share_ppm, amount_micros,
+                     gross_micros, derived_rows, sale_count, release_title, release_upc)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, title, upc FROM releases WHERE id = ?10",
+                    params![ledger_id, store.name, store.units, store.net, s.share_ppm, share(store.net, s.share_ppm),
+                        store.gross, store.derived, store.count, release],
                 )?;
             }
             touched.insert((s.payee_id, currency.clone()));
         }
-        *result.label_micros.entry(currency.clone()).or_default() += net - paid_out;
+        let label = result.label_micros.entry(currency.clone()).or_default();
+        *label = label
+            .checked_add(
+                net.checked_sub(paid_out)
+                    .ok_or_else(|| Error::Invalid("Label balance is too large.".into()))?,
+            )
+            .ok_or_else(|| Error::Invalid("Label balance is too large.".into()))?;
     }
     // Everyone with an entry not yet stated, up to the period's end.
     {
@@ -1197,7 +1290,10 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
         let earned = sum("'royalty'")?;
         let charged = sum("'advance', 'expense', 'adjustment'")?;
         let paid = sum("'payment'")?;
-        let closing = opening + earned + charged + paid;
+        let closing = [opening, earned, charged, paid]
+            .into_iter()
+            .try_fold(0i64, i64::checked_add)
+            .ok_or_else(|| Error::Invalid("Closing balance is too large.".into()))?;
         let id = new_id();
         tx.execute(
             "INSERT INTO statements (id, royalty_period_id, payee_id, currency, opening_micros, earned_micros,
@@ -1267,10 +1363,10 @@ pub struct StatementLine {
 
 pub fn statement_lines(cat: &Catalogue, statement_id: &str) -> Result<Vec<StatementLine>> {
     let mut stmt = cat.conn().prepare(
-        "SELECT r.title, r.upc, l.store, l.units, l.net_micros, l.share_ppm, l.amount_micros
+        "SELECT coalesce(l.release_title, r.title), coalesce(l.release_upc, r.upc), l.store, l.units, l.net_micros, l.share_ppm, l.amount_micros
          FROM ledger g JOIN royalty_lines l ON l.ledger_id = g.id JOIN releases r ON r.id = g.release_id
          WHERE g.statement_id = ?1 AND g.kind = 'royalty'
-         ORDER BY r.title, l.net_micros DESC",
+         ORDER BY 1, 2, l.net_micros DESC, l.store",
     )?;
     Ok(stmt
         .query_map([statement_id], |r| {
@@ -1285,6 +1381,76 @@ pub fn statement_lines(cat: &Catalogue, statement_id: &str) -> Result<Vec<Statem
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Exact display strings keep sub-cent sales and large integers intact across the JS bridge.
+#[derive(Debug, Serialize)]
+pub struct ReleaseBreakdown {
+    pub release: String,
+    pub upc: String,
+    pub gross: Option<String>,
+    pub basis: String,
+    pub fee: Option<String>,
+    pub net: String,
+    pub percent: String,
+    pub artist: String,
+}
+
+fn detail_money(micros: i64, currency: &str) -> String {
+    let n = micros.unsigned_abs();
+    let sign = if micros < 0 { "-" } else { "" };
+    let fraction = format!("{:06}", n % MICROS as u64);
+    let places = fraction.trim_end_matches('0').len().max(2);
+    format!(
+        "{sign}{},{:.*} {currency}",
+        n / MICROS as u64,
+        places,
+        fraction
+    )
+}
+
+pub fn statement_breakdown(cat: &Catalogue, id: &str) -> Result<Vec<ReleaseBreakdown>> {
+    // One royalty ledger entry per release and payee in this statement. Never show a
+    // partial gross as a total, or consult today's report profiles or splits.
+    let mut stmt = cat.conn().prepare(
+        "SELECT coalesce(l.release_title, r.title), coalesce(l.release_upc, r.upc),
+                CASE WHEN count(l.gross_micros) = count(*) THEN sum(l.gross_micros) END,
+                sum(l.derived_rows), sum(l.sale_count), sum(l.net_micros),
+                l.share_ppm, g.amount_micros, g.currency
+         FROM ledger g JOIN royalty_lines l ON l.ledger_id = g.id JOIN releases r ON r.id = g.release_id
+         WHERE g.statement_id = ?1 AND g.kind = 'royalty'
+         GROUP BY g.id ORDER BY 1, 2, g.id",
+    )?;
+    let mut rows = stmt.query([id])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let gross: Option<i64> = row.get(2)?;
+        let derived: Option<i64> = row.get(3)?;
+        let count: Option<i64> = row.get(4)?;
+        let net: i64 = row.get(5)?;
+        let currency: String = row.get(8)?;
+        let money = |n| detail_money(n, &currency);
+        let basis = if gross.is_none() {
+            "Unknown"
+        } else if derived == Some(0) {
+            "Reported"
+        } else if derived == count {
+            "Derived"
+        } else {
+            "Reported + derived"
+        };
+        result.push(ReleaseBreakdown {
+            release: row.get(0)?,
+            upc: row.get(1)?,
+            gross: gross.map(money),
+            basis: basis.into(),
+            fee: gross.map(|g| money(g - net)),
+            net: money(net),
+            percent: format_percent(row.get(6)?),
+            artist: money(row.get(7)?),
+        });
+    }
+    Ok(result)
 }
 
 /// The statement as a PDF: summary, earnings per release and store, and charges.
@@ -1340,54 +1506,49 @@ pub fn statement_pdf(cat: &Catalogue, statement_id: &str) -> Result<Vec<u8>> {
         d.paragraph(Face::Regular, 9.5, "A negative balance is still to be recouped from future royalties. It is not a debt to repay.");
     }
     d.space(14.0);
-    d.heading("Royalties by release and store", 13.0);
-    let rows: Vec<(String, String, String, i64, i64, i64)> = statement_lines(cat, statement_id)?
-        .into_iter()
-        .map(|l| {
-            (
-                l.release,
-                l.upc,
-                l.store,
-                l.units,
-                l.net_micros,
-                l.amount_micros,
-            )
-        })
-        .collect();
-    let tcols = [
-        (0.0, Align::Left),
-        (250.0, Align::Left),
-        (330.0, Align::Right),
-        (410.0, Align::Right),
-        (483.0, Align::Right),
-    ];
-    d.row(
-        &[
-            ("Release", Face::Bold),
-            ("Store", Face::Bold),
-            ("Units", Face::Bold),
-            ("Net", Face::Bold),
-            ("Your share", Face::Bold),
-        ],
-        &tcols,
-        9.5,
-    );
-    if rows.is_empty() {
+    d.heading("Royalties by release", 13.0);
+    let releases = statement_breakdown(cat, statement_id)?;
+    if releases.is_empty() {
         d.paragraph(Face::Regular, 9.5, "No sales this period.");
-    }
-    for (title, upc, store, units, net, amount) in &rows {
-        let name = format!("{title} ({upc})");
-        d.row(
-            &[
-                (&name, Face::Regular),
-                (store, Face::Regular),
-                (&units.to_string(), Face::Mono),
-                (&money(*net), Face::Mono),
-                (&money(*amount), Face::Mono),
-            ],
-            &tcols,
-            9.0,
-        );
+    } else {
+        d.paragraph(Face::Regular, 9.5, "Gross is reported or derived from the source fee. Distributor fee is gross less reported net. Both are unknown if any sale lacks gross and a rate.");
+        for line in releases {
+            d.paragraph(
+                Face::Bold,
+                10.0,
+                &format!("{} ({})", line.release, line.upc),
+            );
+            d.paragraph(
+                Face::Regular,
+                9.5,
+                &format!(
+                    "Gross ({}) {}    Distributor fee {}\nReported net {}    Your share ({}%) {}",
+                    line.basis,
+                    line.gross.as_deref().unwrap_or("Unknown"),
+                    line.fee.as_deref().unwrap_or("Unknown"),
+                    line.net,
+                    line.percent,
+                    line.artist
+                ),
+            );
+            d.space(5.0);
+        }
+        d.heading("Store detail", 12.0);
+        for line in statement_lines(cat, statement_id)? {
+            d.paragraph(
+                Face::Regular,
+                9.0,
+                &format!(
+                    "{} ({}) · {} · {} units · Net {} · Your share {}",
+                    line.release,
+                    line.upc,
+                    line.store,
+                    line.units,
+                    detail_money(line.net_micros, &st.currency),
+                    detail_money(line.amount_micros, &st.currency)
+                ),
+            );
+        }
     }
     let charges: Vec<Entry> = entries(cat, &st.payee_id)?
         .into_iter()

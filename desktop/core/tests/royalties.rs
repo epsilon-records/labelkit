@@ -22,6 +22,8 @@ fn mapping() -> ReportMapping {
         territory: Some("Country".into()),
         units: Some("Quantity".into()),
         net: "Net Revenue".into(),
+        gross: None,
+        fee_percent: None,
         currency_column: None,
         currency: Some("eur".into()),
         decimal: ',',
@@ -288,4 +290,184 @@ fn bad_reports_are_refused_with_reasons() {
     m.territory = None;
     m.units = None;
     assert!(r::import_report(&cat, "X", "b.csv", junk, "2027-01-01", "2027-03-31", &m).is_err());
+}
+
+fn sales_map(rate: Option<&str>) -> ReportMapping {
+    ReportMapping {
+        upc: Some("UPC".into()),
+        store: Some("Shop".into()),
+        net: "Net".into(),
+        currency_column: Some("Currency".into()),
+        decimal: '.',
+        fee_percent: rate.map(str::to_owned),
+        ..Default::default()
+    }
+}
+
+fn sales(cat: &Catalogue, source: &str, data: &str, map: &ReportMapping) -> bool {
+    r::import_report(
+        cat,
+        source,
+        "sales.csv",
+        data,
+        "2027-01-01",
+        "2027-03-31",
+        map,
+    )
+    .is_ok()
+}
+
+#[test]
+fn source_rates_are_frozen_at_import_and_isolated_between_catalogues() {
+    let (cat, release) = catalogue();
+    let (other, _) = catalogue();
+    r::set_split(&cat, &release, "Artist", "50", None).unwrap();
+    let csv = "UPC,Shop,Net,Currency\n036000291452,A,8,EUR\n036000291452,A,-0.000002,USD";
+    assert!(sales(&cat, "Channel", csv, &sales_map(Some("20"))));
+    assert_eq!(
+        r::mapping(&cat, " Channel ").unwrap(),
+        Some(sales_map(Some("20")))
+    );
+    assert!(r::mapping(&cat, "Elsewhere").unwrap().is_none());
+    assert!(r::mapping(&other, "Channel").unwrap().is_none());
+    assert!(sales(
+        &cat,
+        "Channel",
+        "UPC,Shop,Net,Currency\n036000291452,B,-1.5,EUR",
+        &sales_map(Some("25,0%"))
+    ));
+    let period = r::close_period(&cat, "2027-01-01", "2027-03-31").unwrap();
+    let statements = r::statements(&cat, None).unwrap();
+    assert_eq!(statements.len(), 2);
+    for st in statements {
+        let lines = r::statement_breakdown(&cat, &st.id).unwrap();
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
+        assert_eq!(line.basis, "Derived");
+        assert_eq!(line.percent, "50");
+        let (gross, fee, net, artist) = if st.currency == "EUR" {
+            (8_000_000, 1_500_000, 6_500_000, 3_250_000)
+        } else {
+            // -2 micros at 20% gives -2.5 micros, rounded away from zero.
+            assert_eq!(st.currency, "USD");
+            (-3, -1, -2, -1)
+        };
+        assert_eq!(
+            r::parse_amount(line.gross.as_ref().unwrap(), ','),
+            Some(gross)
+        );
+        assert_eq!(r::parse_amount(line.fee.as_ref().unwrap(), ','), Some(fee));
+        assert_eq!(r::parse_amount(&line.net, ','), Some(net));
+        assert_eq!(r::parse_amount(&line.artist, ','), Some(artist));
+        assert_eq!(st.earned_micros, artist);
+        assert_eq!(period.label_micros[&st.currency] + artist, net);
+        assert!(r::statement_breakdown(&other, &st.id).unwrap().is_empty());
+        assert!(r::statement_pdf(&other, &st.id).is_err());
+        assert!(r::statement_pdf(&cat, &st.id).unwrap().starts_with(b"%PDF"));
+    }
+}
+
+#[test]
+fn reported_mixed_and_missing_gross_preserve_net_and_history() {
+    let (cat, release) = catalogue();
+    r::set_split(&cat, &release, "Artist", "75", None).unwrap();
+    let mut map = sales_map(None);
+    map.gross = Some("Gross".into());
+    assert!(sales(
+        &cat,
+        "First",
+        "UPC,Shop,Net,Currency,Gross\n036000291452,A,-8,EUR,-10\n036000291452,A,2,USD,3\n036000291452,A,4,GBP,\n036000291452,B,2,GBP,3",
+        &map
+    ));
+    assert!(sales(
+        &cat,
+        "Second",
+        "UPC,Shop,Net,Currency\n036000291452,A,1,USD",
+        &sales_map(Some("0"))
+    ));
+    r::close_period(&cat, "2027-01-01", "2027-03-31").unwrap();
+    let statements = r::statements(&cat, None).unwrap();
+    assert_eq!(statements.len(), 3);
+    cat.update_release(&release, "title", Some("Later title"))
+        .unwrap();
+    r::set_split(&cat, &release, "Artist", "30", None).unwrap();
+    assert!(sales(
+        &cat,
+        "First",
+        "UPC,Shop,Net,Currency\n036000291452,A,3,GBP",
+        &sales_map(Some("50"))
+    ));
+    for st in statements {
+        let rows = r::statement_breakdown(&cat, &st.id).unwrap();
+        let row = &rows[0];
+        assert_ne!(row.release, "Later title");
+        assert_eq!(row.percent, "75");
+        let expected = match st.currency.as_str() {
+            "EUR" => (
+                "Reported",
+                Some("-10,00 EUR"),
+                Some("-2,00 EUR"),
+                "-8,00 EUR",
+                "-6,00 EUR",
+            ),
+            "USD" => (
+                "Reported + derived",
+                Some("4,00 USD"),
+                Some("1,00 USD"),
+                "3,00 USD",
+                "2,25 USD",
+            ),
+            "GBP" => ("Unknown", None, None, "6,00 GBP", "4,50 GBP"),
+            _ => panic!(),
+        };
+        assert_eq!(
+            (
+                row.basis.as_str(),
+                row.gross.as_deref(),
+                row.fee.as_deref(),
+                row.net.as_str(),
+                row.artist.as_str()
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn reject_invalid_rates_and_mappings_without_remembering_them() {
+    let (cat, _) = catalogue();
+    let csv = "UPC,Shop,Net,Currency,Gross\n036000291452,A,20,EUR,invalid";
+    for rate in [
+        "-1",
+        "100",
+        "101",
+        "1e1",
+        "NaN",
+        "1.00001",
+        "1%%",
+        "USD 5",
+        "0.0000001",
+    ] {
+        assert!(
+            !sales(&cat, "Channel", csv, &sales_map(Some(rate))),
+            "{rate}"
+        );
+    }
+    let mut map = sales_map(Some("5"));
+    map.gross = Some("Gross".into());
+    assert!(!sales(&cat, "Channel", &csv.replace("invalid", "25"), &map));
+    map.fee_percent = None;
+    assert!(!sales(&cat, "Channel", csv, &map));
+    map.gross = Some("Net".into());
+    assert!(!sales(&cat, "Channel", csv, &map));
+    assert!(!sales(
+        &cat,
+        "Channel",
+        &csv.replace(",20,", ",999999999,"),
+        &sales_map(Some("99.9999"))
+    ));
+    assert!(r::reports(&cat).unwrap().is_empty());
+    assert!(r::mapping(&cat, "Channel").unwrap().is_none());
+    let old: ReportMapping = serde_json::from_str(r#"{"net":"Net","decimal":"."}"#).unwrap();
+    assert!(old.gross.is_none() && old.fee_percent.is_none());
 }

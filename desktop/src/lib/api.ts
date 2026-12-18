@@ -216,6 +216,8 @@ export type ReportMapping = {
 	territory: string | null;
 	units: string | null;
 	net: string;
+	gross: string | null;
+	fee_percent: string | null;
 	currency_column: string | null;
 	currency: string | null;
 	decimal: '.' | ',';
@@ -232,6 +234,16 @@ export type ReportRow = {
 	unmatched: number;
 	closed: boolean;
 	totals: Record<string, number>;
+};
+export type ReleaseBreakdown = {
+	release: string;
+	upc: string;
+	gross: string | null;
+	basis: string;
+	fee: string | null;
+	net: string;
+	percent: string;
+	artist: string;
 };
 export type Statement = {
 	id: string;
@@ -335,6 +347,7 @@ export const royalties = {
 			statements: number;
 			label_micros: Record<string, number>;
 		}>('period_close', { start, end }),
+	breakdown: (id: string) => invoke<ReleaseBreakdown[]>('statement_breakdown', { id }),
 	savePdf: (id: string, path: string) => invoke<void>('statement_save_pdf', { id, path }),
 	preparePayout: (currency: string, minimum: string) =>
 		invoke<PayoutRun>('payout_prepare', { currency, minimum }),
