@@ -100,6 +100,26 @@ describe('provisioner', () => {
 		supabaseProjectRef: 'ref'
 	};
 
+	it('leaves Auth untouched while scoped and reconciles exact callbacks after rollback', async () => {
+		const keep = 'https://labelkit.co/auth/callback,https://preview.example.com/**';
+		const domain = 'new.example.com';
+		const state = { aliases: ['erms.example.com'], allow: keep };
+		const { fetch, calls } = fakeApis(state);
+		const scoped = provisioner({ ...config, fetch, labelSessions: true });
+		await scoped.add(domain);
+		expect(state.aliases).toContain(domain);
+		await scoped.remove(domain);
+		expect(state.aliases).toEqual(['erms.example.com']);
+		await scoped.add(domain);
+		expect(calls.every((c) => new URL(c.url).host === 'api.netlify.com')).toBe(true);
+		expect(state.allow).toBe(keep);
+		const legacy = provisioner({ ...config, fetch, labelSessions: false });
+		await legacy.add(domain);
+		expect(state.allow).toBe(keep + ',https://new.example.com/auth/callback');
+		await legacy.remove(domain);
+		expect(state.allow).toBe(keep);
+	});
+
 	it('adds the alias and the callback, keeping what is there, and only PATCHes what changes', async () => {
 		const state = { aliases: ['erms.example.com'], allow: 'https://labelkit.co/auth/callback' };
 		const { fetch, calls } = fakeApis(state);

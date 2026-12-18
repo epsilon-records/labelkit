@@ -41,6 +41,47 @@ describe('isolated provisioning', () => {
 			).rejects.toMatchObject({ status: 502, message: 'Domain setup failed. Please retry.' });
 		}
 	});
+	it.each([true, false])(
+		'rejects mismatched signed requests before provider calls (service scoped=%s)',
+		async (labelSessions) => {
+			const provider = vi.fn(async (_input: RequestInfo | URL) =>
+				Response.json({ domain_aliases: [] })
+			);
+			const server = domainServer(key, {
+				...config,
+				labelSessions,
+				supabaseToken: labelSessions ? undefined : config.supabaseToken,
+				fetch: provider
+			});
+			server.listen(0, '127.0.0.1');
+			await once(server, 'listening');
+			try {
+				const address = server.address();
+				if (!address || typeof address === 'string') throw new Error('Expected TCP');
+				const http: typeof fetch = async (input, init) => {
+					const path = new URL(String(input)).pathname;
+					const local = 'http://127.0.0.1:' + address.port;
+					const swapped = path.startsWith('/v1/') ? '/v2/' : '/v1/';
+					expect((await fetch(local + swapped + path.slice(4), init)).status).toBe(401);
+					return fetch(local + path, init);
+				};
+				const wrong = remoteProvisioner(origin, key, http, !labelSessions);
+				await expect(wrong.add(domain)).rejects.toMatchObject({ status: 503 });
+				await expect(wrong.remove(domain)).rejects.toMatchObject({ status: 503 });
+				expect(provider).not.toHaveBeenCalled();
+				if (labelSessions) {
+					const client = remoteProvisioner(origin, key, http, true);
+					await client.add(domain);
+					await client.remove(domain);
+					expect(provider.mock.calls.map(([url]) => url)).toEqual(
+						Array(3).fill('https://api.netlify.com/api/v1/sites/site')
+					);
+				}
+			} finally {
+				server.close();
+			}
+		}
+	);
 	it('restricts a signed operation to one domain and rejects tampering and replay', async () => {
 		const aliases = ['erms.example.com'];
 		const provider = vi.fn(async (input: string, init: RequestInit) => {

@@ -29,6 +29,7 @@ export function parseDomain(input: string): string {
 }
 
 export type ProvisionConfig = {
+	labelSessions?: boolean;
 	netlifyToken?: string;
 	netlifySiteId?: string;
 	supabaseToken?: string;
@@ -36,11 +37,14 @@ export type ProvisionConfig = {
 	fetch?: typeof fetch;
 };
 
+// The path is covered by the HMAC. Old services only understand v1.
+export const operationVersion = (labelSessions = false) => (labelSessions ? 'v2' : 'v1');
+
 const callbackUrl = (domain: string) => `https://${domain}/auth/callback`;
 
 /**
  * Adds or removes a tenant domain where it has to exist outside the database: as a domain alias
- * on the LabelKit Netlify site (Netlify then issues its TLS certificate) and as an allowed
+ * on the LabelKit Netlify site (Netlify then issues its TLS certificate) and, only in legacy mode, as an allowed
  * redirect in Supabase Auth (or magic-link sign-in falls back to labelkit.co). Each change reads
  * the current list and writes it back with only this domain added or removed.
  */
@@ -49,8 +53,8 @@ export function provisioner(config: ProvisionConfig) {
 	const missing = [
 		!config.netlifyToken && 'NETLIFY_API_TOKEN',
 		!config.netlifySiteId && 'NETLIFY_SITE_ID',
-		!config.supabaseToken && 'SUPABASE_ACCESS_TOKEN',
-		!config.supabaseProjectRef && 'SUPABASE_PROJECT_REF'
+		!config.labelSessions && !config.supabaseToken && 'SUPABASE_ACCESS_TOKEN',
+		!config.labelSessions && !config.supabaseProjectRef && 'SUPABASE_PROJECT_REF'
 	].filter(Boolean);
 
 	async function call(url: string, token: string, init?: RequestInit) {
@@ -118,12 +122,13 @@ export function provisioner(config: ProvisionConfig) {
 				);
 			}
 			await netlify((a) => (a.includes(domain) ? a : [...a, domain]));
-			await supabase((a) => (a.includes(callbackUrl(domain)) ? a : [...a, callbackUrl(domain)]));
+			if (!config.labelSessions)
+				await supabase((a) => (a.includes(callbackUrl(domain)) ? a : [...a, callbackUrl(domain)]));
 		},
 		async remove(domain: string) {
 			if (missing.length) return;
 			await netlify((a) => a.filter((x) => x !== domain), domain);
-			await supabase((a) => a.filter((x) => x !== callbackUrl(domain)));
+			if (!config.labelSessions) await supabase((a) => a.filter((x) => x !== callbackUrl(domain)));
 		}
 	};
 }
