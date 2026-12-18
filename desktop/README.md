@@ -100,6 +100,12 @@ catalogue and its hashes together. No certificate or remote identity check is us
 
 ### Approve a net royalty share
 
+**Catalogue upgrade.** Use this version or newer for royalties after opening
+a catalogue here. The upgrade renames the period table so older builds fail
+when closing periods or reading and exporting statements. This prevents
+older builds from silently omitting approvals. Existing periods and their
+statement links are retained.
+
 An authenticated label owner opens the latest signed version on the release,
 chooses an existing catalogue payee and supplies the agreed term start. Confirm
 the signer history, payee ID, exact before and after shares, dates and net basis
@@ -120,6 +126,13 @@ a missing or excluded country for a restricted territory. No conversion or
 proration is performed. Each applicable rate uses the existing floor to a micro
 per store, including negative corrections. Statements retain the applied terms
 and content and PDF hashes independently of later edits. No payment is booked.
+
+If a new payee is missing, choose **Refresh payees**. **Match again** keeps
+incompatible late rows unmatched and reports the first conflict. Check the
+source file, release mapping and terms. Correct any catalogue error and
+retry. Other sales can still be stated. A closed source report cannot be
+rewritten, and a genuine coverage conflict must remain unresolved until
+the terms support it.
 
 ## Not in this version
 

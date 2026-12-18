@@ -884,6 +884,120 @@ mod tests {
         );
     }
 
+    #[test]
+    fn incompatible_late_match_stays_unmatched_until_catalogue_correction() {
+        use royalties as ro;
+        let (c, l, r) = fixture();
+        let other = c
+            .create_release(&l, "4006381333931", "Other", "single")
+            .unwrap();
+        ro::set_split(&c, &other, "Other payee", "50", None).unwrap();
+        let p = ro::ensure_payee(&c, "Selected").unwrap();
+        let d = signed_terms(&c, &l, &r, "0");
+        let mut pending = approval::Pending::default();
+        let start = "2027-01-01";
+        let token = pending
+            .review(&c, "owner", &l, &r, &d, &p, start)
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        let map = ro::ReportMapping {
+            upc: Some("UPC".into()),
+            isrc: Some("ISRC".into()),
+            territory: Some("Country".into()),
+            net: "Net".into(),
+            currency: Some("EUR".into()),
+            decimal: '.',
+            ..Default::default()
+        };
+        let text = "UPC,ISRC,Country,Net\n036000291452,,NL,1\n,ZZX9T2699999,US,2\n";
+        ro::import_report(&c, "Report", "late.csv", text, start, start, &map).unwrap();
+        ro::close_period(&c, start, "2027-01-31").unwrap();
+        let old = ro::statements(&c, None).unwrap().remove(0);
+        c.add_track(&r, "ZZX9T2699999", "Track", 1).unwrap();
+        let summary = ro::rematch_summary(&c).unwrap();
+        assert_eq!((summary.matched, summary.blocked), (0, 1));
+        let error = summary.first_conflict.unwrap();
+        assert!(error.contains("late.csv") && error.contains(&r) && error.contains("Country US"));
+        assert_eq!(ro::reports(&c).unwrap()[0].unmatched, 1);
+        // A bad late match cannot block another report or change an issued line.
+        let text = "UPC,ISRC,Country,Net\n4006381333931,,US,3\n";
+        ro::import_report(
+            &c,
+            "Report",
+            "new.csv",
+            text,
+            "2027-02-01",
+            "2027-02-01",
+            &map,
+        )
+        .unwrap();
+        assert_eq!(
+            ro::close_period(&c, "2027-02-01", "2027-02-28")
+                .unwrap()
+                .statements,
+            1
+        );
+        c.remove_track(&r, 1, 1).unwrap();
+        c.add_track(&other, "ZZX9T2699999", "Track", 1).unwrap();
+        assert_eq!(ro::rematch(&c).unwrap(), 1);
+        assert_eq!(ro::rematch(&c).unwrap(), 0);
+        assert_eq!(
+            ro::close_period(&c, "2027-03-01", "2027-03-31")
+                .unwrap()
+                .statements,
+            1
+        );
+        assert_eq!(ro::statements(&c, Some(&p)).unwrap(), vec![old]);
+        let other_id = &ro::splits(&c, &other).unwrap()[0].payee_id;
+        assert_eq!(ro::balances(&c, other_id).unwrap()["EUR"], 2_500_000);
+    }
+
+    #[test]
+    fn mixed_statement_keeps_manual_store_even_when_its_share_rounds_to_zero() {
+        use royalties as ro;
+        let (c, l, r) = fixture();
+        ro::set_split(&c, &r, "Selected", "50", None).unwrap();
+        let p = ro::splits(&c, &r).unwrap()[0].payee_id.clone();
+        let d = signed_terms(&c, &l, &r, "0");
+        let mut pending = approval::Pending::default();
+        let token = pending
+            .review(&c, "owner", &l, &r, &d, &p, "2027-01-01")
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        sale(&c, "2026-12-15", "0.000001");
+        sale(&c, "2027-01-01", "0.000009");
+        ro::close_period(&c, "2026-12-01", "2027-01-31").unwrap();
+        let statement = ro::statements(&c, None).unwrap().remove(0);
+        let lines = ro::statement_lines(&c, &statement.id).unwrap();
+        assert_eq!(statement.earned_micros, 1);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().any(|line| line.amount_micros == 0
+            && line.net_micros == 1
+            && line.share_ppm == 500000));
+        sale(&c, "2026-12-16", "0.000000");
+        assert_eq!(
+            ro::close_period(&c, "2027-02-01", "2027-02-28")
+                .unwrap()
+                .statements,
+            0
+        );
+        // The pre-approval binary must fail both its close and its PDF lookup.
+        assert!(
+            c.conn()
+                .prepare("SELECT max(period_end) FROM royalty_periods")
+                .is_err()
+        );
+        assert!(
+            c.conn()
+                .prepare(
+                    "SELECT * FROM statements s JOIN royalty_periods p ON p.id=s.royalty_period_id"
+                )
+                .is_err()
+        );
+    }
+
     fn pdf_text(c: &Catalogue, id: &str) -> String {
         let bytes = royalties::statement_pdf(c, id).unwrap();
         let pdf = printpdf::PdfDocument::parse(&bytes, &Default::default(), &mut vec![]).unwrap();

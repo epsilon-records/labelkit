@@ -321,7 +321,8 @@ export const royalties = {
 			problems: string[];
 		}>('report_import', { path, source, periodStart, periodEnd, mapping }),
 	removeReport: (id: string) => invoke<void>('report_remove', { id }),
-	rematch: () => invoke<number>('sales_rematch'),
+	rematch: () =>
+		invoke<{ matched: number; blocked: number; first_conflict: string | null }>('sales_rematch'),
 	splits: (releaseId: string) => invoke<Split[]>('splits', { releaseId }),
 	setSplit: (releaseId: string, payee: string, percent: string) =>
 		invoke<void>('split_set', { releaseId, payee, percent }),

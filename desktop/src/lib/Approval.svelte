@@ -55,6 +55,7 @@
 		try {
 			const scope = { label, release };
 			if (action === 'load') {
+				payee = '';
 				history = await invoke<Terms[]>('approval_history', scope);
 				choices = (await invoke<[string, string][]>('approval_payees', scope)).map(
 					([id, name]) => ({ id, name })
@@ -140,6 +141,7 @@
 					</option>{#each choices as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
 				</select>
 			</label>
+			<button type="button" class="btn" onclick={() => run('load')}>Refresh payees</button>
 			<label>Term begins<input type="date" bind:value={start} /></label>
 			<button class="btn" type="button" disabled={!payee || !start} onclick={() => run('review')}>
 				Review royalty changes

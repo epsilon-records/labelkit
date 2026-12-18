@@ -152,7 +152,7 @@ pub fn history(c: &Catalogue, user: &str, label: &str, release: &str) -> Result<
     load(c, release)
 }
 
-fn load(c: &Catalogue, release: &str) -> Result<Vec<Review>> {
+pub(crate) fn load(c: &Catalogue, release: &str) -> Result<Vec<Review>> {
     let mut stmt = c.conn().prepare(
         "SELECT a.review,a.draft,a.payee_id,
         EXISTS(SELECT 1 FROM changes WHERE table_name='royalty_approvals' AND row_id=a.draft
@@ -201,7 +201,7 @@ fn build(
     let until = until(start, t.term_months)?;
     let closed: Option<String> =
         c.conn()
-            .query_row("SELECT max(period_end) FROM royalty_periods", [], |r| {
+            .query_row("SELECT max(period_end) FROM statement_periods", [], |r| {
                 r.get(0)
             })?;
     if closed.as_deref().is_some_and(|end| start <= end) {
@@ -305,6 +305,53 @@ pub(crate) struct Allocation {
     pub reports: Option<Vec<String>>,
 }
 
+// Use the original report interval for both late matching and closing.
+// The first five columns are shared by both queries.
+pub(crate) fn report_terms(
+    history: &[Review],
+    release: &str,
+    row: &rusqlite::Row<'_>,
+) -> Result<Option<usize>> {
+    let start: String = row.get(0)?;
+    let end: String = row.get(1)?;
+    let country: Option<String> = row.get(2)?;
+    let file: String = row.get(3)?;
+    let currency: String = row.get(4)?;
+    let bad = |reason: &str| invalid(&format!("{file} · release {release} · {reason}"));
+    if db::valid_date(&start).is_none() || db::valid_date(&end).is_none() || start > end {
+        return Err(bad("Invalid report dates."));
+    }
+    let mut matched = None;
+    for (i, r) in history.iter().enumerate() {
+        if end < r.start || start >= r.until {
+            continue;
+        }
+        if start < r.start || end >= r.until || matched.is_some() {
+            return Err(bad("Supply separate reports for each contract term."));
+        }
+        if currency != r.currency {
+            return Err(bad(&format!(
+                "Currency {currency} differs from the approved {}.",
+                r.currency
+            )));
+        }
+        if r.territory != "Worldwide"
+            && !r
+                .territory
+                .split_whitespace()
+                .any(|t| country.as_ref().is_some_and(|v| t.eq_ignore_ascii_case(v)))
+        {
+            return Err(bad(&format!(
+                "Country {} is outside the approved territory {}.",
+                country.as_deref().unwrap_or("(missing)"),
+                r.territory
+            )));
+        }
+        matched = Some(i);
+    }
+    Ok(matched)
+}
+
 /// Resolve report dates before any store aggregation. A report spanning a boundary
 /// cannot be prorated because it has no individual transaction dates.
 pub(crate) fn applicable(
@@ -326,41 +373,15 @@ pub(crate) fn applicable(
             .collect());
     }
     let mut stmt = c.conn().prepare(
-        "SELECT DISTINCT r.period_start,r.period_end,s.territory,r.id
+        "SELECT DISTINCT r.period_start,r.period_end,s.territory,r.file_name,s.currency,r.id
         FROM sales s JOIN sales_reports r ON s.report_id=r.id
         WHERE s.release_id=? AND s.currency=? AND s.royalty_period_id=?",
     )?;
     let mut rows = stmt.query(params![release, currency, period])?;
     let mut selected = BTreeMap::new();
     while let Some(row) = rows.next()? {
-        let start: String = row.get(0)?;
-        let end: String = row.get(1)?;
-        let country: Option<String> = row.get(2)?;
-        if db::valid_date(&start).is_none() || db::valid_date(&end).is_none() || start > end {
-            return Err(invalid("Invalid report dates."));
-        }
-        let mut matched = None;
-        for (i, r) in history.iter().enumerate() {
-            if end < r.start || start >= r.until {
-                continue;
-            }
-            if start < r.start || end >= r.until || matched.is_some() {
-                return Err(invalid("Supply separate reports for each contract term."));
-            }
-            if currency != r.currency
-                || (r.territory != "Worldwide"
-                    && !r
-                        .territory
-                        .split_whitespace()
-                        .any(|t| country.as_ref().is_some_and(|v| t.eq_ignore_ascii_case(v))))
-            {
-                return Err(invalid(
-                    "Report currency or country is outside the approved terms.",
-                ));
-            }
-            matched = Some(i);
-        }
-        selected.insert(row.get::<_, String>(3)?, matched);
+        let matched = report_terms(&history, release, row)?;
+        selected.insert(row.get::<_, String>(5)?, matched);
     }
     // A late report and a current report can land in the same statement.
     // Partition only the affected payee so an unrelated share never rounds twice.

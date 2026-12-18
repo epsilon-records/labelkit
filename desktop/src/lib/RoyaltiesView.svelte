@@ -275,7 +275,14 @@
 			<button
 				class="btn"
 				type="button"
-				onclick={run(async () => onok(`${await royalties.rematch()} row(s) matched.`))}
+				onclick={run(async () => {
+					const { matched, blocked, first_conflict } = await royalties.rematch();
+					if (blocked)
+						onerror(
+							`${matched} matched. ${blocked} left unmatched. ${first_conflict} Check the catalogue before matching again.`
+						);
+					else onok(`${matched} row(s) matched.`);
+				})}
 			>
 				Match again
 			</button>
