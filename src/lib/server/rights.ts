@@ -525,6 +525,25 @@ export async function grantConsent(db: Database, ctx: EditCtx, input: unknown) {
 				.where(and(eq(recordings.orgId, ctx.orgId), eq(recordings.id, c.recordingId)));
 			if (!rec) throw new EditError({ recordingId: 'Unknown recording' });
 		}
+		if (c.purpose === 'voice' || c.purpose === 'generation') {
+			const [agreement] = c.agreementId
+				? await tx
+						.select({ id: agreements.id })
+						.from(agreements)
+						.where(
+							and(
+								eq(agreements.id, c.agreementId),
+								eq(agreements.orgId, ctx.orgId),
+								sql`app.signed_consent_agreement(${ctx.orgId}::uuid,${c.partyId}::uuid,${agreements.id})`
+							)
+						)
+						.for('share')
+				: [];
+			if (!agreement)
+				throw new EditError({
+					agreementId: 'Choose an active worldwide agreement signed by this artist.'
+				});
+		}
 		const [created] = await tx
 			.insert(consents)
 			.values({ orgId: ctx.orgId, ...c })

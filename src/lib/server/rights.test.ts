@@ -229,6 +229,36 @@ describe('rights and contracts', () => {
 	});
 
 	describe('authorize()', () => {
+		async function signed(partyId: string) {
+			const agreement = await as(rightsAdmin, (tx) =>
+				createAgreement(tx, ctx(rightsAdmin), {
+					labelId,
+					counterpartyId: partyId,
+					kind: 'recording',
+					title: 'Test consent',
+					status: 'active',
+					signedOn: '2019-01-01'
+				})
+			);
+			return agreement.id;
+		}
+		it.each(['voice', 'generation'])(
+			'rejects missing and wrong-party agreements for %s',
+			async (purpose) => {
+				for (const agreementId of ['', await signed(emy)]) {
+					await expect(
+						as(rightsAdmin, (tx) =>
+							grantConsent(tx, ctx(rightsAdmin), {
+								partyId: vexo,
+								purpose,
+								agreementId,
+								grantedOn: '2026-01-01'
+							})
+						)
+					).rejects.toBeInstanceOf(EditError);
+				}
+			}
+		);
 		it('allows analysis once ownership is complete and the label holds a share', async () => {
 			const d = await as(catalogManager, (tx) => authorize(tx, orgId, neonSun, 'analysis'));
 			expect(d).toMatchObject({ allowed: true, reasons: [] });
@@ -241,7 +271,7 @@ describe('rights and contracts', () => {
 			);
 			expect(before.reasons).toEqual(['consent_missing']);
 
-			const consent = await as(rightsAdmin, (tx) =>
+			const consent = await as(rightsAdmin, async (tx) =>
 				grantConsent(tx, ctx(rightsAdmin), {
 					partyId: vexo,
 					purpose: 'stem_separation',
@@ -261,18 +291,20 @@ describe('rights and contracts', () => {
 			expect(none.basis).toMatchObject({ missing_consent: [vexo] });
 
 			// Consent from someone not credited on the recording doesn't count.
-			await as(rightsAdmin, (tx) =>
+			await as(rightsAdmin, async (tx) =>
 				grantConsent(tx, ctx(rightsAdmin), {
 					partyId: emy,
+					agreementId: await signed(emy),
 					purpose: 'voice',
 					grantedOn: '2026-01-01'
 				})
 			);
 			expect((await as(owner, (tx) => authorize(tx, orgId, neonSun, 'voice'))).allowed).toBe(false);
 
-			const c = await as(rightsAdmin, (tx) =>
+			const c = await as(rightsAdmin, async (tx) =>
 				grantConsent(tx, ctx(rightsAdmin), {
 					partyId: vexo,
+					agreementId: await signed(vexo),
 					purpose: 'voice',
 					recordingId: neonSun,
 					grantedOn: '2026-01-01'
@@ -289,18 +321,20 @@ describe('rights and contracts', () => {
 				.select({ id: recordings.id })
 				.from(recordings)
 				.where(eq(recordings.isrc, 'ZZAA12510453'));
-			await as(rightsAdmin, (tx) =>
+			await as(rightsAdmin, async (tx) =>
 				grantConsent(tx, ctx(rightsAdmin), {
 					partyId: vexo,
+					agreementId: await signed(vexo),
 					purpose: 'generation',
 					recordingId: rec,
 					grantedOn: '2020-01-01',
 					expiresOn: '2020-12-31'
 				})
 			);
-			await as(rightsAdmin, (tx) =>
+			await as(rightsAdmin, async (tx) =>
 				grantConsent(tx, ctx(rightsAdmin), {
 					partyId: vexo,
+					agreementId: await signed(vexo),
 					purpose: 'generation',
 					recordingId: rec,
 					grantedOn: '2999-01-01'

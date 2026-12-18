@@ -1093,8 +1093,8 @@ export const audiokitJobs = pgTable(
 		check(
 			'audiokit_jobs_submitted_complete',
 			// A job that never reached AudioKit (e.g. its label has no client, EPSILON-135) may still
-			// fail terminally; every other non-queued job has been submitted.
-			sql`${t.status} IN ('queued', 'failed') OR (${t.providerJobId} IS NOT NULL AND ${t.submittedAt} IS NOT NULL)`
+			// fail or be canceled before submission.
+			sql`${t.status} IN ('queued', 'failed', 'canceled') OR (${t.providerJobId} IS NOT NULL AND ${t.submittedAt} IS NOT NULL)`
 		),
 		check(
 			'audiokit_jobs_finished_complete',

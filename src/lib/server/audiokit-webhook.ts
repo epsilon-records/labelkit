@@ -57,6 +57,7 @@ export async function applyWebhook(
 			const [job] = await tx
 				.select({
 					id: audiokitJobs.id,
+					status: audiokitJobs.status,
 					providerJobId: audiokitJobs.providerJobId,
 					orgId: audiokitJobs.orgId,
 					clientId: audiokitJobs.clientId
@@ -82,6 +83,8 @@ export async function applyWebhook(
 
 			await tx.insert(webhookEvents).values({ eventId: event_id, eventType, jobId: ermsJobId });
 
+			// Record a late event for deduplication but never resurrect a withdrawn job.
+			if (job.status === 'canceled') return { status: 200, body: { received: true } };
 			switch (eventType) {
 				case 'job.succeeded':
 					await tx

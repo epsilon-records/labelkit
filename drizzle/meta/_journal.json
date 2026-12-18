@@ -386,6 +386,13 @@
       "when": 1797610439675,
       "tag": "0054_proposal_decisions",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797611831346,
+      "tag": "0055_consent_enforcement",
+      "breakpoints": true
     }
   ]
 }
