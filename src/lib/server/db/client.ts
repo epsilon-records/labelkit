@@ -3,6 +3,7 @@ import { DATABASE_URL } from '$app/env/private';
 import { createDb, declareParams, schema } from './index';
 
 let instance: ReturnType<typeof createDb> | undefined;
+let authEmailDatabase: ReturnType<typeof createDb> | undefined;
 let signInDatabase: ReturnType<typeof createDb> | undefined;
 
 /** Lazily created so `vite build` never opens a connection. */
@@ -17,11 +18,15 @@ export function db() {
  * has no signed-in user, so it cannot run as labelkit_app, and it never gets the owner connection.
  */
 export function authEmailRunner(): Scoped {
-	return (fn) =>
-		db().transaction(async (tx) => {
+	// Limited invitations hold a catalogue connection while Auth calls back into
+	// this hook. The hook must still make progress if every such connection is busy.
+	return (fn) => {
+		authEmailDatabase ??= createDb(DATABASE_URL, { max: 2 });
+		return authEmailDatabase.transaction(async (tx) => {
 			await setAuthEmailRole(tx);
 			return fn(tx);
 		});
+	};
 }
 
 // Separate small pool: no catalogue workload can queue anonymous metrics behind product queries.

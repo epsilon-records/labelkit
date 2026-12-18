@@ -104,15 +104,19 @@ export function supabaseAuthAdmin(client: SupabaseClient): AuthAdmin {
 let instance: AuthAdmin | null | undefined;
 
 /** The admin client, or null when this deploy has no secret key (invites are then off). */
-export function authAdmin(): AuthAdmin | null {
-	if (instance === undefined) {
-		instance = SUPABASE_SECRET_KEY
-			? supabaseAuthAdmin(
-					createClient(PUBLIC_SUPABASE_URL, SUPABASE_SECRET_KEY, {
-						auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false }
-					})
-				)
-			: null;
-	}
-	return instance;
+export function authAdmin(signal?: AbortSignal): AuthAdmin | null {
+	// Never cache a request's deadline on the shared account lookup client.
+	if (!signal && instance !== undefined) return instance;
+	const admin = SUPABASE_SECRET_KEY
+		? supabaseAuthAdmin(
+				createClient(PUBLIC_SUPABASE_URL, SUPABASE_SECRET_KEY, {
+					global: signal
+						? { fetch: (input, init) => fetch(input, { ...init, signal }) }
+						: undefined,
+					auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false }
+				})
+			)
+		: null;
+	if (!signal) instance = admin;
+	return admin;
 }

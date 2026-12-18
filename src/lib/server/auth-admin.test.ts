@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { InviteRefused, supabaseAuthAdmin } from './auth-admin';
+import { authAdmin, InviteRefused, supabaseAuthAdmin } from './auth-admin';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_SUPABASE_URL: 'https://example.supabase.co' }));
-vi.mock('$app/env/private', () => ({ SUPABASE_SECRET_KEY: undefined }));
+vi.mock('$app/env/private', () => ({ SUPABASE_SECRET_KEY: 'test-secret' }));
 
 function fake(admin: Record<string, unknown>) {
 	return {
@@ -124,4 +124,28 @@ describe('Auth admin (invites)', () => {
 		expect(out.get('a')).toEqual({ email: 'a@example.test', lastSignInAt: '2026-01-01' });
 		expect(out.get('b')).toEqual({ email: 'b@example.test', lastSignInAt: null });
 	});
+});
+
+it('keeps the limited invite deadline on both Auth requests and off the shared client', async () => {
+	const controller = new AbortController();
+	const shared = authAdmin();
+	const limited = authAdmin(controller.signal);
+	const request = vi
+		.fn()
+		.mockResolvedValueOnce(Response.json({ users: [] }))
+		.mockResolvedValueOnce(Response.json({ id: 'new-user' }));
+	vi.stubGlobal('fetch', request);
+	try {
+		await expect(limited!.invite('new@example.test', 'Label A', 'org-a')).resolves.toEqual({
+			userId: 'new-user',
+			emailed: true
+		});
+		expect(request).toHaveBeenCalledTimes(2);
+		for (const [, init] of request.mock.calls) expect(init.signal).toBe(controller.signal);
+		controller.abort();
+		expect(authAdmin()).toBe(shared);
+		expect(limited).not.toBe(shared);
+	} finally {
+		vi.unstubAllGlobals();
+	}
 });

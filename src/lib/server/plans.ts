@@ -18,6 +18,7 @@ const Limits = z.object({
 	analysisJobsPerMonth: z.number().int().nonnegative()
 });
 const PlanView = z.object({
+	erms_org_id: z.string(),
 	plan: z.enum(['free', 'label']),
 	status: z.string().nullable(),
 	current_period_end: z.string().nullable(),
@@ -70,7 +71,8 @@ export class LabelPlansBilling {
 	async plan(orgId: string): Promise<LabelPlan> {
 		const data = await this.call('GET', `/${encodeURIComponent(orgId)}/plan`);
 		const parsed = z.object({ label_plan: PlanView }).safeParse(data);
-		if (!parsed.success) throw new PlansError(502, 'unexpected_response');
+		if (!parsed.success || parsed.data.label_plan.erms_org_id !== orgId)
+			throw new PlansError(502, 'unexpected_response');
 		return parsed.data.label_plan;
 	}
 
@@ -146,7 +148,7 @@ export function monthStart(now = new Date()): Date {
 export async function lockLimit(
 	tx: Database,
 	orgId: string,
-	limit: 'tracks' | 'analysis'
+	limit: 'tracks' | 'analysis' | 'seats'
 ): Promise<void> {
 	await tx.execute(
 		sql`select pg_advisory_xact_lock(hashtextextended(${`plan-limit:${limit}:${orgId}`}, 0))`
