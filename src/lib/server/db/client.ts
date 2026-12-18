@@ -1,3 +1,4 @@
+import { inviteAccountId } from './invite-account';
 import { countSignInHit } from './signin-limits';
 import { DATABASE_URL } from '$app/env/private';
 import { createDb, declareParams, schema } from './index';
@@ -95,4 +96,23 @@ export async function hitRateLimit(
 		signInDatabase = drizzle(declareParams(pool), { schema });
 	}
 	return countSignInHit(signInDatabase, bucket, maxHits, windowSeconds);
+}
+
+// A limited invite already holds a catalogue connection and a seat lock. Keep this
+// read independent, time-bounded and private. No application role gets Auth grants.
+let invitePool: postgres.Sql | undefined;
+export async function findInviteAccount(email: string): Promise<string | null> {
+	invitePool ??= postgres(DATABASE_URL, {
+		max: 2,
+		prepare: false,
+		connect_timeout: 1,
+		queue_timeout: 1,
+		connection: { statement_timeout: 1000, lock_timeout: 500 }
+	});
+	try {
+		return await inviteAccountId(invitePool, email);
+	} catch {
+		// Driver errors may contain the bound address.
+		throw new Error('Invitation account lookup failed');
+	}
 }
