@@ -21,10 +21,9 @@ function run(snapshot = completeErnFixture(), context: unknown = testContext) {
 	);
 	if (result.xml && process.env.ERN_FIXTURE_DIR) {
 		mkdirSync(process.env.ERN_FIXTURE_DIR, { recursive: true });
-		writeFileSync(
-			join(process.env.ERN_FIXTURE_DIR, `mapping-${String(++output).padStart(3, '0')}.xml`),
-			result.xml
-		);
+		const base = join(process.env.ERN_FIXTURE_DIR, `mapping-${String(++output).padStart(3, '0')}`);
+		writeFileSync(`${base}.xml`, result.xml);
+		writeFileSync(`${base}.json`, JSON.stringify(snapshot));
 	}
 	return result;
 }

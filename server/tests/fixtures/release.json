@@ -1,0 +1,82 @@
+{
+	"orgId": "00000000-0000-7000-8000-000000000001",
+	"release": {
+		"id": "00000000-0000-7000-8000-000000000003",
+		"orgId": "00000000-0000-7000-8000-000000000001",
+		"labelId": "00000000-0000-7000-8000-000000000002",
+		"upc": "0123456789012",
+		"catalogNumber": null,
+		"type": "single",
+		"releaseDate": "2026-11-17",
+		"genre": "Test genre",
+		"subgenre": null,
+		"title": "Fixture & <sound>",
+		"versionTitle": "Test version",
+		"metadataLanguage": "en",
+		"parentalWarning": "NotExplicit",
+		"displayArtistName": "Fixture & Company"
+	},
+	"label": {
+		"id": "00000000-0000-7000-8000-000000000002",
+		"orgId": "00000000-0000-7000-8000-000000000001",
+		"name": "Fixture label"
+	},
+	"tracks": [
+		{
+			"orgId": "00000000-0000-7000-8000-000000000001",
+			"releaseId": "00000000-0000-7000-8000-000000000003",
+			"recordingId": "00000000-0000-7000-8000-000000000004",
+			"disc": 1,
+			"position": 1
+		}
+	],
+	"recordings": [
+		{
+			"id": "00000000-0000-7000-8000-000000000004",
+			"orgId": "00000000-0000-7000-8000-000000000001",
+			"isrc": "ZZTST2600001",
+			"durationMs": 1001,
+			"genre": null,
+			"subgenre": null,
+			"recordingType": "MusicalWorkSoundRecording",
+			"title": "Fixture & <sound>",
+			"versionTitle": "Test version",
+			"metadataLanguage": "en",
+			"parentalWarning": "NotExplicit",
+			"displayArtistName": "Fixture & Company"
+		}
+	],
+	"parties": [
+		{
+			"id": "00000000-0000-7000-8000-000000000005",
+			"orgId": "00000000-0000-7000-8000-000000000001",
+			"displayName": "Fixture & Company"
+		}
+	],
+	"credits": [
+		{
+			"id": "00000000-0000-7000-8000-000000000006",
+			"orgId": "00000000-0000-7000-8000-000000000001",
+			"releaseId": "00000000-0000-7000-8000-000000000003",
+			"recordingId": null,
+			"partyId": "00000000-0000-7000-8000-000000000005",
+			"role": "main",
+			"position": 0,
+			"approvedAt": "2026-11-17T00:00:00Z"
+		},
+		{
+			"id": "00000000-0000-7000-8000-000000000007",
+			"orgId": "00000000-0000-7000-8000-000000000001",
+			"releaseId": null,
+			"recordingId": "00000000-0000-7000-8000-000000000004",
+			"partyId": "00000000-0000-7000-8000-000000000005",
+			"role": "main",
+			"position": 0,
+			"approvedAt": "2026-11-17T00:00:00Z"
+		}
+	],
+	"workLinks": [],
+	"works": [],
+	"writers": [],
+	"rights": []
+}

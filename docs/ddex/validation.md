@@ -31,3 +31,17 @@ python3 scripts/validate-ern.py --xml-dir /tmp/labelkit-ern-fixtures --schema-di
 ```
 
 Use fresh output directories for each run. Generated XML and downloaded schemas must remain outside the checkout. All valid fixtures carry TestMessage and the not-for-delivery warning. Structural XSD validity does not establish partner acceptance, registration, licensing or commercial rights. Missing durable catalogue facts still block live downloads; this validation does not supply defaults or resolve those gaps.
+
+## Rust delivery queue
+
+The server takes a trusted, single-tenant snapshot matching the metadata-only TypeScript fixture. Deserialize it as `labelkit_server::ern::Snapshot`. Supply the authenticated tenant separately to `Snapshot::generate`, or use `DurableQueue::enqueue_test_release` with a tenant-bound queue. Read approvals and identifiers from trusted catalogue data. The queue derives the release ID from the snapshot, generates once before enqueue and persists the resulting TestMessage with the version. Retries reuse that submission. An uncertain outcome still requires independent reconciliation.
+
+This path only covers new releases with fake partners. It rejects unsupported rights, writer shares, deal terms and unknown fields. It supplies no assets, partner transport or catalogue reader. The XML renderer adapts the desktop exporter without linking the desktop runtime. Contributor roles use the XSD-required nested `Value` as in the desktop exporter.
+
+The mapping test writes synthetic JSON alongside each successful XML fixture. Between the two commands above, run the following to include the server output in schema validation.
+
+```sh
+ERN_FIXTURE_DIR=/tmp/labelkit-ern-fixtures cargo test --manifest-path server/Cargo.toml --locked --test ern
+```
+
+CI also compares the parsed TypeScript and Rust messages, ignoring formatting whitespace between elements. The standalone Rust tests use a copy of `completeErnFixture()` in `server/tests/fixtures/release.json`.

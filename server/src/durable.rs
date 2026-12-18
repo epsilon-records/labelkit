@@ -9,6 +9,8 @@ use postgres::{Client, Transaction, types::Json};
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
     #[error(transparent)]
+    Metadata(#[from] ern::Invalid),
+    #[error(transparent)]
     Database(#[from] postgres::Error),
     #[error(transparent)]
     Enqueue(#[from] EnqueueError),
@@ -61,6 +63,32 @@ fn save(tx: &mut Transaction<'_>, job: &Job) -> Result<(), StorageError> {
 }
 
 impl DurableQueue {
+    /// Freeze the validated TestMessage before entering the normal enqueue
+    /// path. Retries read the stored submission, never the current catalogue.
+    /// For development with fake partners only. No asset package or deals.
+    pub fn enqueue_test_release(
+        &mut self,
+        snapshot: &ern::Snapshot,
+        header: &ern::Header<'_>,
+        version: u32,
+        stores: Vec<StoreId>,
+        now: SystemTime,
+    ) -> Result<JobId, StorageError> {
+        let ern_xml = snapshot.generate(&self.tenant, header)?;
+        self.enqueue(
+            Delivery {
+                tenant_id: self.tenant.clone(),
+                release_id: snapshot.release_id().into(),
+                version,
+                action: Action::NewRelease,
+                stores,
+                ern_xml,
+                assets: vec![],
+            },
+            now,
+        )
+    }
+
     pub fn new(db: Client, tenant: String, policy: RetryPolicy) -> Self {
         Self { db, tenant, policy }
     }
