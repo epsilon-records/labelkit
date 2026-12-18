@@ -74,6 +74,18 @@ it('captures only committed matching changes and fences retries, rotation and ex
 		await run();
 		expect(await client`select id from outbound.deliveries where state='failed'`).toHaveLength(1);
 		expect(post).toHaveBeenCalledTimes(2);
+
+		// The attempt budget is independent of the wall-clock deadline. A final
+		// redirect must be recorded as failed, even on a newly queued event.
+		await db.insert(parties).values({ ...artist, matchKey: 'fourth' });
+		await client`update outbound.deliveries set attempts=11 where state='pending'`;
+		post.mockResolvedValueOnce(302);
+		await run();
+		expect(
+			await client`select state,status_code from outbound.deliveries where attempts=12`
+		).toMatchObject([{ state: 'failed', status_code: 302 }]);
+		await run();
+		expect(post).toHaveBeenCalledTimes(3);
 	} finally {
 		await worker`reset role`;
 		worker.release();
