@@ -218,12 +218,14 @@
 	}
 
 	async function approve(p: PromotePost) {
+		const { id, updated_at } = p;
+		const reviewedOrg = orgId;
 		const account = accountFor(p.account_id);
 		const where = account
 			? `${platformName(account.platform)} (@${account.handle})`
 			: 'the account';
 		const ok = await ask(
-			`Post to ${where} on ${euDateTime(p.scheduled_at)}?\n\n${p.caption.slice(0, 300)}`,
+			`Post this ${p.kind} to ${where} on ${euDateTime(p.scheduled_at)}?\n\n${p.caption}`,
 			{
 				title: 'Approve this post',
 				kind: 'info',
@@ -231,9 +233,9 @@
 				cancelLabel: 'Not yet'
 			}
 		);
-		if (!ok) return;
+		if (!ok || orgId !== reviewedOrg) return;
 		try {
-			await promote.approve(p.id);
+			await promote.approve(id, updated_at);
 			onok(`Approved. It posts on ${euDateTime(p.scheduled_at)}.`);
 		} catch (e) {
 			onerror(String(e));

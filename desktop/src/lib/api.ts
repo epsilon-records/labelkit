@@ -397,6 +397,7 @@ export type PromoteAccount = {
 
 export type PromotePost = {
 	id: string;
+	updated_at: string;
 	account_id: string;
 	kind: PostKind;
 	caption: string;
@@ -431,7 +432,7 @@ export const promote = {
 		invoke<void>('promote_connect', { orgId, platform }),
 	upload: (orgId: string, path: string) => invoke<string>('promote_upload', { orgId, path }),
 	save: (draft: PostDraft) => invoke<string>('promote_save', { draft }),
-	approve: (id: string) => invoke<void>('promote_approve', { id }),
+	approve: (id: string, updatedAt: string) => invoke<void>('promote_approve', { id, updatedAt }),
 	cancel: (id: string) => invoke<void>('promote_cancel', { id })
 };
 

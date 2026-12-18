@@ -1621,8 +1621,8 @@ const promoteSeed = (claim) => [
 	`INSERT INTO promote_accounts (id, org_id, platform, external_id, handle, connected_by) VALUES
 		('${PROMO.accA}', '${IDS.orgA}', 'instagram', 'ig-a', 'label_a', '${IDS.u1}'),
 		('${PROMO.accB}', '${IDS.orgB}', 'tiktok', 'tt-b', 'label_b', '${IDS.u2}')`,
-	`INSERT INTO promote_posts (id, org_id, account_id, kind, caption, media_path, scheduled_at, created_by)
-		VALUES ('${PROMO.postA}', '${IDS.orgA}', '${PROMO.accA}', 'reel', 'out now', '${IDS.orgA}/${PROMO.file}.mp4', now(), '${IDS.u1}')`,
+	`INSERT INTO promote_posts (id, org_id, account_id, kind, caption, media_path, scheduled_at, created_by, updated_at)
+		VALUES ('${PROMO.postA}', '${IDS.orgA}', '${PROMO.accA}', 'reel', 'out now', '${IDS.orgA}/${PROMO.file}.mp4', now(), '${IDS.u1}', '2026-01-01T10:00:00.123456Z')`,
 	`SELECT set_config('role', 'authenticated', true), set_config('request.jwt.claim.sub', '${claim}', true)`
 ];
 /** @type {(name: string, claim: string, probe: string, expect: string, extra?: object) => unknown} */
@@ -1728,6 +1728,26 @@ promo(
 	}
 );
 promo('a viewer cannot approve', IDS.u4, `SELECT promote_approve_post('${PROMO.postA}')`, 'error', {
+	errorCode: '42501'
+});
+const approveReviewed = `SELECT promote_approve_reviewed_post('${PROMO.postA}', '2026-01-01T10:00:00.123456Z')`;
+const editReviewed = `SELECT promote_save_post('${PROMO.postA}', '${IDS.orgA}', '${PROMO.accA}', 'reel', 'edited', '${IDS.orgA}/${PROMO.file}.mp4', now(), NULL)`;
+promo('an edit invalidates an open approval dialog', IDS.u1, approveReviewed, 'error', {
+	setup: [...promoteSeed(IDS.u1), editReviewed],
+	errorCode: '55000'
+});
+promo(
+	'editing an approved post requires fresh approval',
+	IDS.u1,
+	`SELECT count(*) FROM promote_posts WHERE id = '${PROMO.postA}' AND status = 'draft'
+		AND approved_at IS NULL AND approved_by IS NULL AND caption = 'edited'`,
+	'1',
+	{ setup: [...promoteSeed(IDS.u1), approveReviewed, editReviewed] }
+);
+promo('a viewer cannot approve a reviewed draft', IDS.u4, approveReviewed, 'error', {
+	errorCode: '42501'
+});
+promo('another label cannot approve a reviewed draft', IDS.u2, approveReviewed, 'error', {
 	errorCode: '42501'
 });
 promo('tokens are out of reach', IDS.u1, countAs('promote_tokens'), 'error', {

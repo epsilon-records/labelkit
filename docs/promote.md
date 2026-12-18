@@ -45,6 +45,11 @@ local time seven days before release, on release day and seven days after.
 Saving one draft uploads only its chosen media. Each post still needs its own
 approval in Promote. If a save result is uncertain, check Promote before retrying.
 
+The desktop approval dialog passes the original `updated_at` string to
+`promote_approve_reviewed_post` (migration 0052). The server locks the post
+and rejects stale confirmations. Editing after approval clears the approval.
+Earlier desktop versions still use the original ID-only approval function.
+
 ## Platform limits (checked 13 Dec 2026)
 
 - Instagram: the account must be a professional (Business or Creator) account. Images must be JPEG.

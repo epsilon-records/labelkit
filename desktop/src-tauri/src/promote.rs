@@ -34,6 +34,7 @@ pub struct PromoteAccount {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromotePost {
     pub id: String,
+    pub updated_at: String,
     pub account_id: String,
     pub kind: String,
     pub caption: String,
@@ -216,7 +217,7 @@ pub async fn promote_state(org_id: String) -> CmdResult<PromoteState> {
         .await?;
     let posts = api
         .get(&format!(
-            "/rest/v1/promote_posts?select=id,account_id,kind,caption,media_path,release_ref,scheduled_at,status,attempts,last_error,permalink,published_at,pending_ref&org_id=eq.{org_id}&order=scheduled_at.desc&limit=200"
+            "/rest/v1/promote_posts?select=id,updated_at,account_id,kind,caption,media_path,release_ref,scheduled_at,status,attempts,last_error,permalink,published_at,pending_ref&org_id=eq.{org_id}&order=scheduled_at.desc&limit=200"
         ))
         .await?;
     Ok(PromoteState {
@@ -403,11 +404,14 @@ pub async fn promote_save(draft: PostDraft) -> CmdResult<String> {
 }
 
 #[tauri::command]
-pub async fn promote_approve(id: String) -> CmdResult<()> {
+pub async fn promote_approve(id: String, updated_at: String) -> CmdResult<()> {
     check_id(&id)?;
     Api::new()
         .await?
-        .rpc("promote_approve_post", json!({ "p_id": id }))
+        .rpc(
+            "promote_approve_reviewed_post",
+            json!({ "p_id": id, "p_updated_at": updated_at }),
+        )
         .await
         .map(|_| ())
 }
