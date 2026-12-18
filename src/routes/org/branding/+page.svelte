@@ -358,6 +358,37 @@
 			</div>
 		{/if}
 	</section>
+	<section class="stack" aria-labelledby="sender-title">
+		<h2 id="sender-title" class="h2">Sign-in sender preview</h2>
+		<p class="soft">
+			This preview checks the address format only. It doesn’t verify the domain, activate a sender,
+			save changes or send email. Your current sender stays the same.
+		</p>
+		<form method="POST" action="?/previewSender" class="stack" use:enhance={submit}>
+			<input type="hidden" name="orgId" value={data.orgId} />
+			<Field.Field class="max-w-[480px]">
+				<Field.Label for="sender-domain">Sender domain</Field.Label>
+				<Input
+					id="sender-domain"
+					name="senderDomain"
+					placeholder="auth.yourlabel.com"
+					required
+					maxlength={253}
+					value={form && 'senderPreview' in form ? form.senderPreview : ''}
+					aria-invalid={form && 'senderError' in form ? true : undefined}
+					aria-describedby="sender-result"
+				/>
+			</Field.Field>
+			<div><Button type="submit">Preview address</Button></div>
+			<div id="sender-result" role="status" class="wrap-anywhere">
+				{#if form && 'senderError' in form}
+					{form.senderError}
+				{:else if form && 'senderPreview' in form}
+					Preview only · no-reply@{form.senderPreview}
+				{/if}
+			</div>
+		</form>
+	</section>
 </div>
 
 <style>

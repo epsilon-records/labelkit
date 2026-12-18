@@ -1,4 +1,5 @@
 import { error, fail, redirect } from '@sveltejs/kit';
+import { senderDomain } from '#lib/server/auth-email/sender-settings.js';
 import { clearBrandCache } from '#lib/server/branding.js';
 import {
 	BrandingError,
@@ -81,6 +82,19 @@ const domainFail = (e: unknown) => {
 };
 
 export const actions: Actions = {
+	previewSender: async ({ request, locals }) => {
+		const m = requireScope(locals, 'roles:manage');
+		const form = await request.formData();
+		if (form.get('orgId') !== m.orgId)
+			return fail(409, { senderError: 'The active label changed. Reload before previewing.' });
+		const input = form.get('senderDomain');
+		const domain = typeof input === 'string' && senderDomain(input);
+		if (!domain)
+			return fail(400, {
+				senderError: 'Enter your own domain without an email address, URL or path.'
+			});
+		return { senderPreview: domain };
+	},
 	save: async ({ request, locals }) => {
 		const m = requireScope(locals, 'roles:manage');
 		const form = await request.formData();
