@@ -38,6 +38,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - run: node --experimental-strip-types --test campaign.unit.mjs
       - run: pnpm build
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

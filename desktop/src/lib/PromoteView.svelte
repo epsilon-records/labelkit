@@ -3,6 +3,7 @@
 	// own Instagram and TikTok by LabelKit's server at the time set (knowledge labelkit 0070).
 	import { ask, open } from '@tauri-apps/plugin-dialog';
 	import { onDestroy, onMount } from 'svelte';
+	import Campaign from './Campaign.svelte';
 	import {
 		api,
 		euDateTime,
@@ -291,7 +292,18 @@
 		<header class="head">
 			<h2>Promote</h2>
 			{#if labels.length > 1}
-				<select bind:value={orgId} onchange={load} aria-label="Label">
+				<select
+					value={orgId}
+					disabled={saving}
+					onchange={(e) => {
+						orgId = e.currentTarget.value;
+						draft = null;
+						accounts = [];
+						posts = [];
+						void load();
+					}}
+					aria-label="Label"
+				>
 					{#each labels as l (l.org_id)}<option value={l.org_id}>{l.name}</option>{/each}
 				</select>
 			{:else}
@@ -340,6 +352,12 @@
 				</div>
 			{/each}
 		</section>
+
+		{#if label && canWrite && labels.filter((l) => l.name === label.name).length === 1}
+			{#key orgId}
+				<Campaign {label} {releases} {accounts} refresh={load} />
+			{/key}
+		{/if}
 
 		{#if posts.length === 0}
 			<p class="muted">No posts yet.</p>

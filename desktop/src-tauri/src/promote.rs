@@ -280,8 +280,73 @@ pub async fn promote_upload(org_id: String, path: String) -> CmdResult<String> {
     if size > MAX_MEDIA_BYTES {
         return Err("That file is over 512 MB.".into());
     }
-    let object = media_object(&org_id, path)?;
     let bytes = tokio_read(path).await?;
+    upload(&org_id, path, content_type, bytes).await
+}
+
+/// Read only an attached catalogue asset, never a path supplied by the webview.
+#[tauri::command]
+pub async fn campaign_asset(
+    state: tauri::State<'_, crate::AppState>,
+    release: String,
+    asset: String,
+) -> CmdResult<tauri::ipc::Response> {
+    let detail = crate::with(&state, |cat| cat.release_detail(&release))?;
+    let file = detail
+        .assets
+        .into_iter()
+        .find(|a| a.id == asset)
+        .ok_or("Missing release asset.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Read;
+        if file.bytes <= 0 || file.bytes > 256 * 1024 * 1024 {
+            return Err("Campaign files must be between 1 byte and 256 MB.".to_string());
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(file.path)
+            .map_err(crate::err)?
+            .take(file.bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(crate::err)?;
+        if bytes.len() != file.bytes as usize {
+            return Err("File changed. Attach it again.".to_string());
+        }
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(crate::err)?
+}
+
+#[tauri::command]
+pub async fn campaign_upload(request: tauri::ipc::Request<'_>) -> CmdResult<String> {
+    let org = request
+        .headers()
+        .get("x-org")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("Missing label.")?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected media.".into());
+    };
+    if bytes.is_empty() || bytes.len() as u64 > MAX_MEDIA_BYTES {
+        return Err("Invalid media size.".into());
+    }
+    let path = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Path::new("still.jpg")
+    } else if bytes.get(4..8) == Some(b"ftyp") {
+        Path::new("clip.mp4")
+    } else {
+        return Err("Expected JPEG or MP4.".into());
+    };
+    upload(org, path, media_type(path).unwrap().0, bytes.clone()).await
+}
+
+async fn upload(
+    org_id: &str,
+    path: &Path,
+    content_type: &str,
+    bytes: Vec<u8>,
+) -> CmdResult<String> {
+    let object = media_object(org_id, path)?;
     let api = Api::new().await?;
     api.send(
         api.req(
