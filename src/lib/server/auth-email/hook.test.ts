@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handleSendEmailHook, HOOK_BUDGET_MS, type HookConfig } from './hook';
+import { inviterProof } from './inviter';
 import { hookKey, signHook } from './signature';
 import { randomHookSecret } from './test-secrets';
 
@@ -140,6 +141,33 @@ describe('Send Email hook', () => {
 		expect(mail.body.html).toContain(
 			'https://labelkit.co/auth/confirm?token_hash=pkce_test-token-hash'
 		);
+	});
+
+	it('binds the inviting account to the recipient and label and keeps it out of sign-in, subject and logs', async () => {
+		const email = 'owner@example.test';
+		const metadata = {
+			invited_org_id: OTHER,
+			invited_by_email: email,
+			invited_by_proof: inviterProof(SECRET, 'staff@example.test', OTHER, email)
+		};
+		const t = setup();
+		expect((await t.run(signed(payload('invite', metadata)))).status).toBe(200);
+		const body = t.sent()[0].body;
+		for (const copy of [body.html, body.text]) expect(copy).toContain('Inviting account: ' + email);
+		expect(JSON.stringify([body.subject, t.logs])).not.toContain(email);
+		for (const altered of [
+			{ invited_by_email: 'other@example.test' },
+			{ invited_org_id: EPSILON },
+			{ invited_by_proof: undefined },
+			{ invited_by_proof: inviterProof(SECRET, 'different@example.test', OTHER, email) }
+		]) {
+			expect((await t.run(signed(payload('invite', { ...metadata, ...altered })))).status).toBe(
+				400
+			);
+		}
+		expect(t.sent()).toHaveLength(1);
+		await t.run(signed(payload('magiclink', metadata)));
+		expect(JSON.stringify(t.sent()[1].body)).not.toContain(email);
 	});
 
 	it('Epsilon and another org: a sign-in link comes from auth.epsilonrecords.com', async () => {

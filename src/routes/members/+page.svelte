@@ -140,7 +140,7 @@
 		{#if data.invitesOn}
 			<p class="soft" style="margin: 0">
 				Add them to {data.orgName} with the chosen role. They can use their invitation or sign in, then
-				select this label. A new email is not guaranteed.
+				select this label. Any invitation email will show your confirmed account email address.
 			</p>
 			<Field.Group class="gap-2.5">
 				<Field.Field orientation="responsive">

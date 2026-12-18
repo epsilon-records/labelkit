@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { countSignInHit } from '#lib/server/db/signin-limits.js';
 import { memberships, orgs } from '#lib/server/db/schema.js';
 import { asUser, scopedTo } from '#lib/server/db/scoped.js';
 import { createTestDb } from '#lib/server/test-db.js';
@@ -28,16 +29,21 @@ describe('members page: invite action', () => {
 	let orgA: string;
 	let orgB: string;
 
+	const hitRateLimit = vi.fn((bucket: string, max: number, seconds: number) =>
+		countSignInHit(db, bucket, max, seconds, false)
+	);
 	const locals = (userId: string, orgId: string, orgName: string) =>
 		({
 			user: { id: userId },
 			membership: { orgId, orgName, role: 'owner' },
+			hitRateLimit,
 			findInviteAccount: async () => null,
 			db: scopedTo(db, userId)
 		}) as never;
 
 	beforeEach(async () => {
 		invite.mockReset();
+		hitRateLimit.mockClear();
 		({ db } = await createTestDb());
 		[{ id: orgA }] = await db.insert(orgs).values({ name: 'Label A', slug: 'a' }).returning();
 		[{ id: orgB }] = await db.insert(orgs).values({ name: 'Label B', slug: 'b' }).returning();
@@ -70,12 +76,76 @@ describe('members page: invite action', () => {
 			locals: locals(ownerA, orgA, 'Label A')
 		} as never);
 		expect(out).toMatchObject({ ok: true, result: { outcome: 'added' } });
-		expect(invite).toHaveBeenCalledWith('new@example.test', 'Label A', orgA, expect.any(Function));
+		expect(invite).toHaveBeenCalledWith(
+			'new@example.test',
+			'Label A',
+			orgA,
+			ownerA,
+			expect.any(Function)
+		);
 		const rows = await db.select().from(memberships);
 		expect(rows.find((r) => r.userId === newcomer)).toMatchObject({
 			orgId: orgA,
 			role: 'rights_admin'
 		});
+	});
+
+	it('shares the database allowance across owners racing for hit 20 while another label stays independent', async () => {
+		await db.insert(memberships).values({ orgId: orgA, userId: ownerB, role: 'owner' });
+		for (let i = 0; i < 19; i++)
+			expect(await countSignInHit(db, `invite:${orgA}`, 20, 86400, false)).toBe(0);
+		invite.mockResolvedValue({ userId: newcomer, emailed: true });
+		const submit = (owner: string, org: string) =>
+			actions.invite({
+				request: form({
+					email: 'new@example.test',
+					role: 'viewer',
+					invited_by_email: 'forged@example.test',
+					orgId: orgB
+				}),
+				locals: locals(owner, org, 'Label')
+			} as never);
+		const results = await Promise.all([submit(ownerA, orgA), submit(ownerB, orgA)]);
+		expect(results).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ ok: true }),
+				expect.objectContaining({
+					status: 429,
+					data: expect.objectContaining({
+						errors: { form: expect.stringContaining('Try again in') }
+					})
+				})
+			])
+		);
+		expect(invite).toHaveBeenCalledOnce();
+		expect(invite.mock.calls[0][3]).toBe(results[0] && 'ok' in results[0] ? ownerA : ownerB);
+		await expect(submit(ownerA, orgA)).resolves.toMatchObject({ status: 429 });
+		await expect(submit(ownerB, orgB)).resolves.toMatchObject({ ok: true });
+		expect(invite).toHaveBeenCalledTimes(2);
+	});
+
+	it('keeps the last hit spent after an Auth failure', async () => {
+		for (let i = 0; i < 19; i++) await countSignInHit(db, `invite:${orgA}`, 20, 86400, false);
+		invite.mockRejectedValueOnce(new Error('Auth unavailable'));
+		const submit = () =>
+			actions.invite({
+				request: form({ email: 'new@example.test', role: 'viewer' }),
+				locals: locals(ownerA, orgA, 'Label A')
+			} as never);
+		await expect(submit()).rejects.toThrow('Auth unavailable');
+		await expect(submit()).resolves.toMatchObject({ status: 429 });
+		expect(invite).toHaveBeenCalledOnce();
+	});
+
+	it('fails closed without disclosing a counter error', async () => {
+		hitRateLimit.mockRejectedValueOnce(new Error('private database details'));
+		const result = await actions.invite({
+			request: form({ email: 'new@example.test', role: 'viewer' }),
+			locals: locals(ownerA, orgA, 'Label A')
+		} as never);
+		expect(result).toMatchObject({ status: 503 });
+		expect(JSON.stringify(result)).not.toContain('private database details');
+		expect(invite).not.toHaveBeenCalled();
 	});
 
 	it('adds a pending account to a second label and grants only verified membership access', async () => {
@@ -140,6 +210,7 @@ describe('members page: invite action', () => {
 			} as never)
 		).rejects.toMatchObject({ status: 403 });
 		expect(invite).not.toHaveBeenCalled();
+		expect(hitRateLimit).not.toHaveBeenCalled();
 		expect((await db.select().from(memberships)).length).toBe(2);
 	});
 

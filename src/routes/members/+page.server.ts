@@ -3,6 +3,7 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { authAdmin, InviteRefused, type MemberAccount } from '#lib/server/auth-admin.js';
 import type { Scoped } from '#lib/server/db/scoped.js';
 import { editAction, formFields } from '#lib/server/form.js';
+import { formatWait, REQUEST_LIMITS } from '#lib/server/request-limits.js';
 import { requireScope } from '#lib/server/guard.js';
 import { countMembers, LIMIT_MESSAGES, limitsFor, lockLimit } from '#lib/server/plans.js';
 import { plansConfig } from '#lib/server/plans-env.js';
@@ -105,14 +106,46 @@ export const actions: Actions = {
 
 			const lookup = locals.findInviteAccount;
 			if (!lookup) error(403, 'Only an owner of this label can invite members.');
+			// This path adds memberships directly, bypassing the org_invitations trigger.
+			// Commit to its same bucket before lookup or mail, even if a later write rolls back.
+			let wait;
+			try {
+				wait = await locals.hitRateLimit(
+					`invite:${m.orgId}`,
+					REQUEST_LIMITS.invite_per_label_per_day,
+					24 * 3600
+				);
+			} catch {
+				return fail(503, {
+					action: 'invite',
+					ok: false as const,
+					errors: { form: 'Could not check the invitation limit. Try again in a minute.' },
+					values: f
+				});
+			}
+			if (wait > 0)
+				return fail(429, {
+					action: 'invite',
+					ok: false as const,
+					errors: {
+						form: `This label has reached its invitation limit. Try again in ${formatWait(wait)}.`
+					},
+					values: f
+				});
 			let invited;
 			try {
-				invited = await admin.invite(parsed.data.email, m.orgName, m.orgId, async (email) => {
-					signal?.throwIfAborted();
-					const id = await lookup(email);
-					signal?.throwIfAborted();
-					return id;
-				});
+				invited = await admin.invite(
+					parsed.data.email,
+					m.orgName,
+					m.orgId,
+					ctx.actor.id,
+					async (email) => {
+						signal?.throwIfAborted();
+						const id = await lookup(email);
+						signal?.throwIfAborted();
+						return id;
+					}
+				);
 			} catch (e) {
 				if (signal?.aborted) {
 					return fail(503, {

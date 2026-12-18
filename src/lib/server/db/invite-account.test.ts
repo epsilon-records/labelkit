@@ -8,9 +8,16 @@ import { inviteAccountId } from './invite-account';
 function invitation(address: string, lookup: (email: string) => Promise<string | null>) {
 	const inviteUserByEmail = vi.fn();
 	const admin = supabaseAuthAdmin({
-		auth: { admin: { inviteUserByEmail } }
+		auth: {
+			admin: {
+				inviteUserByEmail,
+				getUserById: async (id: string) => ({
+					data: { user: { id, email: 'owner@example.test', email_confirmed_at: '2026-01-01' } }
+				})
+			}
+		}
 	} as unknown as SupabaseClient);
-	const result = admin.invite(address, 'Label A', 'org-a', lookup);
+	const result = admin.invite(address, 'Label A', 'org-a', 'owner', lookup);
 	return { result, inviteUserByEmail };
 }
 

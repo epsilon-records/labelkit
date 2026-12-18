@@ -39,6 +39,7 @@ export type HookEmailData = {
 };
 
 export type RenderContext = {
+	inviter?: string | null;
 	sender: Sender;
 	user: HookUser;
 	email: HookEmailData;
@@ -158,6 +159,7 @@ export function render(ctx: RenderContext): Message[] {
 
 	switch (type) {
 		case 'invite': {
+			const attribution = ctx.inviter ? [`Inviting account: ${ctx.inviter}`] : [];
 			if (sender.branded) {
 				// Branded (EPSILON-146): the sender is the inviting label itself, so the copy names it
 				// once and names no product.
@@ -168,6 +170,7 @@ export function render(ctx: RenderContext): Message[] {
 						{
 							heading: `You're invited to ${product}`,
 							paragraphs: [
+								...attribution,
 								`${product} has invited you to join. Use the link to accept and sign in.`
 							],
 							link: {
@@ -187,6 +190,7 @@ export function render(ctx: RenderContext): Message[] {
 					{
 						heading: `You're invited to ${org ?? 'a label'} on ${product}`,
 						paragraphs: [
+							...attribution,
 							`${org ?? 'A label'} uses ${product} for its catalogue, rights and releases, and has invited you to join.`
 						],
 						link: {

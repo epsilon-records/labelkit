@@ -140,7 +140,13 @@ describe('member management (EPSILON-87)', () => {
 				users.push(user);
 				return { data: { user }, error: null };
 			});
-			const admin = { inviteUserByEmail };
+			const hitRateLimit = vi.fn<App.Locals['hitRateLimit']>(async () => 0);
+			const admin = {
+				inviteUserByEmail,
+				getUserById: async (id: string) => ({
+					data: { user: { id, email: 'owner@example.test', email_confirmed_at: '2026-01-01' } }
+				})
+			};
 			const findInviteAccount = vi.fn(
 				async (email: string) => users.find((user) => user.email === email)?.id ?? null
 			);
@@ -154,6 +160,7 @@ describe('member management (EPSILON-87)', () => {
 				actions.invite({
 					locals: {
 						user: { id: owner },
+						hitRateLimit: hitRateLimit as App.Locals['hitRateLimit'],
 						membership: { role: 'owner', orgId, orgName: orgId },
 						findInviteAccount: findInviteAccount as App.Locals['findInviteAccount'],
 						db: scopedTo(tx, owner)
@@ -182,6 +189,7 @@ describe('member management (EPSILON-87)', () => {
 			expect(await membersOf(orgA)).toHaveLength(3);
 			expect(await auditOf(orgA)).toHaveLength(1);
 			expect(findInviteAccount).toHaveBeenCalledExactlyOnceWith(first);
+			expect(hitRateLimit).toHaveBeenCalledExactlyOnceWith(`invite:${orgA}`, 20, 86400);
 			// A second label can reuse the pending account without resending the first invitation.
 			await expect(invite(db, first, orgB, ownerB)).resolves.toMatchObject({
 				ok: true,
@@ -189,7 +197,11 @@ describe('member management (EPSILON-87)', () => {
 			});
 			expect(await membersOf(orgB)).toHaveLength(2);
 			expect(inviteUserByEmail).toHaveBeenCalledExactlyOnceWith(first, {
-				data: { invited_org_name: orgA, invited_org_id: orgA }
+				data: expect.objectContaining({
+					invited_org_name: orgA,
+					invited_org_id: orgA,
+					invited_by_email: 'owner@example.test'
+				})
 			});
 		});
 

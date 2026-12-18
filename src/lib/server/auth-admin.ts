@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { PUBLIC_SUPABASE_URL } from '$app/env/public';
-import { SUPABASE_SECRET_KEY } from '$app/env/private';
+import { inviterProof } from './auth-email/inviter';
+import { SEND_EMAIL_HOOK_SECRET, SUPABASE_SECRET_KEY } from '$app/env/private';
 
 /**
  * The one place ERMS holds Supabase's secret (service-role) key: the Auth admin API, for member
@@ -34,6 +35,7 @@ export interface AuthAdmin {
 		email: string,
 		orgName: string,
 		orgId: string,
+		inviterId: string,
 		findByEmail: NonNullable<App.Locals['findInviteAccount']>
 	): Promise<InviteResult>;
 	accounts(userIds: string[]): Promise<Map<string, MemberAccount>>;
@@ -46,16 +48,29 @@ export function supabaseAuthAdmin(client: SupabaseClient): AuthAdmin {
 	const admin = client.auth.admin;
 
 	return {
-		async invite(rawEmail, orgName, orgId, findByEmail) {
+		async invite(rawEmail, orgName, orgId, inviterId, findByEmail) {
 			const email = rawEmail.trim().toLowerCase();
-			// Supabase resends to pending users with their STORED metadata, ignoring new
-			// invite data. Reuse every existing account before invoking the email endpoint,
-			// preserving the first invitation and never overwriting shared account metadata.
+			// Label-domain sessions carry only an ID. Resolve the same confirmed address
+			// for every session, before branching on whether the recipient exists.
+			const actor = await admin.getUserById(inviterId);
+			const owner = actor.data?.user;
+			if (actor.error || owner?.id !== inviterId || !owner.email_confirmed_at || !owner.email) {
+				throw new InviteRefused('Could not verify your account email. Sign in again and retry.');
+			}
+			// Supabase resends to pending users with their stored metadata. Reuse every
+			// existing account without resending or overwriting shared account metadata.
 			const existing = await findByEmail(email);
 			if (existing) return { userId: existing, emailed: false };
 			const { data, error } = await admin.inviteUserByEmail(email, {
 				// The org id lets the Send Email hook pick the inviting org's sender (EPSILON-147).
-				data: { invited_org_name: orgName, invited_org_id: orgId }
+				data: {
+					invited_org_name: orgName,
+					invited_org_id: orgId,
+					invited_by_email: owner.email,
+					...(SEND_EMAIL_HOOK_SECRET
+						? { invited_by_proof: inviterProof(SEND_EMAIL_HOOK_SECRET, email, orgId, owner.email) }
+						: {})
+				}
 			});
 			if (!error && data.user) return { userId: data.user.id, emailed: true };
 
