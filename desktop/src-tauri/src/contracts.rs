@@ -45,16 +45,24 @@ pub async fn contract_save(
 use crate::err;
 use labelkit_core::contracts::signing::{self, Review};
 use std::io::Write;
+use tauri_plugin_dialog::DialogExt;
+
+fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::File::create_new(path)?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
 
 // Separate from the portable catalogue and the OS login name.
 fn installation(state: &AppState) -> CmdResult<String> {
     let path = state.path.with_file_name("contract-installation");
-    match std::fs::File::create_new(&path) {
-        Ok(mut f) => {
-            let id = uuid::Uuid::now_v7().to_string();
-            f.write_all(id.as_bytes()).map_err(err)?;
-            Ok(id)
-        }
+    let id = uuid::Uuid::now_v7().to_string();
+    match write_new(&path, id.as_bytes()) {
+        Ok(()) => Ok(id),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             let value = std::fs::read_to_string(path).map_err(err)?;
             Ok(uuid::Uuid::parse_str(&value).map_err(err)?.to_string())
@@ -73,7 +81,6 @@ pub async fn contract_review(
 ) -> CmdResult<serde_json::Value> {
     auth::with_local_user(|user| {
         let mut pending = state.signing.lock().map_err(err)?;
-        pending.0 = None;
         let device = installation(&state)?;
         let review: Review = with(&state, |c| {
             signing::review(c, user, &label, &release, &digest, &name, &device)
@@ -97,8 +104,8 @@ pub async fn contract_sign(
     token: String,
     consent: bool,
 ) -> CmdResult<Version> {
-    let mut pending = std::mem::take(&mut *state.signing.lock().map_err(err)?);
     auth::with_local_user(|user| {
+        let mut pending = state.signing.lock().map_err(err)?;
         let device = installation(&state)?;
         if pending
             .0
@@ -114,18 +121,39 @@ pub async fn contract_sign(
 
 #[tauri::command]
 pub async fn contract_export(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     label: String,
     release: String,
     digest: String,
-    path: String,
-) -> CmdResult<()> {
+) -> CmdResult<Option<String>> {
+    // Never accept a destination from IPC or hold the session lock across a dialog.
+    let owner = auth::with_local_user(|user| {
+        with(&state, |c| {
+            signing::export(c, user, &label, &release, &digest)
+        })?;
+        Ok(user.to_owned())
+    })
+    .await?;
+    let Some(destination) = app
+        .dialog()
+        .file()
+        .set_file_name(format!("contract-{:.12}.pdf", digest))
+        .add_filter("PDF", &["pdf"])
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = destination.into_path().map_err(err)?;
     auth::with_local_user(|user| {
+        if user != owner {
+            return Err("The owner account changed. Choose the export again.".into());
+        }
         let bytes = with(&state, |c| {
             signing::export(c, user, &label, &release, &digest)
         })?;
-        let mut file = std::fs::File::create_new(path).map_err(err)?;
-        file.write_all(&bytes).map_err(err)
+        write_new(&path, &bytes).map_err(err)?;
+        Ok(Some(path.display().to_string()))
     })
     .await
 }

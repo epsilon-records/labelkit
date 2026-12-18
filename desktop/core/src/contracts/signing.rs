@@ -154,8 +154,8 @@ impl Pending {
         let stale = || invalid("Review again and explicitly consent before signing.");
         let review = self
             .0
-            .take()
-            .filter(|r| consent && r.token == token && r.account == user)
+            .take_if(|r| r.token == token && r.account == user)
+            .filter(|_| consent)
             .ok_or_else(stale)?;
         let tx = c.conn().unchecked_transaction()?;
         let mut v = current(
@@ -293,6 +293,9 @@ pub fn verify(
     digest: &str,
     file: &[u8],
 ) -> Result<bool> {
+    if file.len() > 32 * 1024 * 1024 {
+        return Err(invalid("Choose a PDF up to 32 MiB."));
+    }
     let stored = export(c, user, label, release, digest)?;
     Ok(file == stored)
 }

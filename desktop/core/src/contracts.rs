@@ -622,13 +622,14 @@ mod tests {
         let token = pending.0.as_ref().unwrap().token.clone();
         pending.cancel(&token);
         assert!(pending.sign(&c, "owner", &token, true).is_err());
-        for (actor, consent) in [("owner", false), ("stranger", true)] {
-            let rev = start();
-            let token = rev.token.clone();
-            let mut pending = Pending(Some(rev));
-            assert!(pending.sign(&c, actor, &token, consent).is_err());
-            assert!(pending.sign(&c, "owner", &token, true).is_err());
-        }
+        let rev = start();
+        let token = rev.token.clone();
+        let mut pending = Pending(Some(rev));
+        assert!(pending.sign(&c, "stranger", &token, true).is_err());
+        assert!(pending.sign(&c, "owner", "unrelated", true).is_err());
+        assert_eq!(pending.0.as_ref().unwrap().token, token);
+        assert!(pending.sign(&c, "owner", &token, false).is_err());
+        assert!(pending.sign(&c, "owner", &token, true).is_err());
         let rev = start();
         let token = rev.token.clone();
         c.update_release(&r, "title", Some("Changed")).unwrap();
@@ -671,6 +672,8 @@ mod tests {
         let s = &signed.signatures[0];
         assert_eq!(s.content_digest, d);
         let digest = &s.pdf_digest;
+        let oversized = vec![0; 32 * 1024 * 1024 + 1];
+        assert!(verify(&c, "owner", &l, &r, digest, &oversized).is_err());
         let mut pdf = export(&c, "owner", &l, &r, digest).unwrap();
         let parsed = printpdf::PdfDocument::parse(&pdf, &Default::default(), &mut vec![]).unwrap();
         let text = parsed.extract_text().concat().join("");

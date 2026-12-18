@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { save } from '@tauri-apps/plugin-dialog';
 	import { onDestroy } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
 	let { label, release }: { label: string; release: string } = $props();
@@ -67,14 +66,8 @@
 				if (closed) await invoke('contract_cancel', { token: result.token });
 				else review = result;
 			} else if (action === 'export') {
-				const path = await save({
-					defaultPath: 'contract-' + digest.slice(0, 12) + '.pdf',
-					filters: [{ name: 'PDF', extensions: ['pdf'] }]
-				});
-				if (path && !closed) {
-					await invoke('contract_export', { ...scope, path });
-					notice = 'Saved PDF to ' + path;
-				}
+				const path = await invoke<string | null>('contract_export', scope);
+				if (path) notice = 'Saved PDF to ' + path;
 			} else if (action === 'verify' && file) {
 				if (file.size > 32 * 1024 * 1024) throw new Error('Choose a PDF up to 32 MiB.');
 				const ok = await invoke<boolean>('contract_verify', {
@@ -101,6 +94,15 @@
 			}
 		} catch (e) {
 			error = String(e);
+			if (action === 'export' || action === 'verify') {
+				// Keep unsaved input on file errors, but close the editor if access changed.
+				try {
+					await invoke('contract_history', { label, release });
+					return;
+				} catch (accessError) {
+					error = String(accessError);
+				}
+			}
 			review = null;
 			consent = false;
 			name = '';
