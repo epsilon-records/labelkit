@@ -13,6 +13,7 @@ it.each([320, 1280])('previews edits and stages a reset at %i px', async (width)
 	await page.viewport(width, 1050);
 	render(Branding, {
 		data: {
+			onboarding: true,
 			orgId: 'a',
 			orgName: 'Epsilon Records',
 			name: 'Epsilon Records',
@@ -22,6 +23,9 @@ it.each([320, 1280])('previews edits and stages a reset at %i px', async (width)
 		},
 		form: null
 	} as unknown as PageProps);
+	const next = screen.getByRole('button', { name: 'Continue to import' }) as HTMLButtonElement;
+	expect(next.form?.getAttribute('action')).toBe('/onboarding');
+	expect(new FormData(next.form!, next).get('orgId')).toBe('a');
 	const preview = screen.getByRole('region', { name: 'Portal preview' });
 	const input = screen.getByLabelText('Portal logo and tab icon') as HTMLInputElement;
 	const canvas = document.createElement('canvas');

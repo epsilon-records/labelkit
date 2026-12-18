@@ -11,36 +11,15 @@
 		viewer: 'Viewer'
 	};
 
-	// First steps that match what this role can actually do.
 	const tips = $derived(
-		data.role === 'owner' || data.role === 'catalog_manager'
+		data.role === 'catalog_manager'
 			? [
-					{
-						href: '/import',
-						label: 'Import your catalogue',
-						note: 'bring in a SymphonicMS export'
-					},
-					{ href: '/recordings', label: 'Browse recordings', note: 'check the import landed' },
-					// Only owners hold roles:manage, so only they get the invite step.
-					...(data.role === 'owner'
-						? [
-								{
-									href: '/members',
-									label: 'Invite your team',
-									note: 'add members and set their roles'
-								}
-							]
-						: [])
+					'Import a DDEX ERN file or a SymphonicMS inventory export.',
+					'Review your recordings after import.'
 				]
 			: data.role === 'rights_admin'
-				? [
-						{ href: '/rights', label: 'Review rights', note: 'agreements and shares' },
-						{ href: '/releases', label: 'Browse releases', note: 'see what is in the catalogue' }
-					]
-				: [
-						{ href: '/releases', label: 'Browse releases', note: 'everything your label has' },
-						{ href: '/artists', label: 'Browse artists', note: 'the people on your records' }
-					]
+				? ['Review agreements and shares under Rights.', 'Browse the releases in your catalogue.']
+				: ['Browse releases in your catalogue.', 'Explore the artists on your records.']
 	);
 </script>
 
@@ -53,21 +32,53 @@
 		</p>
 	</section>
 
-	<section class="stack" style="max-width: 640px">
-		<h2 class="h2">Start here</h2>
-		<ul class="stack" style="list-style: none; padding: 0; margin: 0; gap: 10px">
-			{#each tips as tip (tip.href)}
-				<li>
-					<a href={tip.href}>{tip.label}</a>
-					<span class="muted"> — {tip.note}</span>
-				</li>
-			{/each}
-		</ul>
-	</section>
-
 	<form method="POST" class="stack" style="max-width: 640px">
-		<div>
-			<button class="btn primary">Got it, take me in</button>
-		</div>
+		<input type="hidden" name="orgId" value={data.orgId} />
+		{#if data.role === 'owner'}
+			<h2 class="h2">Set up your label</h2>
+			<ol class="stack">
+				<li>
+					<strong>Brand your portal</strong>
+					<p class="soft">Preview your display name, colour and logo before saving.</p>
+					<a class="btn primary" href="/org/branding">Review branding</a>
+				</li>
+				<li>
+					<strong>Import your catalogue</strong>
+					<p class="soft">
+						Start with a dry run of a DDEX ERN file, a ZIP of messages or a SymphonicMS inventory
+						CSV. Review changes before applying them.
+					</p>
+					<button class="btn" name="next" value="import">Go straight to import</button>
+				</li>
+			</ol>
+			<div><button class="btn">Finish setup for now</button></div>
+		{:else}
+			<h2 class="h2">Start here</h2>
+			<ul class="stack">
+				{#each tips as tip (tip)}<li>{tip}</li>{/each}
+			</ul>
+			<div><button class="btn primary">Got it, take me in</button></div>
+		{/if}
 	</form>
 </div>
+
+<style>
+	.container {
+		overflow-wrap: anywhere;
+	}
+	ol,
+	ul {
+		padding-inline-start: 1.5rem;
+	}
+	ol {
+		list-style: decimal;
+	}
+	ul {
+		list-style: disc;
+	}
+	.btn {
+		max-width: 100%;
+		white-space: normal;
+		height: auto;
+	}
+</style>
