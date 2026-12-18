@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import type { PageProps } from './$types';
 
-	let { data }: PageProps = $props();
+	let { data, form }: PageProps = $props();
 	const show = (v: unknown) =>
 		v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v);
 	const when = (d: Date) => {
@@ -22,10 +22,12 @@
 		</div>
 	</section>
 	<p class="soft">
-		Changes proposed to {data.orgName}'s catalogue, with what each would change. Nothing here has
-		been applied. Accepting and rejecting arrive in a later step.
+		Changes proposed to {data.orgName}'s catalogue, with what each would change. Only accepted
+		changes update the catalogue.
 	</p>
 
+	{#if form?.ok}<p role="status">Proposal {form.result}.</p>
+	{:else if form}<p role="alert">{Object.values(form.errors).join(' ')}</p>{/if}
 	{#if data.proposals.length === 0}
 		<p class="soft">No proposed changes are waiting.</p>
 	{:else}
@@ -36,7 +38,7 @@
 					<span>{p.risk === 'sensitive' ? 'Needs a person' : 'Low risk'}</span>
 				</div>
 				<p class="soft">
-					Proposed by {WHO[p.proposedByKind]} on {when(p.createdAt)} UTC.
+					Proposed by {WHO[p.proposedByKind]} ({p.proposedBy}) on {when(p.createdAt)} UTC.
 					{#if p.reason}{p.reason}{/if}
 				</p>
 				<div class="table-wrap">
@@ -51,6 +53,16 @@
 						</tbody>
 					</table>
 				</div>
+				{#if !p.supported}<p class="soft">This change cannot be applied from the inbox.</p>{/if}
+				{#if data.canDecide}
+					<form class="btn-group" method="POST" action="?/decide">
+						<input type="hidden" name="id" value={p.id} />
+						{#if p.supported}<button class="btn" name="decision" value="accepted">
+								Accept
+							</button>{/if}
+						<button class="btn" name="decision" value="rejected">Reject</button>
+					</form>
+				{/if}
 			</section>
 		{/each}
 	{/if}

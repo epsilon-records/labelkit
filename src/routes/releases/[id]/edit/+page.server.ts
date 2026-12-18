@@ -1,3 +1,4 @@
+import { proposeReleaseTitle } from '#lib/server/proposals.js';
 import { requireRemovalConfirmation } from '#lib/server/removal-confirmation.js';
 import { error, redirect } from '@sveltejs/kit';
 import { getRelease, listLabels } from '#lib/server/catalog.js';
@@ -25,6 +26,16 @@ const ctxFor = (locals: App.Locals, scope: 'catalog:write' | 'metadata:approve')
 };
 
 export const actions: Actions = {
+	propose: async ({ request, locals, params }) => {
+		if (!locals.user || locals.apiKey) error(403, 'Sign in to propose a title.');
+		const ctx = ctxFor(locals, 'catalog:write');
+		const f = await formFields(request);
+		const result = await editAction('propose', f, () =>
+			locals.db((tx) => proposeReleaseTitle(tx, ctx, params.id, f))
+		);
+		if ('ok' in result && result.ok) redirect(303, '/inbox');
+		return result;
+	},
 	save: async ({ request, locals, params }) => {
 		const ctx = ctxFor(locals, 'catalog:write');
 		const f = await formFields(request);
