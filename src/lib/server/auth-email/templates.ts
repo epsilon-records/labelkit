@@ -109,9 +109,15 @@ function compose(to: string, subject: string, body: Body, footer: string): Messa
 const IGNORE = "If you weren't expecting this, you can ignore this email.";
 const NOT_YOU = "If this wasn't you, tell your label's owner.";
 
+// Label names are owner-controlled. Keep them on one line so they cannot
+// introduce a second account attribution in the subject or plain-text body.
+function inviteLabel(name: string) {
+	return name.replace(/[\s\p{Bidi_Control}]+/gu, ' ').trim();
+}
+
 function invitedOrgName(user: HookUser): string | null {
 	const name = user.user_metadata?.invited_org_name;
-	return typeof name === 'string' && name.trim() ? name.trim() : null;
+	return typeof name === 'string' ? inviteLabel(name) || null : null;
 }
 
 const NOTICES: Record<string, (ctx: RenderContext) => { subject: string; line: string }> = {
@@ -161,17 +167,18 @@ export function render(ctx: RenderContext): Message[] {
 		case 'invite': {
 			const attribution = ctx.inviter ? [`Inviting account: ${ctx.inviter}`] : [];
 			if (sender.branded) {
+				const label = inviteLabel(product);
 				// Branded (EPSILON-146): the sender is the inviting label itself, so the copy names it
 				// once and names no product.
 				return [
 					compose(
 						user.email,
-						`You're invited to ${product}`,
+						`You're invited to ${label}`,
 						{
-							heading: `You're invited to ${product}`,
+							heading: `You're invited to ${label}`,
 							paragraphs: [
 								...attribution,
-								`${product} has invited you to join. Use the link to accept and sign in.`
+								`${label} has invited you to join. Use the link to accept and sign in.`
 							],
 							link: {
 								href: inviteUrl(ctx.siteUrl, email.token_hash),

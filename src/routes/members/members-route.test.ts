@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { countSignInHit } from '#lib/server/db/signin-limits.js';
-import { memberships, orgs } from '#lib/server/db/schema.js';
+import { memberships, orgInvitations, orgs } from '#lib/server/db/schema.js';
 import { asUser, scopedTo } from '#lib/server/db/scoped.js';
 import { createTestDb } from '#lib/server/test-db.js';
 
@@ -92,8 +92,18 @@ describe('members page: invite action', () => {
 
 	it('shares the database allowance across owners racing for hit 20 while another label stays independent', async () => {
 		await db.insert(memberships).values({ orgId: orgA, userId: ownerB, role: 'owner' });
-		for (let i = 0; i < 19; i++)
-			expect(await countSignInHit(db, `invite:${orgA}`, 20, 86400, false)).toBe(0);
+		// Spend the first 19 through the RLS-protected invitation trigger. The
+		// direct membership path must compete for the same final slot.
+		await asUser(db, ownerA, (tx) =>
+			tx.insert(orgInvitations).values(
+				Array.from({ length: 19 }, () => ({
+					orgId: orgA,
+					userId: crypto.randomUUID(),
+					role: 'viewer' as const,
+					invitedBy: ownerA
+				}))
+			)
+		);
 		invite.mockResolvedValue({ userId: newcomer, emailed: true });
 		const submit = (owner: string, org: string) =>
 			actions.invite({
@@ -195,6 +205,7 @@ describe('members page: invite action', () => {
 	it('uses generic success copy without promising a new email or disclosing an account', () => {
 		const page = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 		expect(page).toContain('Member added:');
+		expect(page).toContain('Any invitation email will show your confirmed account email address.');
 		expect(page).toContain('use their invitation or sign in');
 		expect(page).not.toContain('already has an ERMS account');
 		expect(page).not.toContain('invited.emailed');
