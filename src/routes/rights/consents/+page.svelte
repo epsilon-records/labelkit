@@ -74,9 +74,9 @@
 		</div>
 	</section>
 	<p class="soft">
-		Voice and generation need consent from every main artist on a recording. Stem separation and
-		mastering need it when your labels don't own the whole master. A consent with no recording
-		covers every recording that credits the person.
+		Voice, generation, stem separation and mastering need consent from every main artist. For voice
+		and generation, link an active worldwide agreement signed by the artist. Leave the recording
+		blank to cover all their main artist credits.
 	</p>
 
 	{#if data.consents.length}
@@ -116,8 +116,8 @@
 										<form method="POST" action="?/revoke" class="confirm-panel">
 											<input type="hidden" name="consentId" value={c.id} />
 											<p>
-												Revoke {c.party}’s consent for {label(c.purpose).toLowerCase()}? Jobs that
-												need it are refused from now on. Recording it again makes a new consent.
+												Revoke {c.party}’s consent for {label(c.purpose).toLowerCase()}? Unfinished
+												jobs that need it are canceled. Released music stays available.
 											</p>
 											<Button
 												type="submit"

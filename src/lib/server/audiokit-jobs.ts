@@ -3,10 +3,11 @@ import { z } from 'zod';
 import type { ApiErrorCode, Job, Operation } from './audio/contract';
 import { OPERATIONS, PARAMS_SCHEMAS } from './audio/contract';
 import { AudioProviderError } from './audio/provider';
-import type { providerResolver } from './audiokit-clients';
+import { pendingWithdrawal, type providerResolver } from './audiokit-clients';
 import { type Actor, type Database, recordSystemAudit, withAudit } from './audit';
 import { audiokitJobs, masters, recordings, type Role } from './db/schema';
 import { uuidv7 } from './db/uuidv7';
+import { authorize } from './rights';
 import { hasScope } from './rbac';
 import { CREATE_ONCE_HEADERS, type MasterStorage } from './storage/r2';
 
@@ -38,6 +39,22 @@ function assertCanSubmit(ctx: JobsCtx) {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// A new contract operation needs an explicit rights classification before dispatch.
+const gatedPurpose = {
+	probe: null,
+	loudness: null,
+	waveform: null,
+	transcode: null,
+	preview: null,
+	normalize: null,
+	tempo: null,
+	key: null,
+	fingerprint: null,
+	analyze: null,
+	tags: null,
+	stems: 'stem_separation'
+} as const satisfies Record<Operation, string | null>;
 
 // Derived from the contract so a newly supported operation cannot be forgotten here.
 export const QueueJobRequest = z.object({
@@ -104,12 +121,22 @@ export async function queueAudioKitJob(
 		const [master] = await tx
 			.select({ id: masters.id, status: masters.status, recordingId: masters.recordingId })
 			.from(masters)
-			.where(and(eq(masters.id, masterId), eq(masters.recordingId, recordingId)));
+			.where(
+				and(
+					eq(masters.orgId, ctx.orgId),
+					eq(masters.id, masterId),
+					eq(masters.recordingId, recordingId)
+				)
+			);
 		if (!master) throw new JobError(404, 'Master not found');
 		if (master.status !== 'ready') {
 			throw new JobError(409, `Master is ${master.status}, not ready for processing`);
 		}
 
+		const purpose = gatedPurpose[operation];
+		const decision = purpose ? await authorize(tx, ctx.orgId, recordingId, purpose) : null;
+		if (purpose && !decision?.allowed)
+			throw new JobError(403, 'Processing requires current artist consent and master rights.');
 		// Create queued job
 		const id = uuidv7();
 		await tx.insert(audiokitJobs).values({
@@ -120,6 +147,7 @@ export async function queueAudioKitJob(
 			operation,
 			params,
 			status: 'queued',
+			authorizationId: decision?.id,
 			requestedBy: ctx.actor.id
 		});
 
@@ -162,6 +190,22 @@ export async function queueJobForLatestMaster(
 	// Any recording without a ready master answers the same, whether or not it exists.
 	if (!UUID.test(recordingId)) throw new JobError(409, NO_READY_MASTER);
 
+	if (gatedPurpose[operation]) {
+		const [master] = await db
+			.select({ id: masters.id })
+			.from(masters)
+			.where(
+				and(
+					eq(masters.orgId, ctx.orgId),
+					eq(masters.recordingId, recordingId),
+					eq(masters.status, 'ready')
+				)
+			)
+			.orderBy(desc(masters.createdAt))
+			.limit(1);
+		if (!master) throw new JobError(409, NO_READY_MASTER);
+		return queueAudioKitJob(db, ctx, recordingId, master.id, input);
+	}
 	const id = uuidv7();
 	const after = JSON.stringify({ operation, status: 'queued' });
 	const rows = (await db.execute(sql`
@@ -300,6 +344,8 @@ export async function submitQueuedJob(
 			operation: audiokitJobs.operation,
 			params: audiokitJobs.params,
 			status: audiokitJobs.status,
+			authorizationId: audiokitJobs.authorizationId,
+			requestedBy: audiokitJobs.requestedBy,
 			masterKey: masters.objectKey,
 			masterSha256: masters.sha256,
 			masterFileName: masters.fileName
@@ -319,6 +365,14 @@ export async function submitQueuedJob(
 	if (job.status !== 'queued') throw new Error(`Job ${jobId} is ${job.status}, not queued`);
 	if (!job.masterSha256) throw new Error(`Master ${job.masterId} has no sha256`);
 
+	const operation = job.operation as Operation;
+	if (!Object.hasOwn(gatedPurpose, operation)) throw new Error('Unclassified AudioKit operation');
+	const opDef = OPERATIONS[operation];
+	const purpose = gatedPurpose[operation];
+	const authorization =
+		purpose && job.authorizationId ? { decision_id: job.authorizationId, purpose } : undefined;
+	if (Boolean(purpose) !== Boolean(job.authorizationId))
+		throw new Error('Missing or unexpected authorization');
 	// The org comes from the job row, which was written from the signed-in member's membership; it
 	// is never read from a request.
 	// AudioKit idempotency is per client. Never retry a stamped job under a different key.
@@ -337,9 +391,6 @@ export async function submitQueuedJob(
 	}
 	const webhookUrl = webhookUrlFor(webhookBase, clientId);
 
-	const operation = job.operation as Operation;
-	const opDef = OPERATIONS[operation];
-
 	// Issue presigned GET URL for the master (valid for 1 hour)
 	const inputUrl = await storage.presignGet(job.masterKey, 3600);
 
@@ -356,50 +407,76 @@ export async function submitQueuedJob(
 		};
 	}
 
-	// A lock wait or signing may have spent the remaining budget. No POST was
-	// attempted, so return this attempt while retaining the stamp and backoff.
-	if (budget && !budget.canStart()) {
-		await db
-			.update(audiokitJobs)
-			.set({ attempts: claim.attempts - 1 })
-			.where(owned);
-		return { status: 'skipped' };
-	}
+	const masterSha256 = job.masterSha256;
+	const dispatch = async (db: Database): Promise<SubmitOutcome> => {
+		// A lock wait or signing may have spent the remaining budget. No POST was
+		// attempted, so return this attempt while retaining the stamp and backoff.
+		if (budget && !budget.canStart()) {
+			await db
+				.update(audiokitJobs)
+				.set({ attempts: claim.attempts - 1 })
+				.where(owned);
+			return { status: 'skipped' };
+		}
 
-	// Submit to AudioKit
-	let audiokitJob: Job;
-	try {
-		audiokitJob = await audiokit.submit(
-			{
-				job_id: job.id,
-				operation,
-				input: {
-					url: inputUrl,
-					sha256: job.masterSha256,
-					filename: job.masterFileName
+		// Submit to AudioKit
+		let audiokitJob: Job;
+		try {
+			audiokitJob = await audiokit.submit(
+				{
+					job_id: job.id,
+					...(authorization ? { authorization } : {}),
+					operation,
+					input: {
+						url: inputUrl,
+						sha256: masterSha256,
+						filename: job.masterFileName
+					},
+					params: job.params as Record<string, unknown> | null | undefined,
+					outputs: Object.keys(outputsMap).length > 0 ? outputsMap : undefined,
+					webhook: { url: webhookUrl }
 				},
-				params: job.params as Record<string, unknown> | null | undefined,
-				outputs: Object.keys(outputsMap).length > 0 ? outputsMap : undefined,
-				webhook: { url: webhookUrl }
-			},
-			budget?.signal
-		);
-	} catch (err) {
-		const message =
-			err instanceof AudioProviderError && Object.hasOwn(PLAN_REFUSALS, err.code)
-				? PLAN_REFUSALS[err.code]
-				: undefined;
-		if (!message) throw err;
-		const code = (err as AudioProviderError).code;
-		const now = new Date();
-		// Machine write: the terminal status change and its audit row together (decision 0014).
+				budget?.signal
+			);
+		} catch (err) {
+			const message =
+				err instanceof AudioProviderError && Object.hasOwn(PLAN_REFUSALS, err.code)
+					? PLAN_REFUSALS[err.code]
+					: undefined;
+			if (!message) throw err;
+			const code = (err as AudioProviderError).code;
+			const now = new Date();
+			// Machine write: the terminal status change and its audit row together (decision 0014).
+			await db.transaction(async (tx) => {
+				const [updated] = await tx
+					.update(audiokitJobs)
+					.set({
+						status: 'failed',
+						error: { code, message },
+						finishedAt: now
+					})
+					.where(owned)
+					.returning({ id: audiokitJobs.id });
+				if (!updated) throw new Error('AudioKit attempt superseded');
+				await recordSystemAudit(tx, {
+					orgId: job.orgId,
+					entity: 'audiokit_job',
+					entityId: job.id,
+					action: 'refused',
+					after: { status: 'failed', code }
+				});
+			});
+			return { status: 'failed', code };
+		}
+
+		// Store provider_job_id and mark as submitted, with an audit entry (decision 0014).
 		await db.transaction(async (tx) => {
 			const [updated] = await tx
 				.update(audiokitJobs)
 				.set({
-					status: 'failed',
-					error: { code, message },
-					finishedAt: now
+					providerJobId: audiokitJob.provider_job_id,
+					status: 'submitted',
+					submittedAt: new Date()
 				})
 				.where(owned)
 				.returning({ id: audiokitJobs.id });
@@ -408,34 +485,59 @@ export async function submitQueuedJob(
 				orgId: job.orgId,
 				entity: 'audiokit_job',
 				entityId: job.id,
-				action: 'refused',
-				after: { status: 'failed', code }
+				action: 'submit',
+				after: { status: 'submitted', provider_job_id: audiokitJob.provider_job_id }
 			});
 		});
-		return { status: 'failed', code };
-	}
-
-	// Store provider_job_id and mark as submitted, with an audit entry (decision 0014).
-	await db.transaction(async (tx) => {
-		const [updated] = await tx
-			.update(audiokitJobs)
-			.set({
-				providerJobId: audiokitJob.provider_job_id,
-				status: 'submitted',
-				submittedAt: new Date()
-			})
-			.where(owned)
-			.returning({ id: audiokitJobs.id });
-		if (!updated) throw new Error('AudioKit attempt superseded');
-		await recordSystemAudit(tx, {
-			orgId: job.orgId,
-			entity: 'audiokit_job',
-			entityId: job.id,
-			action: 'submit',
-			after: { status: 'submitted', provider_job_id: audiokitJob.provider_job_id }
-		});
+		return { status: 'submitted' };
+	};
+	if (!authorization) return dispatch(db);
+	// Keep the grant locks through the bounded POST and the provider id write.
+	// A withdrawal waiting on us can then cancel the exact remote job.
+	return db.transaction(async (tx) => {
+		const valid = (await tx.execute(sql`
+			select d.id from authorization_decisions d
+			where d.id=${authorization.decision_id}::uuid and d.allowed
+			and d.org_id=${job.orgId}::uuid and d.recording_id=${job.recordingId}::uuid
+			and d.actor_kind='user' and d.actor_id=${job.requestedBy}
+			and d.purpose=${authorization.purpose}::processing_purpose
+			and jsonb_array_length(d.basis->'consents')>0
+			and d.basis->'missing_consent'='[]'::jsonb
+			and d.basis=app.processing_basis(d.org_id,d.recording_id,d.purpose)
+		`)) as unknown as { id: string }[];
+		const [current] = await tx
+			.select({ id: audiokitJobs.id })
+			.from(audiokitJobs)
+			.where(
+				and(
+					owned,
+					eq(audiokitJobs.authorizationId, authorization.decision_id),
+					eq(audiokitJobs.operation, operation),
+					eq(audiokitJobs.clientId, clientId)
+				)
+			)
+			.for('update');
+		if (!current) return { status: 'skipped' } as const;
+		if (!valid.length) {
+			await tx
+				.update(audiokitJobs)
+				.set({
+					status: 'canceled',
+					finishedAt: new Date(),
+					error: { code: 'authorization_invalid' }
+				})
+				.where(owned);
+			await recordSystemAudit(tx, {
+				orgId: job.orgId,
+				entity: 'audiokit_job',
+				entityId: job.id,
+				action: 'authorization_invalid',
+				after: { status: 'canceled' }
+			});
+			return { status: 'skipped' } as const;
+		}
+		return dispatch(tx);
 	});
-	return { status: 'submitted' };
 }
 
 export function webhookUrlFor(base: string, clientId: string) {
@@ -484,11 +586,15 @@ export async function reconcileJobs(
 			providerJobId: audiokitJobs.providerJobId,
 			status: audiokitJobs.status,
 			orgId: audiokitJobs.orgId,
-			clientId: audiokitJobs.clientId
+			clientId: audiokitJobs.clientId,
+			operation: audiokitJobs.operation
 		})
 		.from(audiokitJobs)
 		.where(
-			and(eq(audiokitJobs.status, 'submitted'), lte(audiokitJobs.submittedAt, fiveMinutesAgo))
+			or(
+				and(eq(audiokitJobs.status, 'submitted'), lte(audiokitJobs.submittedAt, fiveMinutesAgo)),
+				pendingWithdrawal
+			)
 		);
 
 	let checked = 0;
@@ -506,6 +612,37 @@ export async function reconcileJobs(
 			// Poll AudioKit for the current job status
 			const audiokitJob = await audiokit.status(job.providerJobId);
 
+			if (job.status === 'canceled') {
+				// An error payload alone is never authority to cancel an arbitrary provider id.
+				const matches = (remote: Job) =>
+					remote.job_id === job.id &&
+					remote.provider_job_id === job.providerJobId &&
+					remote.operation === job.operation;
+				if (!matches(audiokitJob)) continue;
+				const terminal = (remote: Job) =>
+					['succeeded', 'refused', 'failed', 'canceled'].includes(remote.status);
+				const result = terminal(audiokitJob)
+					? audiokitJob
+					: await audiokit.cancel(job.providerJobId);
+				if (!matches(result) || !terminal(result)) continue;
+				await db.transaction(async (tx) => {
+					const [changed] = await tx
+						.update(audiokitJobs)
+						.set({ error: { code: 'consent_withdrawn', cancelPending: false } })
+						.where(and(eq(audiokitJobs.id, job.id), pendingWithdrawal))
+						.returning({ id: audiokitJobs.id });
+					if (!changed) return;
+					await recordSystemAudit(tx, {
+						orgId: job.orgId,
+						entity: 'audiokit_job',
+						entityId: job.id,
+						action: 'withdrawal_reconciled',
+						after: { providerStatus: result.status }
+					});
+					updated++;
+				});
+				continue;
+			}
 			// A `refused` job never ran (AudioKit billing refused its credits): it's recorded as
 			// failed. `awaiting_credit` is still in flight, like `queued`, so it's polled again.
 			const refused = audiokitJob.status === 'refused';
@@ -523,7 +660,7 @@ export async function reconcileJobs(
 				const now = new Date();
 				// Audit the machine write in the same transaction (decision 0014).
 				await db.transaction(async (tx) => {
-					await tx
+					const [changed] = await tx
 						.update(audiokitJobs)
 						.set({
 							status,
@@ -536,7 +673,10 @@ export async function reconcileJobs(
 							finishedAt:
 								refused && audiokitJob.finished_at ? new Date(audiokitJob.finished_at) : now
 						})
-						.where(eq(audiokitJobs.id, job.id));
+						.where(and(eq(audiokitJobs.id, job.id), eq(audiokitJobs.status, 'submitted')))
+						.returning({ id: audiokitJobs.id });
+					if (!changed) return;
+					updated++;
 					await recordSystemAudit(tx, {
 						orgId: job.orgId,
 						entity: 'audiokit_job',
@@ -545,8 +685,6 @@ export async function reconcileJobs(
 						after: { status }
 					});
 				});
-
-				updated++;
 			}
 		} catch {
 			// Log but don't fail the reconciliation for a single job

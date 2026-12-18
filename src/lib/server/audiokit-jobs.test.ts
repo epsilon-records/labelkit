@@ -6,6 +6,7 @@ import { parseKeyRing, seal } from './audiokit-credentials';
 import { providerResolver } from './audiokit-clients';
 import {
 	dueQueuedJobs,
+	reconcileJobs,
 	JobError,
 	NO_READY_MASTER,
 	queueJobForLatestMaster,
@@ -13,6 +14,11 @@ import {
 } from './audiokit-jobs';
 import {
 	audiokitLabelClients,
+	labels,
+	parties,
+	rightsShares,
+	credits,
+	consents,
 	audiokitJobs,
 	auditLog,
 	masters,
@@ -20,6 +26,7 @@ import {
 	orgs,
 	recordings
 } from './db/schema';
+import { revokeConsent } from './rights';
 import { asUser } from './db/scoped';
 import { createR2Storage } from './storage/r2';
 import { createTestDb } from './test-db';
@@ -98,6 +105,7 @@ describe('queueing analysis from the recording page', () => {
 			webhookSecretSealed: seal(ring, 'test-secret', { orgId, clientId, field: 'webhook_secret' })
 		});
 		recordingId = await addRecording(orgId, 'Invented');
+		await allowStems(recordingId);
 		bare = await addRecording(orgId, 'No master yet');
 		older = await addMaster(recordingId, 'ready', new Date(Date.now() - 60_000));
 		newest = await addMaster(recordingId, 'ready', new Date(Date.now() - 1_000));
@@ -135,6 +143,24 @@ describe('queueing analysis from the recording page', () => {
 		]);
 	});
 
+	async function allowStems(rec: string) {
+		const [artist] = await db
+			.insert(parties)
+			.values({ orgId, displayName: 'Test artist', matchKey: randomUUID() })
+			.returning();
+		const [label] = await db.insert(labels).values({ orgId, name: randomUUID() }).returning();
+		await db
+			.insert(credits)
+			.values({ orgId, recordingId: rec, partyId: artist.id, role: 'main', source: 'test' });
+		await db
+			.insert(rightsShares)
+			.values({ orgId, recordingId: rec, holderLabelId: label.id, right: 'master', share: '100' });
+		const [grant] = await db
+			.insert(consents)
+			.values({ orgId, partyId: artist.id, purpose: 'stem_separation', grantedOn: '2020-01-01' })
+			.returning();
+		return grant;
+	}
 	it('stores validated params', async () => {
 		const { jobId } = await asUser(db, manager, (tx) =>
 			queueJobForLatestMaster(tx, ctx(), recordingId, {
@@ -298,6 +324,113 @@ describe('queueing analysis from the recording page', () => {
 		presignGet: async (key: string) => `https://r2.example/get/${key}`,
 		presignPut: async (key: string) => `https://r2.example/put/${key}`
 	};
+
+	async function gatedFixture() {
+		const rec = await addRecording(orgId, randomUUID());
+		await addMaster(rec, 'ready', new Date());
+		const queue = () =>
+			asUser(db, manager, (tx) => queueJobForLatestMaster(tx, ctx(), rec, { operation: 'stems' }));
+		await expect(queue()).rejects.toMatchObject({ status: 403 });
+		const grant = await allowStems(rec);
+		const admin = randomUUID();
+		await db.insert(memberships).values({ orgId, userId: admin, role: 'rights_admin' });
+		const revoke = () =>
+			asUser(db, admin, (tx) =>
+				revokeConsent(tx, { orgId, actor: { kind: 'user', id: admin } }, grant.id)
+			);
+		return { queue, revoke, grant, rec };
+	}
+
+	it('withdrawal during signing blocks the POST, cancels queued jobs and prevents reuse', async () => {
+		const { queue, revoke } = await gatedFixture();
+		const { jobId } = await queue();
+		const { calls, providers } = refusingProviders(new Error('unexpected POST'));
+		const sign = {
+			...storage,
+			presignGet: async (key: string) => {
+				await revoke();
+				return storage.presignGet(key);
+			}
+		};
+		expect(
+			await submitQueuedJob(db, sign as never, providers, jobId, 'https://labelkit.example/x')
+		).toEqual({ status: 'skipped' });
+		expect(calls).toEqual([]);
+		await expect(queue()).rejects.toMatchObject({ status: 403 });
+		const [job] = await db.select().from(audiokitJobs).where(eq(audiokitJobs.id, jobId));
+		expect(job.status).toBe('canceled');
+		expect(job.authorizationId).toBeTruthy();
+		expect(await revoke()).toEqual({ changed: false });
+	});
+
+	it('revalidates every retry against the original artist set', async () => {
+		const { queue, rec } = await gatedFixture();
+		const { jobId } = await queue();
+		const { calls, providers } = refusingProviders(new Error('timeout'));
+		const submit = (now: Date) =>
+			submitQueuedJob(db, storage as never, providers, jobId, 'https://labelkit.example/x', now);
+		await expect(submit(new Date())).rejects.toThrow('timeout');
+		const [other] = await db
+			.insert(parties)
+			.values({ orgId, displayName: 'Another artist', matchKey: randomUUID() })
+			.returning();
+		await db
+			.insert(credits)
+			.values({
+				orgId,
+				recordingId: rec,
+				partyId: other.id,
+				role: 'main',
+				source: 'test',
+				position: 1
+			});
+		expect(await submit(new Date(Date.now() + 61000))).toEqual({ status: 'skipped' });
+		expect(calls).toEqual([jobId]);
+	});
+
+	it('sends only the scoped reference, cancels through the original client and retains audit history', async () => {
+		const { queue, revoke } = await gatedFixture();
+		const { jobId } = await queue();
+		const [job] = await db.select().from(audiokitJobs).where(eq(audiokitJobs.id, jobId));
+		const remote = {
+			job_id: jobId,
+			provider_job_id: randomUUID(),
+			operation: 'stems',
+			status: 'running'
+		};
+		const canceled: string[] = [];
+		const provider = {
+			submit: async (req: { authorization: unknown }) => {
+				expect(req.authorization).toEqual({
+					decision_id: job.authorizationId,
+					purpose: 'stem_separation'
+				});
+				return remote;
+			},
+			status: async () => remote,
+			cancel: async (id: string) => {
+				canceled.push(id);
+				return { ...remote, status: 'canceled' };
+			}
+		} as unknown as AudioProvider;
+		const providers = providerResolver(
+			db,
+			{ baseUrl: 'https://api.example', credentialsKey },
+			() => provider
+		);
+		await submitQueuedJob(db, storage as never, providers, jobId, 'https://labelkit.example/x');
+		await revoke();
+		await reconcileJobs(db, providers);
+		await reconcileJobs(db, providers);
+		expect(canceled).toEqual([remote.provider_job_id]);
+		const history = await db.select().from(auditLog).where(eq(auditLog.entityId, jobId));
+		expect(history.map((row) => row.action).sort()).toEqual([
+			'consent_withdrawn',
+			'queue',
+			'submit',
+			'withdrawal_reconciled'
+		]);
+	});
 
 	it.each([
 		['job_allowance_exhausted', 'probe', 'job allowance'],
