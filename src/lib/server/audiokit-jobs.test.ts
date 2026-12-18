@@ -374,16 +374,14 @@ describe('queueing analysis from the recording page', () => {
 			.insert(parties)
 			.values({ orgId, displayName: 'Another artist', matchKey: randomUUID() })
 			.returning();
-		await db
-			.insert(credits)
-			.values({
-				orgId,
-				recordingId: rec,
-				partyId: other.id,
-				role: 'main',
-				source: 'test',
-				position: 1
-			});
+		await db.insert(credits).values({
+			orgId,
+			recordingId: rec,
+			partyId: other.id,
+			role: 'main',
+			source: 'test',
+			position: 1
+		});
 		expect(await submit(new Date(Date.now() + 61000))).toEqual({ status: 'skipped' });
 		expect(calls).toEqual([jobId]);
 	});
