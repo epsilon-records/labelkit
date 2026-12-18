@@ -553,7 +553,17 @@ URLs, project IDs or configuration objects from the caller.
    Authorization and X-Domain-Operation headers, and disable request logging and caching.
    Keep clocks synchronised. Signatures expire after 30 seconds. Replay protection and the
    busy guard are local to the process, so drain before replacing it. Allow 45 seconds for
-   each operation. Run `pnpm test src/lib/server/domain-client.test.ts` with fake providers.
+   each operation. Send only `POST /operations` with an ASCII `text/plain` body of
+   `v1/add/<hostname>` (or `remove`, with `v2` for label sessions). The signature binds
+   the timestamp and nonce, method, path and exact body. Limit the body to 263 bytes.
+   Exclude bodies and authorization headers from logs and traces. The single process accepts
+   a burst of 60 requests, refilling one per second. All callers share this budget, including
+   unauthenticated traffic. A 429 with Retry-After becomes a retryable setup failure.
+   Keep the edge limit too, since a flood can consume the shared budget.
+
+   Stage the matching service before enabling remote mode. Old path-based clients and new
+   servers are incompatible. Drain callers before switching versions and roll both sides back
+   together if needed. Run `pnpm test src/lib/server/domain-client.test.ts` with fake providers.
 3. After the service is ready, set the site's private `DOMAIN_SERVICE_ORIGIN` (HTTPS origin
    without trailing slash) and matching `DOMAIN_SERVICE_KEY` together. Remove both provider
    tokens and their target IDs from the site in the same rollout. Confirm by variable name
