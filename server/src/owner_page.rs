@@ -13,7 +13,154 @@ enum Stage {
     Choose(CatalogueDraft, DeliveryFacts, Vec<Value>),
     Approve(CatalogueDraft, DeliveryFacts, u32),
     Confirm(Review),
+    Change(Change),
+    Cancelled,
     Queued(JobId, u32),
+}
+
+#[derive(PartialEq)]
+struct Targets {
+    latest: BTreeMap<StoreId, (JobId, crate::StoreStatus)>,
+    stores: Vec<StoreId>,
+}
+
+impl Targets {
+    // History is release-scoped and locked in job order. Never fall back to
+    // an older live result when the newest result for a store is rejected.
+    fn read(
+        history: &crate::Queue<()>,
+        action: Action,
+        version: u32,
+    ) -> Result<Self, StorageError> {
+        use crate::{JobState, StoreState};
+        let mut latest = BTreeMap::new();
+        for job in &history.jobs {
+            if !matches!(job.state, JobState::Accepted(_) | JobState::Rejected(_)) {
+                return Err(StorageError::Catalogue);
+            }
+            if matches!(job.state, JobState::Accepted(_)) {
+                let prior = job.submission().version;
+                if version < prior || (action == Action::Update && version == prior) {
+                    return Err(StorageError::Catalogue);
+                }
+            }
+            for (store, status) in job.store_statuses() {
+                latest.insert(store, (job.id, status));
+            }
+        }
+        let mut stores = Vec::new();
+        for (store, (_, status)) in &latest {
+            match status.state {
+                StoreState::Live if status.action != Action::Takedown => stores.push(store.clone()),
+                StoreState::Rejected(_) | StoreState::TakenDown => {}
+                _ => return Err(StorageError::Catalogue),
+            }
+        }
+        if stores.is_empty() || action == Action::NewRelease {
+            return Err(StorageError::Catalogue);
+        }
+        Ok(Self { latest, stores })
+    }
+}
+
+struct Change {
+    release: CatalogueRelease,
+    action: Action,
+    targets: Targets,
+}
+
+impl TestHost<'_> {
+    /// Start a separate simulation after approval. Keep the page server-side.
+    pub fn review_change(
+        &mut self,
+        cookie: &str,
+        release: &str,
+        action: Action,
+    ) -> Result<OwnerPage, StorageError> {
+        self.authenticated(cookie, |mut tx| {
+            let release = CatalogueRelease::load(&mut tx, release)?;
+            let history = DurableQueue::history(&mut tx, &release.tenant, &release.release)?;
+            if CatalogueRelease::load(&mut tx, &release.release)? != release {
+                return Err(StorageError::Catalogue);
+            }
+            let targets = Targets::read(&history, action, release.version)?;
+            let approved = tx
+                .query(
+                    "SELECT version FROM delivery.versions
+                 WHERE tenant=$1::text::uuid AND release=$2::text::uuid",
+                    &[&release.tenant, &release.release],
+                )?
+                .into_iter()
+                .map(|r| r.try_get::<_, i64>(0))
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+            if targets
+                .latest
+                .values()
+                .any(|(_, status)| !approved.contains(&i64::from(status.version)))
+            {
+                return Err(StorageError::Catalogue);
+            }
+            Ok(OwnerPage {
+                token: token(&mut tx)?,
+                stage: Stage::Change(Change {
+                    release,
+                    action,
+                    targets,
+                }),
+            })
+        })
+    }
+}
+
+impl Change {
+    fn confirmation(&self) -> String {
+        format!("{:?}-{}", self.action, self.release.version)
+    }
+
+    fn html(&self, token: &str) -> String {
+        let r = &self.release.source["release"];
+        let mut html = format!(
+            "<h1>Simulated {:?}</h1><p>{} · {} · UPC {}<br>Web release {} · Version {}</p><h2>Affected stores</h2><ul>",
+            self.action,
+            text(&r["title"]),
+            text(&self.release.source["label"]["name"]),
+            text(&r["upc"]),
+            text(&r["id"]),
+            self.release.version
+        );
+        for store in &self.targets.stores {
+            let (job, status) = &self.targets.latest[store];
+            html += &status_item(store, status, *job);
+        }
+        html + &format!(
+            r#"</ul><form method="post"><input type="hidden" name="page" value="{token}"><label><input type="checkbox" name="confirm" value="{}" required> I confirm this simulated {:?} for all listed stores</label><button>Queue simulated {:?}</button></form>
+            <form method="post"><input type="hidden" name="page" value="{token}"><button name="cancel" value="1">Cancel</button></form>"#,
+            self.confirmation(),
+            self.action,
+            self.action
+        )
+    }
+
+    fn enqueue(self, tx: Transaction<'_>, now: SystemTime) -> Result<JobId, StorageError> {
+        let version = self.release.version;
+        let message = format!("test-{}-{version}-{:?}", self.release.release, self.action);
+        self.release.enqueue_checked(
+            tx,
+            &ern::Header {
+                sender_dpid: "PADPIDATESTONLY",
+                recipient_dpid: "PADPIDATESTRECIPIENT",
+                message_id: &message,
+                created: now.into(),
+            },
+            now,
+            |history| {
+                if Targets::read(history, self.action, version)? != self.targets {
+                    return Err(StorageError::Catalogue);
+                }
+                Ok((self.action, self.targets.stores))
+            },
+        )
+    }
 }
 
 fn token(tx: &mut Transaction<'_>) -> Result<String, StorageError> {
@@ -153,6 +300,23 @@ impl OwnerPage {
             return Err(StorageError::Catalogue);
         }
         match self.stage {
+            Stage::Change(change) if fields.len() == 1 => {
+                if fields.get("cancel").is_some_and(|v| v == "1") {
+                    return Ok(Self {
+                        token: String::new(),
+                        stage: Stage::Cancelled,
+                    });
+                }
+                if take(&mut fields, "confirm")? != change.confirmation() {
+                    return Err(StorageError::Catalogue);
+                }
+                let version = change.release.version;
+                let id = host.authenticated(cookie, |tx| change.enqueue(tx, now))?;
+                Ok(Self {
+                    token: String::new(),
+                    stage: Stage::Queued(id, version),
+                })
+            }
             Stage::Choose(draft, facts, files) => host.authenticated(cookie, |mut tx| {
                 Ok(Self {
                     token: token(&mut tx)?,
@@ -267,6 +431,8 @@ impl OwnerPage {
     fn content(&self) -> String {
         let mut html = String::new();
         let (source, facts, version, action, files) = match &self.stage {
+            Stage::Change(change) => return change.html(&self.token),
+            Stage::Cancelled => return "<h1>Test cancelled</h1>".into(),
             Stage::Queued(job, version) => {
                 return format!(
                     "<h1>Test queued</h1><p>Version {version} · Job {}</p>",

@@ -464,7 +464,7 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
             sessions: &mut sessions,
             worker: &mut db,
         };
-        owner_page::statuses(&mut host, &cookie, facts);
+        owner_page::statuses(&mut host, &cookie, &other_cookie, &mut admin, facts);
         clean(host.worker);
     }
 }

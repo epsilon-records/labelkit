@@ -277,20 +277,32 @@ impl CatalogueRelease {
     /// point, after all queue lock waits, including the actual insert.
     pub fn enqueue_test(
         &self,
-        mut tx: Transaction<'_>,
+        tx: Transaction<'_>,
         header: &ern::Header<'_>,
         stores: Vec<StoreId>,
         now: SystemTime,
+    ) -> Result<JobId, StorageError> {
+        self.enqueue_checked(tx, header, now, |_| Ok((Action::NewRelease, stores)))
+    }
+
+    fn enqueue_checked(
+        &self,
+        mut tx: Transaction<'_>,
+        header: &ern::Header<'_>,
+        now: SystemTime,
+        targets: impl FnOnce(&crate::Queue<()>) -> Result<(Action, Vec<StoreId>), StorageError>,
     ) -> Result<JobId, StorageError> {
         let mut history = DurableQueue::history(&mut tx, &self.tenant, &self.release)?;
         if Self::load(&mut tx, &self.release)? != *self {
             return Err(StorageError::Catalogue);
         }
+        let (action, stores) = targets(&history)?;
+        let audit = Json(serde_json::json!({"action":action,"stores":stores}));
         let delivery = Delivery {
             tenant_id: self.tenant.clone(),
             release_id: self.release.clone(),
             version: self.version,
-            action: Action::NewRelease,
+            action,
             stores,
             ern_xml: self.parse()?.generate(&self.tenant, header)?,
             assets: crate::media::assets(&self.source)?,
@@ -303,8 +315,8 @@ impl CatalogueRelease {
         let written = tx.execute(
             "INSERT INTO public.audit_log(id,org_id,actor_id,actor_kind,entity,entity_id,action,after)
              VALUES (gen_random_uuid(),$1::text::uuid,$2,'user','release',$3,'ddex.test_enqueue',
-                     jsonb_build_object('version',$4::bigint,'jobId',$5::text))",
-            &[&self.tenant,&self.actor,&self.release,&i64::from(self.version),&id.0.to_string()],
+                     jsonb_build_object('version',$4::bigint,'jobId',$5::text) || $6::jsonb)",
+            &[&self.tenant,&self.actor,&self.release,&i64::from(self.version),&id.0.to_string(),&audit],
         )?;
         tx.query_one("SELECT set_config('role',$1,true)", &[&worker])?;
         if written != 1 || Self::load(&mut tx, &self.release)? != *self {

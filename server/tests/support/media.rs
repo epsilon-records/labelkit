@@ -69,6 +69,13 @@ enum Fault {
     Temporary,
 }
 
+#[cfg(feature = "test-host")]
+pub(super) fn accepting(action: Action) -> impl TestStorage {
+    let mut fake = Fake::default();
+    fake.partner.fixed_reference = Some(PartnerRef(format!("simulated-{action:?}")));
+    fake
+}
+
 impl TestStorage for Fake {
     fn read(&self, key: &str) -> Result<Arc<[u8]>, TransferError> {
         if key == format!("orgs/{ORG}/desktop/{LOCAL_RELEASE}/{LOCAL_OWNER}/{UPLOAD}.wav") {

@@ -42,5 +42,22 @@ release and version. It shows the newest job per store and the history of
 submissions, including earlier versions and same-version takedowns. Reports
 update the original job, so the first terminal outcome wins and a late result
 cannot replace a newer job. No test result writes to live distribution records.
-The private form still queues new releases only. Update and takedown results
-can be exercised by the fake worker tests.
+
+## Reviewing simulated changes
+
+After approval, discard the new-release confirmation and call
+`TestHost::review_change(cookie, release, Action::Update)` or use
+`Action::Takedown`. Keep and consume the resulting page as above. Cancel
+discards the review without changing the approval or queue.
+
+The review targets all stores whose latest result is simulated live. It
+excludes rejected and removed stores. Resolve uncertain, queued or stalled
+submissions and wait for outstanding latest store reports first. Updates
+require a newer approved version. Takedowns can use the same version.
+Confirmation checks the owner, approval and store results again under the
+release lock and records the action and stores in the existing enqueue audit.
+
+Both operations stage synthetic media through the existing test worker.
+The fake partner reads the action on the submission. The test ERN is still
+the approved release snapshot. This does not implement a partner-specific
+update or removal message.
