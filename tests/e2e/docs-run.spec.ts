@@ -1,10 +1,20 @@
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
 import { test, expect } from '@playwright/test';
+
+const contract = parse(readFileSync('docs/openapi.yaml', 'utf8')) as {
+	paths: Record<string, { get?: { operationId: string } }>;
+};
 
 test('public reference stays readable with no signed-in runner', async ({ page, request }) => {
 	await page.goto('/docs');
 	await page.waitForLoadState('networkidle');
 	await expect(page.getByRole('button', { name: /^Run / })).toHaveCount(0);
-	await expect(page.getByText('JavaScript', { exact: true })).toHaveCount(8);
+	for (const { get } of Object.values(contract.paths)) {
+		if (!get) continue;
+		const operation = page.locator('#operation-' + get.operationId);
+		await expect(operation.getByText('JavaScript', { exact: true })).toHaveCount(1);
+	}
 	const probe = await request.get('/docs/run');
 	expect(probe.status()).toBe(204);
 	expect(probe.headers()['cache-control']).toContain('no-store');
@@ -26,6 +36,8 @@ test('Run discards stale results and fields across label and account changes', a
 	await page.goto('/docs');
 	const list = page.locator('#operation-listReleases');
 	await expect(page.getByRole('button', { name: /^Run / })).toHaveCount(7);
+	await expect(page.locator('#operation-listWebhook')).toBeVisible();
+	await expect(page.locator('#operation-listWebhook button')).toHaveCount(0);
 	await list.getByRole('button').click();
 	await expect(list.getByText(/"marker"/)).toBeVisible();
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);

@@ -80,7 +80,7 @@
 									<summary>{sample.language}</summary>{@render schema(sample.code)}
 								</details>
 							{/each}
-						{:else if operation.method === 'POST'}
+						{:else if operation.method === 'POST' && group.tag !== 'Webhooks'}
 							<p>
 								Only trusted integrations with a fresh owner grant can create records. Keep AI tools
 								read-only.
