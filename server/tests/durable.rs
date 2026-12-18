@@ -3,6 +3,8 @@
 #[path = "support/catalogue.rs"]
 mod catalogue;
 mod support;
+#[path = "../test_host.rs"]
+mod test_host;
 
 use labelkit_server::*;
 use postgres::{Client, Config, NoTls, config::Host};
