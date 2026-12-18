@@ -348,6 +348,8 @@ fn generated_release_survives_restart_and_ambiguous_submission() {
     assert_eq!(send(&mut queue(tenant), &partner, 60), id);
     let sent = partner.sent.borrow();
     assert_eq!(sent[0], sent[1]);
+    assert_eq!(sent[0].tenant_id, tenant);
+    assert_eq!(sent[0].version, 1);
     assert_eq!(sent[0].ern_xml, snapshot.generate(tenant, &header).unwrap());
     assert_eq!(sent[0].release_id, "00000000-0000-7000-8000-000000000003");
     let mut q = queue(tenant);

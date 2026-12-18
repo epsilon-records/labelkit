@@ -98,7 +98,12 @@ fn escaped_text_and_contributor_role() {
     credit["id"] = json!("00000000-0000-7000-8000-000000000009");
     credit["role"] = json!("producer");
     s["credits"].as_array_mut().unwrap().push(credit.clone());
-    assert!(generate(s.clone()).is_err());
+    let error = generate(s.clone()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("generic Producer is unsupported by AVS 12")
+    );
     s["credits"].as_array_mut().unwrap().pop();
     for (n, role) in ["remixer", "composer", "mixer", "mastering"]
         .iter()

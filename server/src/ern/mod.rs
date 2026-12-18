@@ -270,6 +270,11 @@ impl Snapshot {
             {
                 return Err(Invalid("credits"));
             }
+            if c.role.eq_ignore_ascii_case("producer") {
+                return Err(Invalid(
+                    "credits.role: generic Producer is unsupported by AVS 12",
+                ));
+            }
             let display = matches!(c.role.as_str(), "main" | "featured");
             match (&c.release_id, &c.recording_id) {
                 (Some(id), None) if *id == r.id && display => {}
