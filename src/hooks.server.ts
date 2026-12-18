@@ -298,6 +298,17 @@ const appHandle: Handle = async ({ event, resolve }) => {
 		}
 	}
 
+	// The prerendered reference probes separately, without following a login redirect.
+	if (path === '/docs/run') {
+		const m = event.locals.membership;
+		if (!signedIn || !m?.onboardedAt || m.closedAt || m.role === 'agent')
+			return new Response(null, {
+				status: event.request.method === 'GET' ? 204 : 401,
+				headers: { 'Cache-Control': 'private, no-store' }
+			});
+		event.locals.db = requestScope(signedIn.user.id, m.orgId);
+	}
+
 	const isPublic =
 		isPublicPath(event.url.pathname) || isLandingRequest(event.url.pathname, event.locals.brand);
 	if (!user && !isPublic) {

@@ -1,3 +1,4 @@
+import { docsRead } from './docs-schema';
 import { readSamples } from './api-samples';
 import { parse } from 'yaml';
 
@@ -133,7 +134,12 @@ export function apiReference(raw: string) {
 				};
 			})
 		};
-		return { ...result, samples: readSamples(servers[0], result) };
+		const run =
+			method === 'get' &&
+			docsRead.options.some((option) => option.shape.operation.value === op.operationId)
+				? text(op.operationId)
+				: null;
+		return { ...result, run, samples: readSamples(servers[0], result) };
 	}
 	for (const [path, raw] of Object.entries(object(spec.paths))) {
 		const item = resolve(raw);
