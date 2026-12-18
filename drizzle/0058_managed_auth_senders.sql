@@ -130,14 +130,15 @@ GRANT EXECUTE ON FUNCTION app.sender_settings(uuid), app.change_sender(uuid,uuid
 CREATE FUNCTION sender_ops.advance(target uuid, seen uuid, step text, dns jsonb DEFAULT '[]',
  intent uuid DEFAULT NULL, remote_id uuid DEFAULT NULL, sealed text DEFAULT NULL) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
-DECLARE s sender_ops.settings; result uuid := gen_random_uuid();
+DECLARE s sender_ops.settings; result uuid := gen_random_uuid(); label_open boolean;
 BEGIN
- PERFORM 1 FROM public.orgs WHERE id=target AND closed_at IS NULL FOR UPDATE;
+ -- A closed label must leave the bounded queue even during the restore grace period.
+ SELECT closed_at IS NULL INTO label_open FROM public.orgs WHERE id=target FOR UPDATE;
  IF NOT FOUND THEN RETURN NULL; END IF;
  SELECT * INTO s FROM sender_ops.settings WHERE org_id=target AND revision=seen AND phase='queued' FOR UPDATE;
  IF NOT FOUND THEN RETURN NULL; END IF;
  PERFORM 1 FROM public.memberships WHERE org_id=target AND user_id=s.requested_by AND role='owner' FOR SHARE;
- IF NOT FOUND OR s.expires<=clock_timestamp() THEN step:='blocked'; END IF;
+ IF NOT FOUND OR NOT label_open OR s.expires<=clock_timestamp() THEN step:='blocked'; END IF;
  IF step IN ('preflight','reserve','publish') THEN
   PERFORM pg_advisory_xact_lock(hashtextextended(s.pending,526));
   IF EXISTS(SELECT FROM public.org_auth_senders WHERE domain=s.pending AND org_id<>target)

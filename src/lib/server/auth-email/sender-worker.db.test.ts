@@ -205,3 +205,34 @@ it('reconciles an ambiguous creation response and requires a fresh retry', async
 	await run();
 	expect(await client`select * from org_auth_senders`).toHaveLength(1);
 });
+
+it('a closed label leaves the queue without a provider mutation', async () => {
+	const { client, a, change, next, settings, provider, run } = await fixture();
+	await change(a, 'start');
+	await next(a, 'check');
+	await client`update orgs set closed_at=now(), purge_after=now()+interval '30 days' where id=${a}`;
+	await run();
+	expect((await settings(a)).phase).toBe('blocked');
+	expect(provider.create).not.toHaveBeenCalled();
+	expect(provider.issue).not.toHaveBeenCalled();
+});
+
+it('withdrawn DNS proof during rotation preserves the previous key and revokes only the new one', async () => {
+	const { client, a, change, next, settings, provider, txt, run } = await fixture();
+	await change(a, 'start');
+	await next(a, 'check');
+	await run();
+	const before = await client`select * from org_auth_senders`;
+	expect(before).toHaveLength(1);
+	await client`update sender_ops.settings set last_request=null where org_id=${a}`;
+	await next(a, 'start');
+	await next(a, 'check');
+	const token = (await settings(a)).challenge;
+	txt.mockResolvedValueOnce([['labelkit-sender=', token]]).mockResolvedValueOnce([]);
+	await run();
+	expect((await settings(a)).phase).toBe('retry');
+	expect(await client`select * from org_auth_senders`).toEqual(before);
+	expect(provider.revoke).toHaveBeenCalledExactlyOnceWith(
+		(await provider.issue.mock.results[1].value).id
+	);
+});
