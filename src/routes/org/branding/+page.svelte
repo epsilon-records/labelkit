@@ -227,6 +227,21 @@
 		</div>
 	</form>
 
+	{#if data.onboarding}
+		<section class="stack">
+			<h2 class="h2">Next, import your catalogue</h2>
+			<p class="soft">
+				Save any changes above before continuing. You can also keep the current branding and change
+				it later.
+			</p>
+			<form method="POST" action="/onboarding">
+				<input type="hidden" name="orgId" value={data.orgId} />
+				<Button type="submit" variant="primary" name="next" value="import">
+					Continue to import
+				</Button>
+			</form>
+		</section>
+	{/if}
 	<section class="stack" aria-labelledby="domain-title">
 		<h2 id="domain-title" class="h2">Your domain</h2>
 		<p class="soft">

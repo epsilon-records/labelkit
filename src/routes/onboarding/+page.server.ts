@@ -1,4 +1,4 @@
-import { redirect } from '@sveltejs/kit';
+import { error, redirect } from '@sveltejs/kit';
 import { sql } from 'drizzle-orm';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -12,21 +12,29 @@ export const load: PageServerLoad = async ({ locals }) => {
 	}
 
 	return {
+		orgId: locals.membership.orgId,
 		orgName: locals.membership.orgName,
 		role: locals.membership.role
 	};
 };
 
 export const actions: Actions = {
-	default: async ({ locals }) => {
+	default: async ({ locals, request }) => {
 		if (!locals.user || !locals.membership) {
 			redirect(303, '/login');
 		}
 
 		// The app role can't update memberships; this stamps only the caller's own row.
 		const orgId = locals.membership.orgId;
-		await locals.db((tx) => tx.execute(sql`select app.complete_onboarding(${orgId}::uuid)`));
+		const form = await request.formData();
+		if (form.get('orgId') !== orgId)
+			error(409, 'The active label changed. Reload before continuing.');
+		const importing = form.get('next') === 'import';
+		if (importing && locals.membership.role !== 'owner')
+			error(403, 'Only owners can finish label setup.');
+		if (!locals.membership.onboardedAt)
+			await locals.db((tx) => tx.execute(sql`select app.complete_onboarding(${orgId}::uuid)`));
 
-		redirect(303, '/');
+		redirect(303, importing ? '/import' : '/');
 	}
 };

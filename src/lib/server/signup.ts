@@ -38,6 +38,24 @@ export async function labelCreationOpen(tx: Database): Promise<boolean> {
 	return (rows as unknown as Array<{ open: boolean }>)[0]?.open === true;
 }
 
+/**
+ * Serialise first-label requests across tabs and app instances. Read again AFTER
+ * acquiring the lock so the previous transaction's membership is visible.
+ * On a retry, let the hook resolve the current membership and onboarding state.
+ */
+export async function provisionFirstLabel(tx: Database, input: z.infer<typeof labelForm>) {
+	await tx.execute(
+		sql`select pg_advisory_xact_lock(hashtextextended('first-label:' || app.current_user_id()::text, 0))`
+	);
+	const [state] = await tx.execute<{ resume: boolean }>(sql`
+  select app.pinned_org() is not null or exists (
+   select 1 from memberships where user_id = app.current_user_id()
+  ) as resume
+ `);
+	if (state.resume) return null;
+	return createLabel(tx, input);
+}
+
 /** Create a label owned by the scoped user. `tx` must be an labelkit_app transaction (locals.db). */
 export async function createLabel(
 	tx: Database,

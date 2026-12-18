@@ -42,6 +42,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	if (!b) error(404, 'Label not found.');
 	const pending = b.domainRequested && b.domainToken ? b.domainRequested : null;
 	return {
+		onboarding: !m.onboardedAt,
 		orgName: m.orgName,
 		orgId: m.orgId,
 		ownHost: locals.brand.orgId === m.orgId,

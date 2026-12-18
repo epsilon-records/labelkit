@@ -2,7 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { auditLog, memberships, orgs } from './db/schema';
 import { asUser } from './db/scoped';
-import { createLabel, labelCreationOpen, labelForm } from './signup';
+import { provisionFirstLabel, createLabel, labelCreationOpen, labelForm } from './signup';
 import { slugFromName } from '../slug';
 import { createTestDb } from './test-db';
 
@@ -28,6 +28,30 @@ describe('labelForm', () => {
 		}
 		expect(labelForm.safeParse({ name: '  ', slug: 'ok' }).success).toBe(false);
 	});
+});
+
+it('serialises first-label requests, resumes without switching and isolates accounts', async () => {
+	const { db } = await createTestDb();
+	await setLabelCreation(db, true);
+	const owner = '00000000-0000-7000-8000-00000000c0a1';
+	const other = '00000000-0000-7000-8000-00000000c0b0';
+	const submit = (slug: string, user = owner) =>
+		asUser(db, user, (tx) => provisionFirstLabel(tx, { name: slug, slug }));
+	const results = await Promise.all([submit('one'), submit('two')]);
+	expect(results.filter((r) => r?.ok)).toHaveLength(1);
+	expect(results).toContain(null);
+	const [org] = await db.select().from(orgs);
+	expect(await submit(org.slug)).toBeNull();
+	expect(await submit(org.slug, other)).toEqual({ ok: false, reason: 'slug_taken' });
+	expect(
+		await asUser(db, other, (tx) => provisionFirstLabel(tx, { name: 'Pinned', slug: 'pinned' }), {
+			pinOrgId: org.id
+		})
+	).toBeNull();
+	await db.insert(memberships).values({ orgId: org.id, userId: other, role: 'viewer' });
+	expect(await submit('another', other)).toBeNull();
+	expect(await db.select().from(orgs)).toHaveLength(1);
+	expect(await db.select().from(auditLog).where(eq(auditLog.action, 'create_org'))).toHaveLength(1);
 });
 
 describe('self-serve label creation (EPSILON-130)', () => {
