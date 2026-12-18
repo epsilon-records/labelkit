@@ -1,5 +1,5 @@
 //! Royalties end to end on the fictional catalogue: a sales report in, statements out, an
-//! advance recouped, a late report carried into the next period, and a payout run approved.
+//! a late report carried into the next period, and a payout run approved.
 
 use labelkit_core::royalties::{self as r, ReportMapping};
 use labelkit_core::{Catalogue, ern_import};
@@ -40,7 +40,7 @@ Stream A;NL;;ZZX9T2699999;10;0,25\n";
 const APPROVED: &str = "2027-05-15T12:00:00Z";
 
 #[test]
-fn statements_recoup_carry_forward_and_pay_out() {
+fn statements_carry_forward_and_pay_out() {
     let (cat, release) = catalogue();
     r::set_split(&cat, &release, "Rook Sable", "50%", None).unwrap();
     r::set_split(&cat, &release, "Lanthorn", "12,5", None).unwrap();
@@ -62,18 +62,19 @@ fn statements_recoup_carry_forward_and_pay_out() {
         .unwrap()
         .payee
         .id;
-    r::add_entry(
-        &cat,
-        &rook,
-        Some(&release),
-        "advance",
-        "2,00",
-        "EUR",
-        "2027-01-02",
-        Some("signing advance"),
-    )
-    .unwrap();
-
+    assert!(
+        r::add_entry(
+            &cat,
+            &rook,
+            Some(&release),
+            "advance",
+            "2,00",
+            "EUR",
+            "2027-01-02",
+            None
+        )
+        .is_err()
+    );
     let preview = r::preview(&cat, "Fictional Distributor", Q1).unwrap();
     assert_eq!(preview.delimiter, ';');
     assert_eq!(preview.headers[5], "Net Revenue");
@@ -122,7 +123,7 @@ fn statements_recoup_carry_forward_and_pay_out() {
             st[0].charged_micros,
             st[0].closing_micros
         ),
-        (2_950_000, -2_000_000, 950_000)
+        (2_950_000, 0, 2_950_000)
     );
     assert!(
         r::close_period(&cat, "2027-01-01", "2027-03-31").is_err(),
@@ -175,10 +176,10 @@ fn statements_recoup_carry_forward_and_pay_out() {
         .unwrap();
     assert_eq!(r::rematch(&cat).unwrap(), 1);
 
-    // Payout: Rook has 0,95 due; the minimum stops Lanthorn's 0,73.
+    // Payout: Rook has 2,95 due; the minimum stops Lanthorn's 0,73.
     let run = r::prepare_payout(&cat, "EUR", "0,80").unwrap();
     assert_eq!(run.items.len(), 1);
-    assert_eq!(run.items[0].amount_micros, 950_000);
+    assert_eq!(run.items[0].amount_micros, 2_950_000);
     assert!(
         r::approve_payout_at(&cat, &run.id, "Nate", "Q1 2027", APPROVED)
             .unwrap_err()
@@ -199,7 +200,7 @@ fn statements_recoup_carry_forward_and_pay_out() {
     let csv = r::approve_payout_at(&cat, &run.id, "Nate", "Q1 2027 royalties", APPROVED).unwrap();
     assert_eq!(
         csv,
-        "name,iban,amount,currency,reference\nRook Sable,NL91ABNA0417164300,0.95,EUR,Q1 2027 royalties\n"
+        "name,iban,amount,currency,reference\nRook Sable,NL91ABNA0417164300,2.95,EUR,Q1 2027 royalties\n"
     );
     assert!(r::approve_payout_at(&cat, &run.id, "Nate", "x", APPROVED).is_err());
     assert_eq!(
@@ -221,7 +222,7 @@ fn statements_recoup_carry_forward_and_pay_out() {
             latest.closing_micros
         ),
         // 50% of the late 1,00 and of the 0,25 that matched since.
-        (950_000, 625_000, -950_000, 625_000)
+        (2_950_000, 625_000, -2_950_000, 625_000)
     );
     assert_eq!(r::balances(&cat, &rook).unwrap()["EUR"], 625_000);
 
@@ -239,15 +240,16 @@ fn statements_recoup_carry_forward_and_pay_out() {
         r::prepare_payout(&cat, "EUR", "0").is_err(),
         "one open run per currency"
     );
-    r::add_entry(
+    let correction =
+        "Store;Country;UPC;ISRC;Quantity;Net Revenue\nStream C;FR;036000291452;;1;-0,600000\n";
+    r::import_report(
         &cat,
-        &rook,
-        None,
-        "advance",
-        "0,30",
-        "EUR",
+        "Fictional Distributor",
+        "correction.csv",
+        correction,
         "2027-07-01",
-        None,
+        "2027-07-01",
+        &mapping(),
     )
     .unwrap();
     r::close_period(&cat, "2027-07-01", "2027-09-30").unwrap();
@@ -470,4 +472,32 @@ fn reject_invalid_rates_and_mappings_without_remembering_them() {
     assert!(r::mapping(&cat, "Channel").unwrap().is_none());
     let old: ReportMapping = serde_json::from_str(r#"{"net":"Net","decimal":"."}"#).unwrap();
     assert!(old.gross.is_none() && old.fee_percent.is_none());
+}
+
+#[test]
+fn item_158_signed_scope_and_currency_example() {
+    let half = |net| r::share(net, 500_000);
+    let earned = half(100_010_000) + half(20_010_000);
+    assert_eq!(earned, 60_010_000);
+    let a = earned - 80_000_000;
+    assert_eq!(a, -19_990_000);
+    let amended = a + half(-2_000_000);
+    assert_eq!(amended, -20_990_000);
+    for (net, currency, display, residual) in [
+        (40_010_000, "EUR", "20,00 EUR", 5000),
+        (30_030_000, "USD", "15,02 USD", -5000),
+    ] {
+        let exact = half(net);
+        assert_eq!(r::format_money(exact, currency), display);
+        assert_eq!(r::format_money(-exact, currency), format!("-{display}"));
+        assert_eq!(
+            exact
+                - if currency == "EUR" {
+                    20_000_000
+                } else {
+                    15_020_000
+                },
+            residual
+        );
+    }
 }

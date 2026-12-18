@@ -261,3 +261,28 @@ reads restart verification without re-uploading parts. Starts sweep stale deskto
 transfers after 24 hours of inactivity. Web and desktop share ten open slots per
 label. Keep an R2 lifecycle rule for orphaned multipart allocations when a start
 fails between storage allocation and database commit.
+
+### Desktop recoupment and statement totals
+
+Item 158 (owner e1840, example e1844, approval e1852) narrows decision 0056.
+Use synthetic catalogues only pending validation. No artist distribution, live
+payments or automatic Epsilon enrolment. A trusted local administrator opts
+each validated label in separately by adding its ID to
+`recoupment_labels(label_id)`. Removing that row pauses new advances and
+closes involving that advance. It leaves issued history and exact balances readable.
+
+An €80 release A advance applies only to signed NL and BE earnings. At 50%
+of net, €100.01 and €20.01 give €50.005 and €10.005, leaving €19.99.
+A verified NL report correction of −€2 reduces earnings by €1. A signed
+amendment identifying the original approval carries €20.99 once with zero
+new charge. Manual adjustments lack verified attribution. Pooling requires
+explicit signed authority. Until these can be verified, refuse such closes,
+including release B in the same payee and currency balance.
+
+Separately, B's US net of €40.01 and $30.03 gives €20.005 and $15.015.
+Show €20.00 and $15.02. Aggregate exact micros per currency before rounding
+statement totals to cents with ties to even. The +€0.005 and −$0.005
+differences remain in the exact opening balance next time. Never book
+a residual, conversion or implied payment. Previously issued statements
+retain their original display rule. Existing per-store share precision and
+payout rules are unchanged.

@@ -258,6 +258,7 @@ export type Statement = {
 	charged_micros: number;
 	paid_micros: number;
 	closing_micros: number;
+	totals: string[];
 	issued_at: string;
 };
 export type PayoutRun = {
@@ -294,6 +295,7 @@ export const royalties = {
 			reports: ReportRow[];
 			statements: Statement[];
 			payouts: PayoutRun[];
+			recoupment_releases: string[];
 		}>('royalty_overview'),
 	preview: (path: string, source: string) =>
 		invoke<{
@@ -361,7 +363,10 @@ export const royalties = {
 
 /** "1.234,56 EUR" from micros. */
 export function money(micros: number, currency: string): string {
-	const cents = Math.round(Math.abs(micros) / 10_000);
+	const magnitude = Math.abs(micros);
+	const base = Math.floor(magnitude / 10_000);
+	const remainder = magnitude % 10_000;
+	const cents = base + Number(remainder > 5000 || (remainder === 5000 && base % 2 === 1));
 	const whole = Math.floor(cents / 100)
 		.toString()
 		.replace(/\B(?=(\d{3})+(?!\d))/g, '.');

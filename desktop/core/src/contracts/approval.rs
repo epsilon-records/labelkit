@@ -301,7 +301,13 @@ fn build(
     if history.iter().any(|r| r.draft == v.id) {
         return Err(invalid("Version already approved."));
     }
+    if supersedes.is_some() && evidence.is_some() {
+        return Err(invalid(
+            "An amendment carries the existing balance. Enter zero new advance.",
+        ));
+    }
     let history_digest = if let Some(e) = &evidence {
+        royalties::require_recoupment(c, release)?;
         if closed.as_ref()!=Some(&e.through) || c.conn().query_row(
             "SELECT EXISTS(SELECT 1 FROM royalty_approvals WHERE json_extract(review,'$.evidence.entry')=?
              OR json_extract(review,'$.evidence.payment_ref')=?)",params![e.entry,e.payment_ref],|r|r.get::<_,bool>(0))? {
@@ -421,9 +427,55 @@ impl Pending {
     }
 }
 
+// A pre-upgrade close may have pooled earnings after owner review.
+// The reviewed prefix is already checked by load(). Require every subsequent
+// issued royalty to identify the original verified approval or its amendment.
+pub(crate) fn check_carry(
+    c: &Catalogue,
+    release: &str,
+    payee: &str,
+    currency: &str,
+    entry: &str,
+) -> Result<()> {
+    let bad = || invalid("Cannot verify the issued advance and subsequent statement history.");
+    let history = load(c, release)?;
+    let (original, evidence) = history
+        .iter()
+        .find_map(|r| {
+            let e = r.evidence.as_ref()?;
+            (e.entry == entry && r.payee_id == payee && r.currency == currency).then_some((r, e))
+        })
+        .ok_or_else(bad)?;
+    let allowed: Vec<_> = history
+        .iter()
+        .filter(|r| {
+            r.digest == original.digest
+                || (r.supersedes.as_ref() == Some(&original.digest) && r.evidence.is_none())
+        })
+        .map(Review::provenance)
+        .collect();
+    let mut stmt=c.conn().prepare(
+        "SELECT l.release_id,l.approved_terms,l.kind FROM ledger l
+         JOIN statements s ON s.id=l.statement_id JOIN statement_periods p ON p.id=s.royalty_period_id
+         WHERE l.payee_id=? AND l.currency=? AND p.period_end>? AND l.kind!='payment'")?;
+    let mut rows = stmt.query(params![payee, currency, evidence.through])?;
+    while let Some(row) = rows.next()? {
+        if row.get::<_, String>(2)? != "royalty"
+            || row.get::<_, Option<String>>(0)?.as_deref() != Some(release)
+            || row
+                .get::<_, Option<String>>(1)?
+                .is_none_or(|terms| !allowed.contains(&terms))
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct Allocation {
     pub split: Split,
     pub terms: Option<String>,
+    pub advance_entry: Option<String>,
     // None means the entire release/currency group, preserving per-store rounding.
     pub reports: Option<Vec<String>>,
 }
@@ -499,6 +551,7 @@ pub(crate) fn applicable(
             .map(|split| Allocation {
                 split,
                 terms: None,
+                advance_entry: None,
                 reports: None,
             })
             .collect());
@@ -531,6 +584,15 @@ pub(crate) fn applicable(
                     Allocation {
                         split,
                         terms: source.map(Review::provenance),
+                        // A verified, same-scope amendment inherits the original
+                        // advance. A new independent approval cannot consume it.
+                        advance_entry: source.and_then(|r| {
+                            let original = match &r.supersedes {
+                                Some(id) => history.iter().find(|old| &old.digest == id)?,
+                                None => r,
+                            };
+                            Some(original.evidence.as_ref()?.entry.clone())
+                        }),
                         reports: None,
                     },
                     Vec::new(),
