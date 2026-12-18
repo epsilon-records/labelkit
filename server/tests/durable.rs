@@ -302,3 +302,58 @@ fn rejection_frees_version_and_invalidates_pending_takedown() {
     assert_ne!(replacement, first);
     assert_eq!(p.sent.borrow().len(), 1);
 }
+
+#[test]
+#[ignore = "requires disposable local PostgreSQL"]
+fn generated_release_survives_restart_and_ambiguous_submission() {
+    let tenant = "00000000-0000-7000-8000-000000000001";
+    let mut source: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/release.json")).unwrap();
+    let snapshot: ern::Snapshot = serde_json::from_value(source.clone()).unwrap();
+    let header = ern::Header {
+        sender_dpid: "PADPIDATESTONLY",
+        recipient_dpid: "PADPIDATESTRECIPIENT",
+        message_id: "queue-fixture",
+        created: time::macros::datetime!(2026-11-17 12:00 UTC),
+    };
+    let enqueue = |q: &mut DurableQueue, s: &ern::Snapshot, version| {
+        q.enqueue_test_release(s, &header, version, vec![StoreId("fake".into())], at(0))
+    };
+    let mut other = queue("wrong-tenant");
+    assert!(matches!(
+        enqueue(&mut other, &snapshot, 1),
+        Err(StorageError::Metadata(_))
+    ));
+    assert!(other.claim(at(0), LEASE).unwrap().is_none());
+
+    let mut q = queue(tenant);
+    source["release"]["genre"] = serde_json::json!("");
+    assert!(matches!(
+        enqueue(&mut q, &serde_json::from_value(source.clone()).unwrap(), 1),
+        Err(StorageError::Metadata(_))
+    ));
+    assert!(q.claim(at(0), LEASE).unwrap().is_none());
+    let id = enqueue(&mut q, &snapshot, 1).unwrap();
+    drop(q);
+    source["release"]["genre"] = serde_json::json!("Changed");
+    let changed = serde_json::from_value(source).unwrap();
+    assert!(matches!(
+        enqueue(&mut queue(tenant), &changed, 1),
+        Err(StorageError::Enqueue(_))
+    ));
+    let partner = FakePartner::default();
+    partner.fail_next(PartnerError::Temporary("rate limited".into()));
+    assert_eq!(send(&mut queue(tenant), &partner, 0), id);
+    partner.fail_next(PartnerError::Unknown("reply lost".into()));
+    assert_eq!(send(&mut queue(tenant), &partner, 60), id);
+    let sent = partner.sent.borrow();
+    assert_eq!(sent[0], sent[1]);
+    assert_eq!(sent[0].tenant_id, tenant);
+    assert_eq!(sent[0].version, 1);
+    assert_eq!(sent[0].ern_xml, snapshot.generate(tenant, &header).unwrap());
+    assert_eq!(sent[0].release_id, "00000000-0000-7000-8000-000000000003");
+    let mut q = queue(tenant);
+    assert!(q.claim(at(9999), LEASE).unwrap().is_none());
+    assert!(q.retry(id, at(9999)).is_err());
+    assert!(enqueue(&mut q, &changed, 2).is_err());
+}

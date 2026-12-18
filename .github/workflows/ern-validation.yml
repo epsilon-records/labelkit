@@ -35,5 +35,24 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal && rustup default stable
           ERN_FIXTURE_DIR="$RUNNER_TEMP/ern-fixtures" cargo test --locked -p labelkit-core --test workflow
+      - name: Compare server TestMessages with TypeScript fixtures
+        run: |
+          export ERN_FIXTURE_DIR="$RUNNER_TEMP/ern-fixtures"
+          cargo test --manifest-path server/Cargo.toml --locked --test ern
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          def tree(path):
+              root = ET.parse(path).getroot()
+              for node in root.iter():
+                  if len(node):
+                      node.text = None
+                  node.tail = None
+              return ET.tostring(root)
+          for source in Path(os.environ["ERN_FIXTURE_DIR"]).glob("mapping-*.xml"):
+              if tree(source) != tree(source.with_name("server-" + source.name)):
+                  raise SystemExit(f"Server ERN differs from {source.name}")
+          PY
       - name: Check official checksum-pinned ERN and AVS schemas, including negative controls
         run: python3 scripts/validate-ern.py --xml-dir "$RUNNER_TEMP/ern-fixtures" --schema-dir "$RUNNER_TEMP/ern-schemas"

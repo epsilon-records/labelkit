@@ -16,6 +16,7 @@
 //! [`PartnerClient`].
 
 mod durable;
+pub mod ern;
 pub use durable::{Claim, DurableQueue, Resolution, StorageError};
 mod partner;
 mod queue;
