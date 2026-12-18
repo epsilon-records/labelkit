@@ -16,7 +16,8 @@ use tauri::Manager;
 pub struct Invitations(Mutex<Option<Invitation>>);
 
 struct Invitation {
-    listener: TcpListener,
+    listener: Option<TcpListener>,
+    pending: Option<sheets::Submission>,
     network: Ifv4Addr,
     id: String,
     token: String,
@@ -109,7 +110,8 @@ pub async fn sheet_open(
         let id = uuid::Uuid::now_v7().to_string();
         let response = json!({"id":id,"svg":svg});
         *slot = Some(Invitation {
-            listener,
+            listener: Some(listener),
+            pending: None,
             network,
             id: id.clone(),
             token,
@@ -149,11 +151,7 @@ impl Invitations {
             *slot = None;
             return Err("Invitation expired.".into());
         }
-        let result = f(invite);
-        if invite.token.is_empty() {
-            *slot = None;
-        }
-        result
+        f(invite)
     }
     fn close(&self, id: &str) {
         if let Ok(mut slot) = self.0.lock()
@@ -196,11 +194,16 @@ impl Invitation {
                 consent,
                 ..
             } if self.reviewed && digest == expected => {
-                with(state, |c| {
-                    sheets::sign(c, user, &self.sheet, &self.payee, &name, consent)
-                })?;
+                let mut nonce = [0; 32];
+                getrandom::fill(&mut nonce).map_err(err)?;
+                let pending =
+                    sheets::Submission::new(&self.sheet, user, &self.payee, &name, consent, nonce)
+                        .map_err(err)?;
+                let response = json!({"code":pending.code()}).to_string();
+                self.pending = Some(pending);
                 self.token.clear();
-                Ok("{}".into())
+                self.listener = None;
+                Ok(response)
             }
             _ => Err("Review first.".into()),
         }
@@ -221,13 +224,13 @@ impl Invitation {
 }
 
 #[tauri::command]
-pub async fn sheet_ping(app: tauri::AppHandle, id: String) -> CmdResult<()> {
+pub async fn sheet_ping(app: tauri::AppHandle, id: String) -> CmdResult<Value> {
     let invitations = app.state::<Invitations>();
     let result = auth::with_local_user(|user| {
         invitations.active(&id, |i| {
             i.check(&app.state(), user)?;
             i.heartbeat = Instant::now();
-            Ok(())
+            Ok(json!(i.pending))
         })
     })
     .await;
@@ -237,16 +240,53 @@ pub async fn sheet_ping(app: tauri::AppHandle, id: String) -> CmdResult<()> {
     result
 }
 
+/// The HTTP listener has no route to this command. A failed decision consumes the
+/// invitation as well, so no attempt can be retried after rejection.
+#[tauri::command]
+pub async fn sheet_confirm(
+    app: tauri::AppHandle,
+    id: String,
+    digest: String,
+    code: String,
+    verified: bool,
+) -> CmdResult<()> {
+    let invitations = app.state::<Invitations>();
+    let result = auth::with_local_user(|user| {
+        invitations.active(&id, |i| {
+            let state = app.state::<AppState>();
+            i.check(&state, user)?;
+            if i.sheet.digest().map_err(err)? != digest {
+                return Err("Review the submitted terms again.".into());
+            }
+            let pending = i.pending.take().ok_or("No pending signature.")?;
+            with(&state, |c| {
+                if !alive(i.heartbeat, i.opened, i.started) {
+                    return Err(labelkit_core::Error::Invalid("Invitation expired.".into()));
+                }
+                pending.confirm(c, user, &i.sheet, &code, verified)
+            })
+        })
+    })
+    .await;
+    invitations.close(&id);
+    result
+}
+
 fn listen(app: tauri::AppHandle, id: String, host: String) {
     let invitations = app.state::<Invitations>();
     loop {
-        let accepted = invitations.active(&id, |i| match i.listener.accept() {
-            Ok((socket, peer)) => Ok(Some((
-                socket,
-                matches!(peer.ip(),std::net::IpAddr::V4(ip) if local(&i.network,ip)),
-            ))),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
-            Err(e) => Err(err(e)),
+        let accepted = invitations.active(&id, |i| {
+            let Some(listener) = &i.listener else {
+                return Ok(None);
+            };
+            match listener.accept() {
+                Ok((socket, peer)) => Ok(Some((
+                    socket,
+                    matches!(peer.ip(),std::net::IpAddr::V4(ip) if local(&i.network,ip)),
+                ))),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+                Err(e) => Err(err(e)),
+            }
         });
         match accepted {
             Ok(None) => std::thread::sleep(Duration::from_millis(75)),
@@ -277,7 +317,8 @@ mod tests {
         }))
         .unwrap();
         *invitations.0.lock().unwrap() = Some(Invitation {
-            listener,
+            listener: Some(listener),
+            pending: None,
             network: Ifv4Addr {
                 ip: Ipv4Addr::LOCALHOST,
                 netmask: Ipv4Addr::new(255, 0, 0, 0),

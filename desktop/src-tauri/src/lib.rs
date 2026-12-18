@@ -424,6 +424,7 @@ pub fn run() {
             wifi::sheet_view,
             wifi::sheet_open,
             wifi::sheet_close,
+            wifi::sheet_confirm,
             wifi::sheet_ping,
             contracts::contract_preview,
             contracts::contract_save,

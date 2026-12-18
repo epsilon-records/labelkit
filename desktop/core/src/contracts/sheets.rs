@@ -28,6 +28,15 @@ CREATE TRIGGER split_no_delete BEFORE DELETE ON split_signatures
 BEGIN SELECT RAISE(ABORT,'Immutable signature'); END;
 "#;
 
+// Preserve receipts from pre-confirmation preview builds without implying owner verification.
+pub(crate) const CONFIRMATION: &str = r#"
+ALTER TABLE split_signatures ADD COLUMN submitted_at TEXT;
+ALTER TABLE split_signatures ADD COLUMN confirmation_code TEXT;
+CREATE TRIGGER require_confirmation BEFORE INSERT ON split_signatures
+WHEN NEW.submitted_at IS NULL OR NEW.confirmation_code IS NULL
+BEGIN SELECT RAISE(ABORT,'Owner confirmation required'); END;
+"#;
+
 #[derive(Serialize, Deserialize)]
 pub struct Sheet {
     label_id: String,
@@ -103,13 +112,15 @@ pub struct Receipt {
     payee_id: String,
     name: String,
     signed_at: String,
+    submitted_at: Option<String>,
+    confirmation_code: Option<String>,
     owner: String,
 }
 
 pub fn history(c: &Catalogue, user: &str, label: &str, release: &str) -> Result<Vec<Receipt>> {
     authorize(c, user, label, release)?;
     let mut stmt = c.conn().prepare(
-        "SELECT digest,snapshot,payee_id,declared_name,updated_at,author
+        "SELECT digest,snapshot,payee_id,declared_name,updated_at,author,submitted_at,confirmation_code
     FROM split_signatures WHERE label_id=? AND release_id=? ORDER BY updated_at DESC",
     )?;
     let mut rows = stmt.query([label, release])?;
@@ -132,59 +143,169 @@ pub fn history(c: &Catalogue, user: &str, label: &str, release: &str) -> Result<
             name: row.get(3)?,
             signed_at: row.get(4)?,
             owner: row.get(5)?,
+            submitted_at: row.get(6)?,
+            confirmation_code: row.get(7)?,
         });
     }
     Ok(result)
 }
 
-pub fn sign(
-    c: &Catalogue,
-    user: &str,
-    expected: &Sheet,
-    payee: &str,
-    name: &str,
-    consent: bool,
-) -> Result<()> {
-    let tx = c.conn().unchecked_transaction()?;
-    let sheet = current(c, user, &expected.label_id, &expected.release_id)?;
-    let digest = sheet.digest()?;
-    if digest != expected.digest()?
-        || !consent
-        || name != sheet.payee(payee)?
-        || name.trim().is_empty()
-    {
-        return Err(invalid(
-            "Review the current shares, enter your name and confirm agreement.",
-        ));
-    }
-    let id = db::new_id();
-    let at = db::now();
-    tx.execute(
-        "INSERT INTO split_signatures VALUES (?,?,?,?,?,?,?,?,?)",
-        params![
-            id,
-            sheet.label_id,
-            sheet.release_id,
+/// Only constructed after explicit consent. Dropping this value rejects the submission.
+#[derive(Serialize)]
+pub struct Submission {
+    name: String,
+    digest: String,
+    code: String,
+    submitted_at: String,
+    #[serde(skip)]
+    payee: String,
+    #[serde(skip)]
+    owner: String,
+}
+
+impl Submission {
+    pub fn new(
+        sheet: &Sheet,
+        owner: &str,
+        payee: &str,
+        name: &str,
+        consent: bool,
+        nonce: [u8; 32],
+    ) -> Result<Self> {
+        if !consent || name.trim().is_empty() || sheet.payee(payee)? != name {
+            return Err(invalid("Enter the invited name and confirm agreement."));
+        }
+        let digest = sheet.digest()?;
+        let submitted_at = db::now();
+        let binding = serde_json::to_vec(&(&digest, owner, payee, name, &submitted_at, nonce))?;
+        let code = hash(&binding)[..8].to_ascii_uppercase();
+        Ok(Self {
+            name: name.into(),
             digest,
-            serde_json::to_string(&sheet)?,
-            payee,
-            name,
-            at,
-            user
-        ],
-    )?;
-    tx.execute(
-        "INSERT INTO changes (at,author,table_name,row_id,op,detail)
+            code,
+            submitted_at,
+            payee: payee.into(),
+            owner: owner.into(),
+        })
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn confirm(
+        self,
+        c: &Catalogue,
+        user: &str,
+        expected: &Sheet,
+        code: &str,
+        verified: bool,
+    ) -> Result<()> {
+        if !verified || self.owner != user || self.code != code || expected.digest()? != self.digest
+        {
+            return Err(invalid(
+                "Check the signer, code and exact shares together in person.",
+            ));
+        }
+        let tx = c.conn().unchecked_transaction()?;
+        let sheet = current(c, user, &expected.label_id, &expected.release_id)?;
+        let digest = sheet.digest()?;
+        if digest != self.digest || sheet.payee(&self.payee)? != self.name {
+            return Err(invalid("The submitted sheet changed."));
+        }
+        let id = db::new_id();
+        let at = db::now();
+        tx.execute(
+            "INSERT INTO split_signatures VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                id,
+                sheet.label_id,
+                sheet.release_id,
+                digest,
+                serde_json::to_string(&sheet)?,
+                self.payee,
+                self.name,
+                at,
+                user,
+                self.submitted_at,
+                self.code
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO changes (at,author,table_name,row_id,op,detail)
          VALUES (?,?,'split_signatures',?,'insert',?)",
-        params![at, user, id, digest],
-    )?;
-    tx.commit()?;
-    Ok(())
+            params![at, user, id, digest],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn sign(
+        c: &Catalogue,
+        user: &str,
+        sheet: &Sheet,
+        payee: &str,
+        name: &str,
+        consent: bool,
+    ) -> Result<()> {
+        let submission = Submission::new(sheet, user, payee, name, consent, [0; 32])?;
+        let code = submission.code.clone();
+        submission.confirm(c, user, sheet, &code, true)
+    }
+    #[test]
+    fn phone_consent_waits_for_matching_owner_confirmation() {
+        let c = Catalogue::open_in_memory("fixture").unwrap();
+        let label = c.ensure_label("A").unwrap();
+        let release = c
+            .create_release(&label, "036000291452", "Song", "single")
+            .unwrap();
+        for user in ["owner", "other"] {
+            c.conn()
+                .execute(
+                    "INSERT INTO contract_owners VALUES (?,?)",
+                    [label.as_str(), user],
+                )
+                .unwrap();
+        }
+        royalties::set_split(&c, &release, "One", "50", None).unwrap();
+        let sheet = current(&c, "owner", &label, &release).unwrap();
+        let submit = |seed| {
+            Submission::new(
+                &sheet,
+                "owner",
+                &sheet.shares[0].payee_id,
+                "One",
+                true,
+                [seed; 32],
+            )
+            .unwrap()
+        };
+        let before = c.change_count().unwrap();
+        let pending = submit(1);
+        let code = pending.code.clone();
+        assert_eq!(code.len(), 8);
+        assert!(history(&c, "owner", &label, &release).unwrap().is_empty());
+        assert!(pending.confirm(&c, "owner", &sheet, &code, false).is_err());
+        assert!(submit(2).confirm(&c, "owner", &sheet, &code, true).is_err());
+        let other = submit(3);
+        let code = other.code.clone();
+        assert!(other.confirm(&c, "other", &sheet, &code, true).is_err());
+        assert_eq!(c.change_count().unwrap(), before);
+        let pending = submit(4);
+        let code = pending.code.clone();
+        pending.confirm(&c, "owner", &sheet, &code, true).unwrap();
+        let receipts = history(&c, "owner", &label, &release).unwrap();
+        assert_eq!(receipts[0].confirmation_code.as_ref(), Some(&code));
+        let changed = submit(5);
+        let code = changed.code.clone();
+        royalties::set_split(&c, &release, "One", "40", None).unwrap();
+        assert!(changed.confirm(&c, "owner", &sheet, &code, true).is_err());
+        assert_eq!(history(&c, "owner", &label, &release).unwrap().len(), 1);
+    }
     #[test]
     fn agreement_is_exact_immutable_scoped_and_audited() {
         let c = Catalogue::open_in_memory("fixture").unwrap();

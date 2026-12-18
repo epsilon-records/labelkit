@@ -161,6 +161,7 @@ CREATE INDEX sales_period_idx ON sales(royalty_period_id);
 CREATE INDEX changes_row_idx ON changes(table_name, row_id);
 "#,
     crate::contracts::sheets::MIGRATION,
+    crate::contracts::sheets::CONFIRMATION,
 ];
 
 /// Release fields the app may edit, with how each one is stored.

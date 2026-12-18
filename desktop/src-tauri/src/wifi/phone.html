@@ -69,8 +69,8 @@
 			<small id="digest"></small>
 		</details>
 		<p>
-			Use trusted Wi-Fi only. Anyone with this code can sign. Your declared name and this sheet will
-			be saved on the owner’s Mac.
+			HTTP is unencrypted. Your name is self-declared. After signing, show your code and these terms
+			to the owner in person. Only the owner can save your signature on this Mac.
 		</p>
 		<form>
 			<label
@@ -126,15 +126,19 @@
 					event.preventDefault();
 					if ($('button').disabled) return;
 					$('form').hidden = true;
-					message('Saving signature…');
+					message('Submitting for owner confirmation…');
 					try {
-						await send({
+						const { code } = await send({
 							action: 'Sign',
 							digest,
 							name: $('#signer').value,
 							consent: $('#consent').checked
 						});
-						message('Signed and saved on the Mac. You can close this page.');
+						message(
+							'Pending owner confirmation · ' +
+								code +
+								' · Compare this code and the shares in person. Check the Mac for the final receipt.'
+						);
 					} catch {
 						message('Signature unconfirmed. Check with the owner before trying again.');
 					}
