@@ -7,8 +7,8 @@ info:
     sent as `Authorization: Bearer lk_…`. A key belongs to one label and sees only that
     label. Errors answer `{"error": {"code", "message"}}`. Lists page by id: pass the
     previous page's `next_cursor` as `after`. Every read operation needs the `catalog:read` scope.
-    Create endpoints require `catalog:write`. Existing keys keep their scopes; owners opt in by creating a
-    write-enabled key. Optional `Idempotency-Key` receipts are scoped to one key actor and route. Repeating
+    Create endpoints require `catalog:write`. A label owner must issue a new dedicated key per trusted
+    integration. Legacy write keys cannot create or replay receipts. Optional `Idempotency-Key` receipts are scoped to one key actor and route. Repeating
     the same JSON returns the original 201 response; a different JSON body with that key returns 409.
     The release id in a track route matches in any letter case, so a retry may change its case.
 servers:

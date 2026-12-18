@@ -30,7 +30,7 @@ async function post(path, body, credential = key, idem) {
 }
 try {
 	await db`insert into memberships(org_id,user_id,role,onboarded_at) values(${org},${actor},'agent',now())`;
-	await db`insert into api_keys(id,org_id,actor_id,name,prefix,key_sha256,scopes,created_by) values(${randomUUID()},${org},${actor},'Create HTTP proof','createci',${hash},array['catalog:read','catalog:write'],${actor})`;
+	await db`insert into api_keys(id,org_id,actor_id,name,prefix,key_sha256,scopes,created_by) values(${randomUUID()},${org},${actor},'Create HTTP proof','createci',${hash},array['catalog:read','integration:create'],${actor})`;
 	for (const path of [
 		'/v1/releases',
 		'/v1/recordings',

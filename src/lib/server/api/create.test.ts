@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { beforeEach, expect, it } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { createEndpoint } from './create';
-import { createApiKey, resolveApiKey } from '../api-keys';
+import { createApiKey, resolveApiKey, revokeApiKey, generateKey, listApiKeys } from '../api-keys';
 import { asUser, scopedTo } from '../db/scoped';
 import {
 	apiKeys,
@@ -34,7 +34,11 @@ beforeEach(async () => {
 	labelId = label.id;
 	for (const scopes of [['catalog:read', 'catalog:write'], ['catalog:read']]) {
 		const created = await asUser(db, owner, (tx) =>
-			createApiKey(tx, orgId, { name: scopes.join(','), scopes })
+			createApiKey(tx, orgId, {
+				name: scopes.join(','),
+				scopes,
+				trustedIntegration: scopes.includes('catalog:write')
+			})
 		);
 		const key = (await resolveApiKey(db, created.key))!;
 		if (scopes.includes('catalog:write')) writer = key;
@@ -239,4 +243,94 @@ it('keeps one receipt for a track retry that changes the release id letter case'
 	expect(again.status).toBe(201);
 	expect(await again.json()).toEqual(await first.json());
 	expect(await db.select().from(releaseTracks)).toHaveLength(1);
+});
+
+it('keeps legacy reads but denies all old writes and receipts, even with cached scopes', async () => {
+	const key = generateKey();
+	const actorId = randomUUID();
+	const id = randomUUID();
+	await db.insert(memberships).values({ orgId, userId: actorId, role: 'agent' });
+	await db.insert(apiKeys).values({
+		orgId,
+		actorId,
+		id,
+		createdBy: owner,
+		keySha256: key.hash,
+		prefix: key.prefix,
+		name: 'Legacy',
+		scopes: ['catalog:read', 'catalog:write']
+	});
+	const resolved = (await resolveApiKey(db, key.key))!;
+	expect(resolved.scopes).toEqual(['catalog:read']);
+	const listed = await asUser(db, owner, (tx) => listApiKeys(tx, orgId));
+	expect(listed.find((k) => k.id === id)).toMatchObject({
+		legacyWrite: true,
+		scopes: ['catalog:read']
+	});
+	const stale = { ...writer, id, actorId };
+	for (const op of ['artist', 'recording', 'track', 'release'] as const)
+		expect(
+			(
+				await call(
+					op,
+					op === 'track'
+						? { mode: 'existing', recording_id: randomUUID(), disc: 1, position: 1 }
+						: {},
+					stale,
+					randomUUID(),
+					'retry'
+				)
+			).status
+		).toBe(403);
+	await db.execute(sql`insert into api_create_requests(org_id,actor_id,route,key,fingerprint,response)
+ values(${orgId},${actorId},'/v1/artists','retry','old','{}')`);
+	expect(
+		await asUser(db, actorId, (tx) => tx.execute(sql`select * from api_create_requests`))
+	).toHaveLength(0);
+	await expect(
+		asUser(db, actorId, (tx) =>
+			tx.insert(parties).values({ orgId, displayName: 'Denied', matchKey: 'denied' })
+		)
+	).rejects.toThrow();
+	await expect(
+		asUser(db, owner, (tx) =>
+			tx
+				.update(apiKeys)
+				.set({ scopes: ['integration:create'] })
+				.where(eq(apiKeys.id, id))
+		)
+	).rejects.toThrow();
+});
+
+it('binds grants to the key and actor, including replay after rotation', async () => {
+	const body = { display_name: 'Retry' };
+	const post = (key: typeof writer) => call('artist', body, key, undefined, 'retry');
+	expect((await post(writer)).status).toBe(201);
+	expect((await post({ ...writer, id: reader.id })).status).toBe(403);
+	const next = await asUser(db, owner, (tx) =>
+		createApiKey(tx, orgId, {
+			name: 'Replacement',
+			scopes: ['catalog:write'],
+			trustedIntegration: true
+		})
+	);
+	const rotated = (await resolveApiKey(db, next.key))!;
+	expect(rotated.actorId).not.toBe(writer.actorId);
+	expect(rotated.scopes).toEqual(['catalog:write']);
+	await asUser(db, owner, (tx) => revokeApiKey(tx, orgId, writer.id));
+	expect((await post(writer)).status).toBe(403);
+	expect(
+		(await call('artist', { display_name: 'Replacement' }, rotated, undefined, 'retry')).status
+	).toBe(201);
+	const entries = await db.select().from(auditLog).where(eq(auditLog.entityId, writer.id));
+	expect(entries).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				actorId: owner,
+				action: 'api_key_create',
+				after: expect.objectContaining({ scopes: ['catalog:read', 'integration:create'] })
+			}),
+			expect.objectContaining({ actorId: owner, action: 'api_key_revoke' })
+		])
+	);
 });

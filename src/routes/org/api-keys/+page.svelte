@@ -20,8 +20,8 @@
 		<div class="eyebrow"><span>{data.orgName}</span></div>
 		<h1 class="title">API keys</h1>
 		<p class="soft">
-			Keys for the LabelKit API at <code>/v1</code>. Keys have only the selected scopes. Enable
-			catalog:write explicitly to let a key create catalogue records. Send it as
+			Keys for the LabelKit API at <code>/v1</code>. Use a separate key for each integration. Keep
+			AI tools on read access. Send the key as
 			<code>Authorization: Bearer lk_…</code>.
 		</p>
 	</section>
@@ -68,6 +68,20 @@
 					</Field.Field>
 				{/each}
 			</Field.Set>
+			<Field.Set>
+				<Field.Legend>Trusted catalogue integration</Field.Legend>
+				<p class="soft">
+					Keys issued before this change can no longer create records. Issue a new key for each
+					trusted integration. Anyone with this key can create artists, recordings, releases and
+					tracks without review. Never share it with AI tools. Use a separate key for processing.
+				</p>
+				<Field.Field orientation="horizontal" class="w-fit">
+					<Checkbox id="integration" name="integration" value={data.orgId} />
+					<Field.Label for="integration">
+						I authorise this named integration to create catalogue records for {data.orgName} (catalog:write).
+					</Field.Label>
+				</Field.Field>
+			</Field.Set>
 			<div><Button type="submit" variant="primary">Create key</Button></div>
 		</form>
 	</section>
@@ -89,7 +103,11 @@
 							<tr>
 								<td>{key.name}</td>
 								<td><code>lk_{key.prefix}_…</code></td>
-								<td>{key.scopes.join(', ')}</td>
+								<td>
+									{key.scopes.join(', ') || 'No access'}{#if key.legacyWrite}
+										· Create disabled{/if}{#if key.scopes.includes('catalog:write')}
+										· Trusted integration{/if}
+								</td>
 								<td>{day(key.createdAt)}</td>
 								<td>{day(key.lastUsedAt)}</td>
 								<td>

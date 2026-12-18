@@ -1,6 +1,6 @@
 # LabelKit CLI
 
-Read and search your catalogue, or create releases, recordings, artists and track placements. Use an API key with `catalog:read` for reads and `catalog:write` for creates.
+Read and search your catalogue, or create releases, recordings, artists and track placements. Use an API key with `catalog:read` for reads and a dedicated key newly authorised by the label owner with `catalog:write` for creates. Older write keys cannot create. Reconcile pending creates before rotating keys because retry receipts belong to a single key.
 
 ## Install from source
 

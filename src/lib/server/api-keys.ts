@@ -59,7 +59,7 @@ export class ApiKeyError extends Error {
 export async function createApiKey(
 	tx: Database,
 	orgId: string,
-	input: { name: string; scopes: readonly string[] },
+	input: { name: string; scopes: readonly string[]; trustedIntegration?: boolean },
 	gen = generateKey
 ): Promise<{ id: string; key: string; prefix: string }> {
 	const name = input.name.trim();
@@ -72,12 +72,21 @@ export async function createApiKey(
 	) {
 		throw new ApiKeyError(400, 'Choose at least one scope.');
 	}
+	const trusted = input.trustedIntegration === true;
+	if (
+		trusted !== scopes.includes('catalog:write') ||
+		(trusted && scopes.includes('processing:request'))
+	)
+		throw new ApiKeyError(
+			400,
+			'Confirm a dedicated integration for catalogue creation. Grant processing separately.'
+		);
 	const { key, prefix, hash } = gen();
 	const id = crypto.randomUUID();
 	try {
 		await tx.execute(
 			// One Postgres array literal; the scopes are checked against API_KEY_SCOPES above.
-			sql`select app.create_api_key(${id}::uuid, ${orgId}::uuid, ${name}, ${prefix}, ${hash}, ${`{${scopes.join(',')}}`}::text[])`
+			sql`select app.create_api_key(${id}::uuid, ${orgId}::uuid, ${name}, ${prefix}, ${hash}, ${`{${scopes.join(',')}}`}::text[]${trusted ? sql`, true` : sql.empty()})`
 		);
 	} catch (e) {
 		const code =
@@ -85,6 +94,11 @@ export async function createApiKey(
 			(e as { cause?: { code?: string } }).cause?.code;
 		if (code === '42501')
 			throw new ApiKeyError(403, 'Only an owner of this label can create API keys.');
+		if (code === '42883')
+			throw new ApiKeyError(
+				409,
+				'Integration grants are unavailable until the database upgrade completes.'
+			);
 		if (code === '54000')
 			throw new ApiKeyError(409, 'This label already has 10 live API keys. Revoke one first.');
 		throw e;
@@ -92,12 +106,14 @@ export async function createApiKey(
 	return { id, key, prefix };
 }
 
-export async function revokeApiKey(tx: Database, id: string): Promise<boolean> {
+export async function revokeApiKey(tx: Database, orgId: string, id: string): Promise<boolean> {
 	try {
 		const rows = await tx.execute<{ revoked: boolean }>(
-			sql`select app.revoke_api_key(${id}::uuid) as revoked`
+			sql`select app.revoke_api_key(id) as revoked from api_keys where id = ${id}::uuid and org_id = ${orgId}::uuid`
 		);
-		return Boolean((rows as unknown as Array<{ revoked: boolean }>)[0]?.revoked);
+		const [result] = rows as unknown as Array<{ revoked: boolean }>;
+		if (!result) throw new ApiKeyError(403, 'API key not found.');
+		return result.revoked;
 	} catch (e) {
 		const code =
 			(e as { code?: string; cause?: { code?: string } }).code ??
@@ -107,9 +123,18 @@ export async function revokeApiKey(tx: Database, id: string): Promise<boolean> {
 	}
 }
 
+// A legacy scope string is never evidence of a grant, even before migration 0057.
+function effectiveScopes(stored: string[]): ApiKeyScope[] {
+	return stored.flatMap((scope): ApiKeyScope[] => {
+		if (scope === 'integration:create') return ['catalog:write'];
+		if (scope === 'catalog:read' || scope === 'processing:request') return [scope];
+		return [];
+	});
+}
+
 /** The label's keys, newest first, without hashes (owners only, through RLS). */
-export function listApiKeys(tx: Database, orgId: string) {
-	return tx
+export async function listApiKeys(tx: Database, orgId: string) {
+	const keys = await tx
 		.select({
 			id: apiKeys.id,
 			name: apiKeys.name,
@@ -122,6 +147,11 @@ export function listApiKeys(tx: Database, orgId: string) {
 		.from(apiKeys)
 		.where(eq(apiKeys.orgId, orgId))
 		.orderBy(desc(apiKeys.createdAt));
+	return keys.map((key) => ({
+		...key,
+		scopes: effectiveScopes(key.scopes),
+		legacyWrite: key.scopes.includes('catalog:write')
+	}));
 }
 
 export type ResolvedKey = {
@@ -182,8 +212,6 @@ export async function resolveApiKey(
 		orgId: row.orgId,
 		orgName: row.orgName,
 		actorId: row.actorId,
-		scopes: row.scopes.filter((s): s is ApiKeyScope =>
-			(API_KEY_SCOPES as readonly string[]).includes(s)
-		)
+		scopes: effectiveScopes(row.scopes)
 	};
 }
