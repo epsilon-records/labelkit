@@ -1,5 +1,7 @@
 //! Run with QUEUE_TEST_URL pointing at a disposable local PostgreSQL cluster.
 //! Creates a fresh database and non-login role. Never uses DATABASE_URL.
+#[path = "support/catalogue.rs"]
+mod catalogue;
 mod support;
 
 use labelkit_server::*;
@@ -8,7 +10,7 @@ use std::sync::{Arc, Barrier, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use support::FakePartner;
 
-fn connection() -> Client {
+fn database() -> (&'static Config, &'static str) {
     static CONFIG: OnceLock<(Config, String)> = OnceLock::new();
     let (config, name) = CONFIG.get_or_init(|| {
         let mut config: Config = std::env::var("QUEUE_TEST_URL").unwrap().parse().unwrap();
@@ -35,6 +37,11 @@ fn connection() -> Client {
         .unwrap();
         (config, name)
     });
+    (config, name)
+}
+
+fn connection() -> Client {
+    let (config, name) = database();
     let mut db = config.connect(NoTls).unwrap();
     db.batch_execute(&format!("SET ROLE {name}")).unwrap();
     db

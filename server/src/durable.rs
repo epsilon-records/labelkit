@@ -20,6 +20,8 @@ pub enum StorageError {
     Report(#[from] ReportError),
     #[error("unknown job or wrong tenant")]
     UnknownJob,
+    #[error("catalogue release unavailable or changed")]
+    Catalogue,
     #[error("claim expired or already resolved")]
     Stale,
     #[error("invalid claim duration")]
@@ -108,7 +110,7 @@ impl DurableQueue {
 
     // Serialize even the first enqueue of a release. Always read after taking
     // the lock. Hash collisions only serialize unrelated releases.
-    fn history(
+    pub(crate) fn history(
         tx: &mut Transaction<'_>,
         tenant: &str,
         release: &str,
@@ -133,7 +135,18 @@ impl DurableQueue {
         }
         let mut tx = self.transaction()?;
         let mut q = Self::history(&mut tx, &delivery.tenant_id, &delivery.release_id)?;
-        let id = q.enqueue_as(delivery, now, JobId(next_id(&mut tx)?))?;
+        let id = Self::insert(&mut tx, &mut q, delivery, now)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub(crate) fn insert(
+        tx: &mut Transaction<'_>,
+        q: &mut Queue<()>,
+        delivery: Delivery,
+        now: SystemTime,
+    ) -> Result<JobId, StorageError> {
+        let id = q.enqueue_as(delivery, now, JobId(next_id(tx)?))?;
         let job = q.jobs.last().unwrap();
         tx.execute(
             "INSERT INTO delivery.jobs (tenant, release, id, payload) VALUES ($1,$2,$3,$4)",
@@ -144,7 +157,6 @@ impl DurableQueue {
                 &Json(job),
             ],
         )?;
-        tx.commit()?;
         Ok(id)
     }
 

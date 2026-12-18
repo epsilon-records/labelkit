@@ -15,6 +15,8 @@
 //! Use one queue per partner. A second distributor is another implementation of
 //! [`PartnerClient`].
 
+mod catalogue;
+pub use catalogue::CatalogueRelease;
 mod durable;
 pub mod ern;
 pub use durable::{Claim, DurableQueue, Resolution, StorageError};
