@@ -2,11 +2,12 @@ import { european, type CampaignRelease } from './campaign';
 
 export function poster(image: CanvasImageSource, r: CampaignRelease, vertical: boolean) {
 	const canvas = document.createElement('canvas');
-	canvas.width = 1080;
-	canvas.height = vertical ? 1920 : 1080;
-	const ctx = canvas.getContext('2d')!;
+	canvas.width = vertical ? 720 : 1080;
+	canvas.height = vertical ? 1280 : 1080;
+	const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+	if (vertical) ctx.scale(2 / 3, 2 / 3);
 	ctx.fillStyle = '#111114';
-	ctx.fillRect(0, 0, 1080, canvas.height);
+	ctx.fillRect(0, 0, 1080, vertical ? 1920 : 1080);
 	const size = vertical ? 972 : 760;
 	const top = vertical ? 256 : 38;
 	ctx.drawImage(image, (1080 - size) / 2, top, size, size);
@@ -34,6 +35,33 @@ export function jpeg(canvas: HTMLCanvasElement) {
 	);
 }
 
+// Real-time encoding can drift under load. Fail before offering a broken draft.
+async function checkMovie(blob: Blob, length: number) {
+	const preview = document.createElement('video');
+	const url = URL.createObjectURL(blob);
+	let timeout: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await new Promise<void>((resolve, reject) => {
+			const failed = () => reject(Error('Could not read the recorded MP4.'));
+			preview.onloadedmetadata = () => resolve();
+			preview.onerror = failed;
+			timeout = setTimeout(failed, 10000);
+			preview.preload = 'metadata';
+			preview.src = url;
+		});
+		if (
+			!Number.isFinite(preview.duration) ||
+			Math.abs(preview.duration - length) > 0.5 ||
+			preview.videoWidth !== 720 ||
+			preview.videoHeight !== 1280
+		)
+			throw Error('Video capture fell behind. Keep Promote in front and try again.');
+	} finally {
+		clearTimeout(timeout);
+		URL.revokeObjectURL(url);
+	}
+}
+
 // Capture only the canvas and a private audio graph. No microphone or speakers.
 export async function video(
 	ctx: AudioContext,
@@ -50,7 +78,7 @@ export async function video(
 	const gain = ctx.createGain();
 	const output = ctx.createMediaStreamDestination();
 	source.connect(gain).connect(output);
-	const stream = canvas.captureStream(30);
+	const stream = canvas.captureStream(24);
 	stream.addTrack(output.stream.getAudioTracks()[0]);
 	const chunks: Blob[] = [];
 	let timer: ReturnType<typeof setInterval> | undefined;
@@ -81,14 +109,16 @@ export async function video(
 			timer = setInterval(() => {
 				pen.fillStyle = '#ffc170';
 				pen.fillRect(54, 1620, 972 * Math.min(1, (ctx.currentTime - now) / length), 6);
-			}, 1000 / 30);
+			}, 1000 / 24);
 			timeout = setTimeout(
 				() => reject(Error('Recording timed out. Keep Promote open while rendering.')),
 				(length + 10) * 1000
 			);
 		});
 		if (!chunks.length) throw Error('No MP4 was produced.');
-		return new Blob(chunks, { type: 'video/mp4' });
+		const movie = new Blob(chunks, { type: 'video/mp4' });
+		await checkMovie(movie, length);
+		return movie;
 	} finally {
 		clearInterval(timer);
 		clearTimeout(timeout);

@@ -105,7 +105,7 @@
 		busy = 'Analysing master…';
 		try {
 			const copy = propose(info, voice, link);
-			context = new AudioContext();
+			context = new AudioContext({ sampleRate: 48000, latencyHint: 'playback' });
 			await context.resume();
 			const buffer = await context.decodeAudioData(await read(audio));
 			const file = analysis?.[0];

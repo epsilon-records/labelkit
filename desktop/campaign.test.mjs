@@ -1,7 +1,7 @@
 // Run with the desktop dev server on port 5174. All Tauri calls stay in this page.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-const browser = await chromium.launch();
+const browser = await chromium.launch({ args: ['--disable-gpu', '--audio-buffer-size=4096'] });
 try {
 	const page = await browser.newPage();
 	page.on('pageerror', console.error);
@@ -108,7 +108,7 @@ try {
 	assert.match(await page.locator('.preview').innerText(), /15 s from 5.0 s/);
 	assert.deepEqual(
 		await page.locator('video').evaluate((v) => [v.videoWidth, v.videoHeight]),
-		[1080, 1920]
+		[720, 1280]
 	);
 	assert.deepEqual(
 		await page.locator('img').evaluate((v) => [v.naturalWidth, v.naturalHeight]),
@@ -132,6 +132,58 @@ try {
 	assert.equal(calls[1][1].kind, 'image');
 	assert.equal(await page.getByText('Save draft').count(), 2);
 	console.log('Offline campaign passed.');
+	const ui = await browser.newPage();
+	ui.on('pageerror', console.error);
+	await ui.route('http://localhost:5174/', (route) =>
+		route.fulfill({ contentType: 'text/html', body: '<main></main>' })
+	);
+	await ui.goto('http://localhost:5174/');
+	await ui.evaluate(async () => {
+		const { mount } = await import('/node_modules/.vite/deps/svelte.js');
+		const { default: View } = await import('/src/lib/PromoteView.svelte');
+		window.results = [];
+		window.__TAURI_INTERNALS__ = {
+			invoke: async (cmd, args) => {
+				if (cmd === 'promote_labels') return [{ name: 'Test', org_id: 'org', role: 'owner' }];
+				if (cmd === 'promote_state')
+					return {
+						accounts: [{ id: 'one', connected: true, platform: 'instagram', handle: 'mock' }],
+						posts: [1, 2].map((n) => ({
+							id: 'draft' + n,
+							account_id: 'one',
+							kind: 'reel',
+							status: 'draft',
+							updated_at: '2026-01-01T10:00:00.123456Z',
+							scheduled_at: '2030-01-01T10:00:00Z',
+							caption: 'caption ' + n
+						}))
+					};
+				if (cmd === 'list_releases') return [];
+				window.results.push([cmd, args]);
+				if (cmd === 'plugin:dialog|message') return window.accept ? 'Approve' : 'Not yet';
+				if (cmd === 'promote_approve') return;
+				throw Error(cmd);
+			}
+		};
+		mount(View, {
+			target: document.querySelector('main'),
+			props: { onerror: console.error, onok: () => {} }
+		});
+	});
+	const buttons = ui.getByRole('button', { name: 'Approve', exact: true });
+	await buttons.first().click();
+	assert.deepEqual(await ui.evaluate(() => window.results.map((x) => x[0])), [
+		'plugin:dialog|message'
+	]);
+	await ui.evaluate(() => (window.accept = true));
+	await buttons.nth(1).click();
+	await ui.waitForFunction(() => window.results.length === 3);
+	const actions = await ui.evaluate(() => window.results);
+	assert.deepEqual(actions[2], [
+		'promote_approve',
+		{ id: 'draft2', updatedAt: '2026-01-01T10:00:00.123456Z' }
+	]);
+	console.log('Cancel and explicit per-post approval passed.');
 } finally {
 	await browser.close();
 }

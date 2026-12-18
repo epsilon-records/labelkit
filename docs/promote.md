@@ -37,7 +37,10 @@ master. The app checks duration and peak data, but cannot distinguish two master
 of equal duration from a waveform alone. Without a result it measures local peaks.
 The highest sum of squared peaks over the chosen 15–30 s window determines the cut.
 Listen to the result before saving. The app records the excerpt with short fades
-and artwork locally in real time using WebKit MP4 capture, and renders a square JPEG.
+and artwork locally in real time using WebKit MP4 capture (720 × 1280), and renders a square JPEG.
+Keep Promote in front. A capture whose overall duration differs by more than half a second
+from the selection is rejected. Under load the artwork can hold on its last frame while
+audio finishes, so check the preview before saving.
 
 The opening line, release metadata and optional pre-save link seed editable
 templates. No model or remote rendering service runs. Proposed times are 18:00
