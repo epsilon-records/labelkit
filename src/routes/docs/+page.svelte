@@ -54,6 +54,23 @@
 						{#if operation.description}<p>{operation.description}</p>{/if}
 						<h4>Authentication</h4>
 						<p>{operation.auth}</p>
+						{#if operation.samples.length}
+							<h4>Read examples</h4>
+							{#if operation.auth !== 'No authentication required.'}<p>
+									Replace the YOUR_ placeholders locally. Keep keys on your server and out of
+									browser code.
+								</p>{/if}
+							{#each operation.samples as sample (sample.language)}
+								<details class="definition">
+									<summary>{sample.language}</summary>{@render schema(sample.code)}
+								</details>
+							{/each}
+						{:else if operation.method === 'POST'}
+							<p>
+								Only trusted integrations with a fresh owner grant can create records. Keep AI tools
+								read-only.
+							</p>
+						{/if}
 						<h4>Parameters</h4>
 						{#if operation.parameters.length}
 							{#each operation.parameters as parameter (`${parameter.location}:${parameter.name}`)}

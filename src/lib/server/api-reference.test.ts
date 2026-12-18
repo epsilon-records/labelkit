@@ -125,3 +125,19 @@ paths:
 	expect(validate({ id: 'x', extra: true })).toBe(false);
 	expect(validate({})).toBe(false);
 });
+
+it('generates all three examples from the published read URLs and security overrides', () => {
+	const source = readFileSync('docs/openapi.yaml', 'utf8');
+	for (const op of apiReference(source).groups.flatMap((g) => g.operations)) {
+		if (op.method !== 'GET') {
+			expect(op.samples).toEqual([]);
+			continue;
+		}
+		expect(op.samples.map((s) => s.language)).toEqual(['curl', 'JavaScript', 'Python']);
+		const path = op.path.replace('{id}', 'YOUR_ID') + (op.path === '/v1/search' ? '?q=YOUR_Q' : '');
+		for (const { code } of op.samples) {
+			expect(code).toContain('https://api.labelkit.co' + path);
+			expect(code.includes('Bearer YOUR_API_KEY')).toBe(op.path !== '/v1/openapi.yaml');
+		}
+	}
+});

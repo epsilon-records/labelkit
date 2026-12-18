@@ -1,3 +1,4 @@
+import { readSamples } from './api-samples';
 import { parse } from 'yaml';
 
 const object = (value: unknown): Record<string, unknown> =>
@@ -75,6 +76,7 @@ export function apiReference(raw: string) {
 			})
 			.join(' OR ');
 	};
+	const servers = array(spec.servers).map((server) => text(object(server).url));
 	const groups = new Map<string, ReturnType<typeof operation>[]>();
 	const ids = new Set<string>();
 	function operation(
@@ -89,7 +91,7 @@ export function apiReference(raw: string) {
 		);
 		if (ids.has(id)) throw new Error(`Duplicate operation anchor: ${id}`);
 		ids.add(id);
-		return {
+		const result = {
 			id,
 			method: method.toUpperCase(),
 			path,
@@ -131,6 +133,7 @@ export function apiReference(raw: string) {
 				};
 			})
 		};
+		return { ...result, samples: readSamples(servers[0], result) };
 	}
 	for (const [path, raw] of Object.entries(object(spec.paths))) {
 		const item = resolve(raw);
@@ -146,7 +149,7 @@ export function apiReference(raw: string) {
 		title: text(object(spec.info).title),
 		version: text(object(spec.info).version),
 		description: text(object(spec.info).description),
-		servers: array(spec.servers).map((server) => text(object(server).url)),
+		servers,
 		groups: [...groups].map(([tag, operations]) => ({ tag, operations }))
 	};
 }

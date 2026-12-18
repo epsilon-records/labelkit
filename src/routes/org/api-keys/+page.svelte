@@ -19,6 +19,7 @@
 	<section class="stack">
 		<div class="eyebrow"><span>{data.orgName}</span></div>
 		<h1 class="title">API keys</h1>
+		<a class="linkish" href="/docs">API reference and examples</a>
 		<p class="soft">
 			Keys for the LabelKit API at <code>/v1</code>. Use a separate key for each integration. Keep
 			AI tools on read access. Send the key as

@@ -48,6 +48,7 @@ export function apiHostRoute(path: string): ApiHostRoute {
 export const API_INDEX = {
 	name: 'LabelKit API',
 	version: 'v1',
+	docs: 'https://labelkit.co/docs',
 	openapi: `${API_BASE_URL}${OPENAPI_PATH}`,
 	auth: 'Authorization: Bearer lk_… (create a key on the API keys page in LabelKit)'
 } as const;
