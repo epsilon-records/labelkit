@@ -20,6 +20,8 @@ pub use catalogue::{CatalogueDraft, CatalogueRelease, DeliveryFacts, RecordingFa
 mod durable;
 pub mod ern;
 pub use durable::{Claim, DurableQueue, Resolution, StorageError};
+mod media;
+pub use media::{TestStorage, TransferError};
 mod partner;
 mod queue;
 

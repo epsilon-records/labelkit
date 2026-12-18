@@ -32,6 +32,8 @@ pub struct RecordingFacts {
 
 impl DeliveryFacts {
     fn complete(&self, mut source: Value, tenant: &str) -> Result<ern::Snapshot, StorageError> {
+        crate::media::manifest(&source)?;
+        source.as_object_mut().unwrap().remove("media");
         let r = &mut source["release"];
         r["metadataLanguage"] = self.metadata_language.clone().into();
         r["parentalWarning"] = self.parental_warning.clone().into();
@@ -240,7 +242,7 @@ impl CatalogueRelease {
             action: Action::NewRelease,
             stores,
             ern_xml: self.parse()?.generate(&self.tenant, header)?,
-            assets: vec![],
+            assets: crate::media::assets(&self.source)?,
         };
         let id = DurableQueue::insert(&mut tx, &mut history, delivery, now)?;
         // Match withAudit: write as the pinned user in the job transaction.

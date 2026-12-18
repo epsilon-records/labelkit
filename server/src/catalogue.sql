@@ -29,6 +29,16 @@ WITH target AS (
 )
 SELECT app.current_user_id()::text, r.org_id::text, r.id::text,
     jsonb_build_object(
+        'media',(SELECT jsonb_agg(jsonb_build_object(
+            'id',a.asset,'recording',a.recording,'format',a.format,
+            'size',coalesce(m.size_bytes,a.size_bytes),'digest',coalesce(m.sha256,a.sha256))
+            ORDER BY a.recording NULLS LAST)
+            FROM test_media.selections a LEFT JOIN public.masters m
+              ON m.org_id=a.tenant AND m.recording_id=a.recording AND m.id=a.asset
+              AND m.status='ready' AND m.completed_at IS NOT NULL AND m.format='wav'
+              AND m.sha256=m.claimed_sha256 AND m.upload_id IS NULL
+              AND m.object_key='orgs/'||a.tenant||'/recordings/'||a.recording||'/masters/'||a.asset||'.wav'
+            WHERE a.tenant=r.org_id AND a.release=r.id),
         'orgId',r.org_id,
         'release',jsonb_build_object(
             'id',r.id,'orgId',r.org_id,'labelId',r.label_id,'upc',r.upc,

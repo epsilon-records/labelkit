@@ -1,3 +1,5 @@
+#[path = "media.rs"]
+mod media;
 use super::*;
 
 const ORG: &str = "20000000-0000-7000-8000-000000000001";
@@ -80,6 +82,7 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
             )
             .unwrap();
     }
+    media::seed(&mut admin);
     let mut db = connection();
     assert!(CatalogueRelease::load(&mut db.transaction().unwrap(), RELEASE).is_err());
     assert!(CatalogueRelease::load(&mut scoped(&mut db, OTHER), RELEASE).is_err());
@@ -183,6 +186,22 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
         VALUES ('20000000-0000-7000-8000-000000000001','10000000-0000-7000-8000-000000000001','owner',now())").unwrap();
 
     for (change, restore) in [
+        (
+            "UPDATE masters SET status='verifying'",
+            "UPDATE masters SET status='ready'",
+        ),
+        (
+            "UPDATE masters SET claimed_sha256=NULL",
+            "UPDATE masters SET claimed_sha256=sha256",
+        ),
+        (
+            "UPDATE masters SET size_bytes=size_bytes+1",
+            "UPDATE masters SET size_bytes=size_bytes-1",
+        ),
+        (
+            "UPDATE masters SET org_id='30000000-0000-7000-8000-000000000001',recording_id='30000000-0000-7000-8000-000000000004',object_key=replace(object_key,'20000000-','30000000-')",
+            "UPDATE masters SET org_id='20000000-0000-7000-8000-000000000001',recording_id='20000000-0000-7000-8000-000000000004',object_key=replace(object_key,'30000000-','20000000-')",
+        ),
         (
             "UPDATE memberships SET role='catalog_manager' WHERE user_id='10000000-0000-7000-8000-000000000001'",
             "UPDATE memberships SET role='owner'",
@@ -345,14 +364,5 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
     );
     assert_eq!(audit.get::<_, String>(2), RELEASE);
     assert_eq!(audit.get::<_, String>(3), "3");
-    let partner = FakePartner::default();
-    partner.fail_next(PartnerError::Unknown("reply lost".into()));
-    assert_eq!(send(&mut queue(ORG), &partner, 0), id);
-    let sent = partner.sent.borrow();
-    assert_eq!(sent[0].tenant_id, ORG);
-    assert_eq!(sent[0].version, 3);
-    assert!(sent[0].ern_xml.contains("Edited"));
-    assert!(queue(ORG).retry(id, at(9999)).is_err());
-    assert!(queue(ORG).claim(at(9999), LEASE).unwrap().is_none());
-    assert!(enqueue(&current, scoped(&mut db, ORG)).is_err());
+    media::exercise(id, &current, &mut db, &mut admin);
 }
