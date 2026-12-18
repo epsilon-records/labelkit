@@ -1,15 +1,9 @@
 import { pathToFileURL } from 'node:url';
 
-// The published site must reach the callback on the host that owns the PKCE cookie. labelkit.co is
-// the primary site and Supabase Auth's fallback (Site URL); every host the app is served on needs
-// its own exact callback allowed, or Supabase silently falls back to the Site URL and sign-in breaks
-// (docs/magic-link-redirects.md, EPSILON-134).
+// The central host owns the PKCE cookie with label sessions enabled.
+// Legacy provisioning manages label callbacks separately. This check is additive
+// and cannot verify operator cleanup (see docs/magic-link-redirects.md).
 export const AUTH_SITE_URL = 'https://labelkit.co';
-/**
- * The hosts this check requires: LabelKit itself. A label's own domain gets its callback when its
- * owner sets the domain up on /org/branding (src/lib/server/custom-domain.ts, knowledge labelkit
- * 0036); this patch only ever adds, so those entries are kept.
- */
 export const AUTH_HOSTS = [AUTH_SITE_URL];
 export const AUTH_CALLBACK_URLS = AUTH_HOSTS.map((host) => `${host}/auth/callback`);
 

@@ -13,7 +13,7 @@ import type { Database } from './audit';
  *   2. DNS: the owner adds a TXT record at _labelkit-verify.<domain> holding the token, and points
  *      the domain at the LabelKit site (CNAME, or A records for an apex domain).
  *   3. verify: the app reads the TXT record, provisions the domain (Netlify alias, which brings
- *      TLS, and the Supabase Auth callback), then app.activate_org_domain makes it the label's
+ *      TLS, plus the Supabase Auth callback only with label sessions off), then app.activate_org_domain makes it the label's
  *      custom_domain. Branding, sign-in and the tab icon then follow on that host.
  *
  * No domain is special-cased: Epsilon's own goes through the same steps as any other label's.

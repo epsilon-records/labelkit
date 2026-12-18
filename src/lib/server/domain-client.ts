@@ -1,8 +1,13 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import type { Provisioner } from './custom-domain.js';
-import { DomainError, parseDomain } from './domain-provider.js';
+import { DomainError, operationVersion, parseDomain } from './domain-provider.js';
 
-export function remoteProvisioner(origin?: string, key?: string, http = fetch): Provisioner {
+export function remoteProvisioner(
+	origin?: string,
+	key?: string,
+	http = fetch,
+	labelSessions = false
+): Provisioner {
 	const configured =
 		!!origin &&
 		/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origin) &&
@@ -13,7 +18,7 @@ export function remoteProvisioner(origin?: string, key?: string, http = fetch): 
 		if (!configured)
 			throw new DomainError(503, 'Domain setup is not configured for this site yet.');
 		if (parseDomain(domain) !== domain) throw new DomainError(400, 'Invalid domain.');
-		const path = '/v1/' + action + '/' + domain;
+		const path = '/' + operationVersion(labelSessions) + '/' + action + '/' + domain;
 		const stamp = Date.now() + '.' + randomUUID();
 		const signature = createHmac('sha256', key)
 			.update(stamp + ' ' + path)

@@ -116,6 +116,7 @@ References: [Supabase redirect URL configuration](https://supabase.com/docs/guid
 
 labelkit.co is now the primary site and Supabase Auth's Site URL. erms.epsilonrecords.com stays as
 Epsilon's branded host. `scripts/auth-redirects.mjs` now expects `site_url` to be
-`https://labelkit.co` and an exact `/auth/callback` entry for each production host
-(`AUTH_HOSTS`). Every customer domain added later must be listed there as well and added to the
-allowlist before anyone signs in on it.
+`https://labelkit.co` and the central `/auth/callback` entry. With `LABEL_SESSIONS` off,
+domain setup separately manages each label callback. With it on, only the central host
+handles authentication (decision 0054). The script preserves existing entries and cannot
+verify their removal. Follow the [operator rollout](../README.md#sign-in-email) before switching.

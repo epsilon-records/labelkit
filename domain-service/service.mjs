@@ -1,6 +1,11 @@
 import { createServer } from 'node:http';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { DomainError, parseDomain, provisioner } from '../src/lib/server/domain-provider.ts';
+import {
+	DomainError,
+	operationVersion,
+	parseDomain,
+	provisioner
+} from '../src/lib/server/domain-provider.ts';
 
 /** @param {string} key
  * @param {import("../src/lib/server/domain-provider.ts").ProvisionConfig} config */
@@ -30,9 +35,10 @@ export function domainServer(key, config) {
 		for (const [id, expires] of seen) if (expires < now) seen.delete(id);
 		if (seen.has(stamp)) return respond(401);
 		seen.set(stamp, time + 30000);
-		const match = /^\/v1\/(add|remove)\/([a-z0-9.-]{1,253})$/.exec(req.url ?? '');
+		const match = /^\/(v1|v2)\/(add|remove)\/([a-z0-9.-]{1,253})$/.exec(req.url ?? '');
 		if (!match) return respond(400);
-		const [, action, domain] = match;
+		const [, version, action, domain] = match;
+		if (version !== operationVersion(config.labelSessions)) return respond(503);
 		try {
 			if (parseDomain(domain) !== domain) return respond(400);
 		} catch {
@@ -59,7 +65,10 @@ export function domainServer(key, config) {
 
 if (import.meta.main) {
 	const env = process.env;
+	if (env.LABEL_SESSIONS !== undefined && !['true', 'false'].includes(env.LABEL_SESSIONS))
+		throw new Error('Invalid LABEL_SESSIONS');
 	domainServer(env.DOMAIN_SERVICE_KEY ?? '', {
+		labelSessions: env.LABEL_SESSIONS === 'true',
 		netlifyToken: env.NETLIFY_API_TOKEN,
 		netlifySiteId: env.NETLIFY_SITE_ID,
 		supabaseToken: env.SUPABASE_ACCESS_TOKEN,

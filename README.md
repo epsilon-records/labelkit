@@ -318,10 +318,32 @@ preference the existing switch cookie applies. An unavailable choice falls back 
 membership. Only an opened membership of an open label with a provisioned `custom_domain`
 can use the one-time handoff. Signing out there ends only that host session.
 
-Before rollout, apply migrations through 0056, stop provisioning Supabase redirects for label
-domains in both provisioning paths, remove existing label redirects from Auth, and verify
-the central callback, handoff, isolation and logout on a controlled preview. Keep the flag
-off until those changes are coordinated with the operator.
+**Operator rollout (Oracle or Nate only).** Keep `LABEL_SESSIONS` off by default.
+
+1. Apply migrations through 0056. Stage the new service first with the flag off, then
+   the site. Legacy clients still sign `/v1`. Scoped clients sign `/v2`. Old services
+   reject v2 and new services reject a version inconsistent with their own flag before
+   touching providers. Never retry with a different version or switch to local tokens.
+2. Rehearse on isolated, operator-controlled preview infrastructure with a separate Auth
+   project, test mail sink and controlled DNS. Ensure the central origin resolves to the
+   test site in this environment. Stop if any link, credential or provider targets production.
+   Test both provisioning paths separately. Verify legacy add/remove and sign-in first.
+3. Pause domain changes and sign-in, drain old instances and pending operations, and
+   inventory active, retired and previously detached hosts. Save the current redirect list
+   securely. Keep the central Site URL and exact central `/auth/callback` plus unrelated
+   entries. Remove only confirmed label callbacks, checking for wildcard coverage and
+   resolving ambiguous entries before proceeding. Re-read before and after the edit to
+   detect concurrent changes. Scoped provisioning never cleans up old Auth entries.
+4. Set `LABEL_SESSIONS=true` on the isolated service (if used), then the site. Verify
+   add, replacement and removal change only aliases. Check a fresh label login finishes
+   centrally, hands off once to the last-used active label, denies replay and cross-label
+   access and signs out locally. Check a label without a domain stays central. Only after
+   preview passes, repeat the coordinated sequence in production and verify before reopening.
+5. For rollback, pause and drain again. Restore the provisioning runtime's Supabase
+   management settings and reconcile exact callbacks for **currently verified active**
+   domains, including additions since cutover. Never restore retired hosts or overwrite
+   unrelated changes. Switch service then site to false, retry pending operations and
+   verify fresh legacy links and domain cleanup before resuming.
 
 **Return address with the flag off.** A sign-in link carries its return address (`redirect_to`) only when that is on
 LabelKit itself, or a label's own domain and the recipient is a member of that label. Otherwise the
@@ -505,24 +527,24 @@ A domain is set up in two steps (`src/lib/server/custom-domain.ts`, migration 00
    records: a TXT record at `_labelkit-verify.<domain>` holding `labelkit-verify=<token>`, and a
    CNAME to `labelkit.netlify.app` (an A record to `75.2.60.5` for an apex domain).
 2. The owner clicks **Check DNS and set up**. The app reads the TXT record, adds the domain as an
-   alias on this Netlify site (Netlify then issues its certificate), adds
+   alias on this Netlify site (Netlify then issues its certificate), and only with label sessions off adds
    `https://<domain>/auth/callback` to Supabase Auth's redirect allowlist, and then
    `app.activate_org_domain` makes it the label's `custom_domain`. A domain another label already
    uses is refused.
 
-Removing a domain, or moving to a new one, takes the old one off Netlify and Supabase Auth.
+Removing a domain, or moving to a new one, takes the old one off Netlify and, with label sessions off, Supabase Auth.
 
 ### Isolated domain setup
 
 The branding action checks owner access, verifies DNS and rechecks the pending request under
 the database lock. The service trusts the site to make those checks. Its signing key can add
-or remove aliases and callbacks for non-reserved hostnames on the configured site and project.
+or remove aliases and (only with label sessions off) callbacks for non-reserved hostnames on the configured site and project.
 Protect it as a production secret. The service has no database access and accepts no provider
 URLs, project IDs or configuration objects from the caller.
 
 1. Build from the repository root with `docker build -f domain-service/Dockerfile -t domain-service .`.
    Run one instance in a separate deployment with its own secret store and access policy.
-   Give only this runtime the four variables below, using dedicated accounts with the smallest
+   Give only this runtime the required provider variables below, using dedicated accounts with the smallest
    available access. Keep them out of builds, shared environment groups, previews and logs.
    A second function sharing the site's environment does not isolate credentials.
 2. Generate a dedicated random 32-byte key encoded as 64 lowercase hex characters.
@@ -553,7 +575,9 @@ Service runtime variables
 | `SUPABASE_ACCESS_TOKEN` | A Supabase personal access token (Account → Access tokens). It reaches every project the account can, so use an account with access to this project only.                                     |
 | `SUPABASE_PROJECT_REF`  | The project ref, the subdomain of the Supabase API URL. Not a secret.                                                                                                                         |
 
-The service refuses to start with missing credentials.
+Set `LABEL_SESSIONS` to match the site (unset defaults to false). Both modes require the
+Netlify pair. Supply the Supabase pair only when false. The service refuses to start with
+missing required credentials or an invalid flag.
 
 ## Closing and purging a label
 
