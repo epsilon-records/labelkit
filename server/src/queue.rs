@@ -22,6 +22,7 @@ pub struct JobId(usize);
 /// What the caller asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delivery {
+    pub tenant_id: String,
     pub release_id: String,
     pub version: u32,
     pub action: Action,
@@ -81,6 +82,16 @@ pub struct Job {
 }
 
 impl Job {
+    // Polls and webhooks can arrive in either order. Without a partner sequence
+    // number the first terminal outcome wins for each store on this submission.
+    fn record(&mut self, reports: &[StoreReport]) {
+        for report in reports {
+            if let Some(outcome @ StoreOutcome::Processing) = self.stores.get_mut(&report.store) {
+                *outcome = report.outcome.clone();
+            }
+        }
+    }
+
     pub fn submission(&self) -> &Submission {
         &self.submission
     }
@@ -107,7 +118,7 @@ pub struct StoreStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EnqueueError {
-    #[error("the release ID, the ERN message and the store list must not be empty")]
+    #[error("the tenant ID, the release ID, the ERN message and the store list must not be empty")]
     Incomplete,
     #[error("version {version} is not newer than version {latest}, already queued or sent")]
     VersionNotNewer { version: u32, latest: u32 },
@@ -153,46 +164,81 @@ impl<P: PartnerClient> Queue<P> {
         &self.partner
     }
 
-    pub fn job(&self, id: JobId) -> Option<&Job> {
-        self.jobs.get(id.0)
+    pub fn job(&self, tenant_id: &str, id: JobId) -> Option<&Job> {
+        self.jobs
+            .get(id.0)
+            .filter(|job| job.submission.tenant_id == tenant_id)
     }
 
     /// Jobs of a release that were not rejected, oldest first.
-    fn standing<'a>(&'a self, release_id: &'a str) -> impl Iterator<Item = &'a Job> {
+    fn standing<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        release_id: &'a str,
+    ) -> impl Iterator<Item = &'a Job> {
         self.jobs.iter().filter(move |job| {
-            job.submission.release_id == release_id && !matches!(job.state, JobState::Rejected(_))
+            job.submission.tenant_id == tenant_id
+                && job.submission.release_id == release_id
+                && !matches!(job.state, JobState::Rejected(_))
         })
     }
 
-    /// Whether the latest delivery to every store named is already a takedown.
-    fn taken_down(&self, delivery: &Delivery) -> bool {
-        delivery.stores.iter().all(|store| {
-            self.standing(&delivery.release_id)
-                .filter(|job| job.stores.contains_key(store))
-                .last()
-                .is_some_and(|job| job.submission.action == Action::Takedown)
-        })
+    // Recheck before sending: an earlier queued release may have been rejected.
+    fn validate_targets(
+        &self,
+        before: usize,
+        tenant: &str,
+        release: &str,
+        action: Action,
+        stores: &[StoreId],
+    ) -> Result<(), EnqueueError> {
+        let earlier = self.jobs[..before].iter().rev().filter(|job| {
+            job.submission.tenant_id == tenant
+                && job.submission.release_id == release
+                && !matches!(job.state, JobState::Rejected(_))
+        });
+        if action != Action::NewRelease && earlier.clone().next().is_none() {
+            return Err(EnqueueError::NothingDelivered);
+        }
+        for store in stores {
+            let previous = earlier
+                .clone()
+                .find(|job| job.stores.contains_key(store))
+                .map(|job| job.submission.action);
+            match (action, previous) {
+                (Action::Takedown, None) => return Err(EnqueueError::NothingDelivered),
+                (Action::Takedown, Some(Action::Takedown)) => {
+                    return Err(EnqueueError::AlreadyTakenDown);
+                }
+                (Action::NewRelease, Some(Action::NewRelease | Action::Update)) => {
+                    return Err(EnqueueError::AlreadyDelivered);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub fn enqueue(&mut self, delivery: Delivery, now: SystemTime) -> Result<JobId, EnqueueError> {
-        if delivery.release_id.trim().is_empty()
+        if delivery.tenant_id.trim().is_empty()
+            || delivery.release_id.trim().is_empty()
             || delivery.ern_xml.trim().is_empty()
             || delivery.stores.is_empty()
+            || delivery.stores.iter().any(|s| s.0.trim().is_empty())
         {
             return Err(EnqueueError::Incomplete);
         }
-        let latest = self.standing(&delivery.release_id).last();
+        let latest = self
+            .standing(&delivery.tenant_id, &delivery.release_id)
+            .last();
         let latest_version = self
-            .standing(&delivery.release_id)
+            .standing(&delivery.tenant_id, &delivery.release_id)
             .map(|job| job.submission.version)
             .max();
         match (delivery.action, latest, latest_version) {
             (Action::NewRelease, None, _) => {}
             (Action::Update | Action::Takedown, None, _) => {
                 return Err(EnqueueError::NothingDelivered);
-            }
-            (Action::Takedown, ..) if self.taken_down(&delivery) => {
-                return Err(EnqueueError::AlreadyTakenDown);
             }
             // A takedown names the version it removes or a later one.
             (Action::Takedown, _, Some(latest)) if delivery.version >= latest => {}
@@ -208,6 +254,13 @@ impl<P: PartnerClient> Queue<P> {
             _ => {}
         }
 
+        self.validate_targets(
+            self.jobs.len(),
+            &delivery.tenant_id,
+            &delivery.release_id,
+            delivery.action,
+            &delivery.stores,
+        )?;
         let id = JobId(self.jobs.len());
         let stores = delivery
             .stores
@@ -222,7 +275,15 @@ impl<P: PartnerClient> Queue<P> {
                 last_error: None,
             },
             submission: Submission {
-                idempotency_key: format!("{}:{}:{}", delivery.release_id, delivery.version, id.0),
+                idempotency_key: format!(
+                    "{}:{}:{}:{}:{}",
+                    delivery.tenant_id.len(),
+                    delivery.tenant_id,
+                    delivery.release_id,
+                    delivery.version,
+                    id.0
+                ),
+                tenant_id: delivery.tenant_id,
                 release_id: delivery.release_id,
                 version: delivery.version,
                 action: delivery.action,
@@ -244,13 +305,25 @@ impl<P: PartnerClient> Queue<P> {
                 continue;
             };
             let waits_for_earlier = self.jobs[..index].iter().any(|earlier| {
-                earlier.submission.release_id == job.submission.release_id
+                earlier.submission.tenant_id == job.submission.tenant_id
+                    && earlier.submission.release_id == job.submission.release_id
                     && matches!(earlier.state, JobState::Queued { .. })
             });
             if not_before > now || waits_for_earlier {
                 continue;
             }
-            let result = self.partner.submit(&job.submission);
+            let submission = &job.submission;
+            if let Err(error) = self.validate_targets(
+                index,
+                &submission.tenant_id,
+                &submission.release_id,
+                submission.action,
+                &submission.stores,
+            ) {
+                self.jobs[index].state = JobState::Rejected(error.to_string());
+                continue;
+            }
+            let result = self.partner.submit(submission);
             let job = &mut self.jobs[index];
             job.attempts += 1;
             job.state = match result {
@@ -261,10 +334,15 @@ impl<P: PartnerClient> Queue<P> {
                 {
                     JobState::Stalled(reason)
                 }
-                Err(PartnerError::Temporary(reason)) => JobState::Queued {
-                    not_before: now + self.policy.delay(job.attempts),
-                    last_error: Some(reason),
-                },
+                Err(PartnerError::Temporary(reason)) => {
+                    match now.checked_add(self.policy.delay(job.attempts)) {
+                        Some(not_before) => JobState::Queued {
+                            not_before,
+                            last_error: Some(reason),
+                        },
+                        None => JobState::Stalled(reason),
+                    }
+                }
             };
             tried.push(job.id);
         }
@@ -272,8 +350,8 @@ impl<P: PartnerClient> Queue<P> {
     }
 
     /// Queues a stalled delivery again, with the same idempotency key.
-    pub fn retry(&mut self, id: JobId, now: SystemTime) -> Result<(), RetryError> {
-        let Some(job) = self.jobs.get(id.0) else {
+    pub fn retry(&mut self, tenant_id: &str, id: JobId, now: SystemTime) -> Result<(), RetryError> {
+        let Some(job) = self.job(tenant_id, id) else {
             return Err(RetryError::NotStalled);
         };
         let JobState::Stalled(reason) = &job.state else {
@@ -281,7 +359,7 @@ impl<P: PartnerClient> Queue<P> {
         };
         let reason = reason.clone();
         if self
-            .standing(&job.submission.release_id)
+            .standing(tenant_id, &job.submission.release_id)
             .any(|later| later.id.0 > id.0)
         {
             return Err(RetryError::Superseded);
@@ -299,19 +377,19 @@ impl<P: PartnerClient> Queue<P> {
     /// poll). Stores the delivery did not name are ignored.
     pub fn apply_report(
         &mut self,
+        tenant_id: &str,
         reference: &PartnerRef,
         reports: &[StoreReport],
     ) -> Result<(), ReportError> {
         let job = self
             .jobs
             .iter_mut()
-            .find(|job| matches!(&job.state, JobState::Accepted(r) if r == reference))
+            .find(|job| {
+                job.submission.tenant_id == tenant_id
+                    && matches!(&job.state, JobState::Accepted(r) if r == reference)
+            })
             .ok_or(ReportError::UnknownReference)?;
-        for report in reports {
-            if let Some(outcome) = job.stores.get_mut(&report.store) {
-                *outcome = report.outcome.clone();
-            }
-        }
+        job.record(reports);
         Ok(())
     }
 
@@ -326,14 +404,8 @@ impl<P: PartnerClient> Queue<P> {
             if !job.stores.values().any(|o| *o == StoreOutcome::Processing) {
                 continue;
             }
-            match self.partner.status(reference) {
-                Ok(reports) => {
-                    for report in reports {
-                        if let Some(outcome) = job.stores.get_mut(&report.store) {
-                            *outcome = report.outcome;
-                        }
-                    }
-                }
+            match self.partner.status(&job.submission.tenant_id, reference) {
+                Ok(reports) => job.record(&reports),
                 Err(error) => failed.push((job.id, error)),
             }
         }
@@ -341,10 +413,14 @@ impl<P: PartnerClient> Queue<P> {
     }
 
     /// Per store, where the latest delivery of this release stands.
-    pub fn release_status(&self, release_id: &str) -> BTreeMap<StoreId, StoreStatus> {
+    pub fn release_status(
+        &self,
+        tenant_id: &str,
+        release_id: &str,
+    ) -> BTreeMap<StoreId, StoreStatus> {
         let mut statuses = BTreeMap::new();
         for job in &self.jobs {
-            if job.submission.release_id != release_id {
+            if job.submission.tenant_id != tenant_id || job.submission.release_id != release_id {
                 continue;
             }
             for (store, outcome) in &job.stores {

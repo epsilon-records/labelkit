@@ -26,6 +26,7 @@ pub struct Submission {
     /// The same on every attempt of one delivery. A client must use it so that
     /// a retry after a lost reply does not deliver twice.
     pub idempotency_key: String,
+    pub tenant_id: String,
     pub release_id: String,
     pub version: u32,
     pub action: Action,
@@ -70,5 +71,9 @@ pub trait PartnerClient {
 
     /// Where an accepted submission stands in each store. A partner that only
     /// sends webhooks can return an empty list and feed [`crate::Queue::apply_report`].
-    fn status(&self, reference: &PartnerRef) -> Result<Vec<StoreReport>, PartnerError>;
+    fn status(
+        &self,
+        tenant_id: &str,
+        reference: &PartnerRef,
+    ) -> Result<Vec<StoreReport>, PartnerError>;
 }

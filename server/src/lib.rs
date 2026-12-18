@@ -8,6 +8,10 @@
 //! It holds its state in memory: nothing survives a restart yet. It never reads
 //! the clock or sleeps; callers pass `now` to [`Queue::run_due`].
 //!
+//! Supply canonical tenant IDs from authenticated server context, including
+//! for webhooks. Only trusted workers should access the partner and run or
+//! poll the whole queue. Partner references must be unique within a tenant.
+//!
 //! Use one queue per partner. A second distributor is another implementation of
 //! [`PartnerClient`].
 

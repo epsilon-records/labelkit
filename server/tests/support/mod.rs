@@ -5,12 +5,15 @@ use std::collections::{HashMap, VecDeque};
 
 use labelkit_server::{PartnerClient, PartnerError, PartnerRef, StoreReport, Submission};
 
+type Replies = HashMap<(String, PartnerRef), Result<Vec<StoreReport>, PartnerError>>;
+
 #[derive(Default)]
 pub struct FakePartner {
     /// Errors for the next submissions, in order; once empty, they succeed.
     errors: RefCell<VecDeque<PartnerError>>,
     pub sent: RefCell<Vec<Submission>>,
-    reports: RefCell<HashMap<PartnerRef, Result<Vec<StoreReport>, PartnerError>>>,
+    reports: RefCell<Replies>,
+    pub fixed_reference: Option<PartnerRef>,
 }
 
 impl FakePartner {
@@ -18,10 +21,15 @@ impl FakePartner {
         self.errors.borrow_mut().push_back(error);
     }
 
-    pub fn answer(&self, reference: &str, reply: Result<Vec<StoreReport>, PartnerError>) {
+    pub fn answer(
+        &self,
+        tenant: &str,
+        reference: &str,
+        reply: Result<Vec<StoreReport>, PartnerError>,
+    ) {
         self.reports
             .borrow_mut()
-            .insert(PartnerRef(reference.into()), reply);
+            .insert((tenant.into(), PartnerRef(reference.into())), reply);
     }
 }
 
@@ -30,14 +38,21 @@ impl PartnerClient for FakePartner {
         self.sent.borrow_mut().push(submission.clone());
         match self.errors.borrow_mut().pop_front() {
             Some(error) => Err(error),
-            None => Ok(PartnerRef(submission.idempotency_key.clone())),
+            None => Ok(self
+                .fixed_reference
+                .clone()
+                .unwrap_or_else(|| PartnerRef(submission.idempotency_key.clone()))),
         }
     }
 
-    fn status(&self, reference: &PartnerRef) -> Result<Vec<StoreReport>, PartnerError> {
+    fn status(
+        &self,
+        tenant_id: &str,
+        reference: &PartnerRef,
+    ) -> Result<Vec<StoreReport>, PartnerError> {
         self.reports
             .borrow()
-            .get(reference)
+            .get(&(tenant_id.into(), reference.clone()))
             .cloned()
             .unwrap_or_else(|| Ok(Vec::new()))
     }
