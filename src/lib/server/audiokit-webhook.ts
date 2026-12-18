@@ -1,4 +1,5 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { finishWithdrawal, withdrawn } from './audiokit-withdrawal';
 import { WebhookEvent } from './audio/contract';
 import { SIGNATURE_HEADER, verify } from './audio/webhook';
 import { recordSystemAudit, type Database } from './audit';
@@ -58,6 +59,9 @@ export async function applyWebhook(
 				.select({
 					id: audiokitJobs.id,
 					status: audiokitJobs.status,
+					operation: audiokitJobs.operation,
+					attempts: audiokitJobs.attempts,
+					error: audiokitJobs.error,
 					providerJobId: audiokitJobs.providerJobId,
 					orgId: audiokitJobs.orgId,
 					clientId: audiokitJobs.clientId
@@ -77,6 +81,41 @@ export async function applyWebhook(
 				throw new Rejected({ status: 404, message: 'Job not found' });
 			if (existingEvent) return { status: 200, body: { received: true, duplicate: true } };
 
+			// A signed terminal event can close a lost POST response without
+			// dispatching again. Never import its result or reopen the local job.
+			if (
+				job.status === 'canceled' &&
+				(job.error as { code?: string } | null)?.code === 'consent_withdrawn'
+			) {
+				if (
+					job.operation !== validEvent.data.operation ||
+					(job.providerJobId ? job.providerJobId !== provider_job_id : !job.attempts)
+				)
+					throw new Rejected({ status: 400, message: 'Withdrawn job mismatch' });
+				if (!job.providerJobId) {
+					// A missing binding cannot be recovered from contradictory evidence.
+					const [bound] = await tx
+						.select({ id: audiokitJobs.id })
+						.from(audiokitJobs)
+						.where(
+							and(
+								eq(audiokitJobs.clientId, input.scope.clientId),
+								eq(audiokitJobs.providerJobId, provider_job_id)
+							)
+						)
+						.limit(1);
+					if (bound) throw new Rejected({ status: 400, message: 'Withdrawn job mismatch' });
+				}
+				const [proof] = await tx
+					.select({ id: audiokitJobs.id })
+					.from(audiokitJobs)
+					.where(and(eq(audiokitJobs.id, job.id), withdrawn));
+				if (!proof) throw new Rejected({ status: 404, message: 'Job not found' });
+				await tx.insert(webhookEvents).values({ eventId: event_id, eventType, jobId: job.id });
+				if (!job.providerJobId || (job.error as { cancelPending?: boolean }).cancelPending)
+					await finishWithdrawal(tx, job, validEvent.data, 'webhook');
+				return { status: 200, body: { received: true } };
+			}
 			if (job.providerJobId !== provider_job_id) {
 				throw new Rejected({ status: 400, message: 'provider_job_id mismatch' });
 			}

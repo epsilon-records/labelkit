@@ -14,6 +14,8 @@ import {
 } from './audiokit-jobs';
 import {
 	audiokitLabelClients,
+	releaseTracks,
+	releases,
 	labels,
 	parties,
 	rightsShares,
@@ -26,7 +28,9 @@ import {
 	orgs,
 	recordings
 } from './db/schema';
-import { revokeConsent } from './rights';
+import { applyWebhook } from './audiokit-webhook';
+import { sign } from './audio/webhook';
+import { authorize, createAgreement, grantConsent, revokeConsent } from './rights';
 import { asUser } from './db/scoped';
 import { createR2Storage } from './storage/r2';
 import { createTestDb } from './test-db';
@@ -389,6 +393,198 @@ describe('queueing analysis from the recording page', () => {
 		});
 	});
 
+	it('audits a lost response once and only accepts a terminal event for the original label, client and operation', async () => {
+		const { queue, revoke } = await gatedFixture();
+		const { jobId } = await queue();
+		const { calls, providers } = refusingProviders(new Error('lost response'));
+		await expect(
+			submitQueuedJob(db, storage as never, providers, jobId, 'https://labelkit.example/x')
+		).rejects.toThrow('lost response');
+		await revoke();
+		await Promise.all([reconcileJobs(db, providers), reconcileJobs(db, providers)]);
+		await reconcileJobs(db, providers);
+		expect(calls).toEqual([jobId]);
+		const read = async () =>
+			(await db.select().from(audiokitJobs).where(eq(audiokitJobs.id, jobId)))[0];
+		const job = await read();
+		expect(job.error).toMatchObject({ blockedReason: 'missing_provider_id' });
+		const clientId = job.clientId!;
+		const secret = 'test-signing-key';
+		const providerJobId = randomUUID();
+		const id = randomUUID();
+		const created_at = new Date().toISOString();
+		const deliver = (tenant = orgId, client = clientId, operation = 'stems', key = secret) => {
+			const rawBody = JSON.stringify({
+				event_id: id,
+				type: 'job.canceled',
+				created_at,
+				data: {
+					provider_job_id: providerJobId,
+					job_id: jobId,
+					operation,
+					status: 'canceled',
+					created_at,
+					finished_at: created_at
+				}
+			});
+			return applyWebhook(db, {
+				scope: { kind: 'label', orgId: tenant, clientId: client },
+				rawBody,
+				secret,
+				apiKey: 'test-api-key',
+				signature: sign(key, rawBody, Math.floor(Date.now() / 1000))
+			});
+		};
+		expect((await deliver(otherOrg)).status).toBe(404);
+		expect((await deliver(orgId, randomUUID())).status).toBe(404);
+		expect((await deliver(orgId, clientId, 'probe')).status).toBe(400);
+		expect((await deliver(orgId, clientId, 'stems', 'wrong')).status).toBe(400);
+		expect((await read()).providerJobId).toBeNull();
+		expect((await deliver()).status).toBe(200);
+		expect(await deliver()).toMatchObject({ body: { duplicate: true } });
+		expect(await read()).toMatchObject({
+			status: 'canceled',
+			providerJobId,
+			result: null,
+			error: { cancelPending: false }
+		});
+		const history = await db.select().from(auditLog).where(eq(auditLog.entityId, jobId));
+		expect(history.filter((a) => a.action === 'withdrawal_blocked')).toHaveLength(1);
+		expect(history.filter((a) => a.action === 'withdrawal_reconciled')).toHaveLength(1);
+	});
+
+	it('keeps failures retryable, rejects mismatches and serializes overlapping cancellations', async () => {
+		const { queue, revoke } = await gatedFixture();
+		const { jobId } = await queue();
+		const remote = {
+			job_id: jobId,
+			provider_job_id: randomUUID(),
+			operation: 'stems',
+			status: 'running'
+		};
+		let attempts = 0;
+		let cancels = 0;
+		const provider = {
+			submit: async () => remote,
+			status: async () => {
+				attempts++;
+				if (attempts === 1) throw new Error('confidential');
+				if (attempts === 2) return { ...remote, job_id: randomUUID() };
+				return remote;
+			},
+			cancel: async () => {
+				cancels++;
+				return { ...remote, status: cancels === 1 ? 'running' : 'canceled' };
+			}
+		} as unknown as AudioProvider;
+		const providers = providerResolver(
+			db,
+			{ baseUrl: 'https://api.example', credentialsKey },
+			() => provider
+		);
+		await submitQueuedJob(db, storage as never, providers, jobId, 'https://labelkit.example/x');
+		await revoke();
+		await reconcileJobs(db, { forClient: async () => null });
+		await reconcileJobs(db, providers);
+		await reconcileJobs(db, providers);
+		expect(cancels).toBe(0);
+		await reconcileJobs(db, providers);
+		await Promise.all([reconcileJobs(db, providers), reconcileJobs(db, providers)]);
+		expect(cancels).toBe(2);
+		const history = await db.select().from(auditLog).where(eq(auditLog.entityId, jobId));
+		expect(history.filter((a) => a.action === 'withdrawal_blocked').map((a) => a.after)).toEqual(
+			expect.arrayContaining(
+				[
+					'client_unavailable',
+					'provider_unavailable',
+					'identity_mismatch',
+					'awaiting_cancellation'
+				].map((reason) => ({ reason }))
+			)
+		);
+		expect(JSON.stringify(history)).not.toContain('confidential');
+		expect(history.filter((a) => a.action === 'withdrawal_reconciled')).toHaveLength(1);
+	});
+	it('records a cleanup hold without treating a vocals stem, a release date or a missing provider id as proof', async () => {
+		const { grant, rec } = await gatedFixture();
+		const owner = randomUUID();
+		await db.insert(memberships).values({ orgId, userId: owner, role: 'owner' });
+		const edit = { orgId, actor: { id: owner, kind: 'user' as const } };
+		const [label] = await db.insert(labels).values({ orgId, name: randomUUID() }).returning();
+		const agreement = await asUser(db, owner, (tx) =>
+			createAgreement(tx, edit, {
+				labelId: label.id,
+				counterpartyId: grant.partyId,
+				kind: 'recording',
+				title: 'Test agreement',
+				status: 'active',
+				signedOn: '2019-01-01'
+			})
+		);
+		const consent = await asUser(db, owner, (tx) =>
+			grantConsent(tx, edit, {
+				partyId: grant.partyId,
+				purpose: 'voice',
+				agreementId: agreement.id,
+				grantedOn: '2020-01-01'
+			})
+		);
+		const decision = await asUser(db, owner, (tx) => authorize(tx, orgId, rec, 'voice'));
+		expect(decision.allowed).toBe(true);
+		const [master] = await db.select().from(masters).where(eq(masters.recordingId, rec));
+		const [release] = await db
+			.insert(releases)
+			.values({
+				orgId,
+				labelId: label.id,
+				upc: '000000000001',
+				type: 'single',
+				title: 'Synthetic release',
+				releaseDate: '2020-01-01'
+			})
+			.returning();
+		await db
+			.insert(releaseTracks)
+			.values({ orgId, recordingId: rec, releaseId: release.id, position: 1 });
+		// Inconsistent legacy evidence, seeded directly. No voice operation in the contract.
+		const base = {
+			orgId,
+			recordingId: rec,
+			masterId: master.id,
+			operation: 'stems',
+			requestedBy: owner,
+			authorizationId: decision.id,
+			attempts: 1
+		};
+		const result = { vocals: 'untrusted' };
+		const [completed, lost] = await db
+			.insert(audiokitJobs)
+			.values([
+				{
+					...base,
+					providerJobId: randomUUID(),
+					submittedAt: new Date(),
+					finishedAt: new Date(),
+					status: 'succeeded',
+					result
+				},
+				base
+			])
+			.returning();
+		await asUser(db, owner, (tx) => revokeConsent(tx, edit, consent.id));
+		await asUser(db, owner, (tx) => revokeConsent(tx, edit, consent.id));
+		const held = await db
+			.select()
+			.from(auditLog)
+			.where(and(eq(auditLog.orgId, orgId), eq(auditLog.action, 'voice_cleanup_blocked')));
+		expect(held.map((a) => a.entityId).sort()).toEqual([completed.id, lost.id].sort());
+		expect(
+			(await db.select().from(audiokitJobs).where(eq(audiokitJobs.id, completed.id)))[0]
+		).toEqual(completed);
+		expect(
+			await db.select().from(releaseTracks).where(eq(releaseTracks.releaseId, release.id))
+		).toHaveLength(1);
+	});
 	it('withdrawal during signing blocks the POST, cancels queued jobs and prevents reuse', async () => {
 		const { queue, revoke } = await gatedFixture();
 		const { jobId } = await queue();

@@ -3,7 +3,8 @@ import { z } from 'zod';
 import type { ApiErrorCode, Job, Operation } from './audio/contract';
 import { OPERATIONS, PARAMS_SCHEMAS } from './audio/contract';
 import { AudioProviderError } from './audio/provider';
-import { pendingWithdrawal, type providerResolver } from './audiokit-clients';
+import { needsWithdrawalCheck, reconcileWithdrawal } from './audiokit-withdrawal';
+import type { providerResolver } from './audiokit-clients';
 import { type Actor, type Database, recordSystemAudit, withAudit } from './audit';
 import { audiokitJobs, masters, recordings, type Role } from './db/schema';
 import { uuidv7 } from './db/uuidv7';
@@ -629,7 +630,7 @@ export async function reconcileJobs(
 		.where(
 			or(
 				and(eq(audiokitJobs.status, 'submitted'), lte(audiokitJobs.submittedAt, fiveMinutesAgo)),
-				pendingWithdrawal
+				needsWithdrawalCheck
 			)
 		);
 
@@ -637,9 +638,14 @@ export async function reconcileJobs(
 	let updated = 0;
 
 	for (const job of jobs) {
-		if (!job.providerJobId) continue;
-
 		try {
+			if (job.status === 'canceled') {
+				const outcome = await reconcileWithdrawal(db, job, providers.forClient);
+				checked += outcome.checked;
+				updated += outcome.updated;
+				continue;
+			}
+			if (!job.providerJobId) continue;
 			// Poll with the key of the client the job was submitted under. A revoked client's key is
 			// gone (and would answer 401), so its jobs are left alone rather than retried in a loop.
 			const audiokit = await providers.forClient(job.orgId, job.clientId);
@@ -648,37 +654,6 @@ export async function reconcileJobs(
 			// Poll AudioKit for the current job status
 			const audiokitJob = await audiokit.status(job.providerJobId);
 
-			if (job.status === 'canceled') {
-				// An error payload alone is never authority to cancel an arbitrary provider id.
-				const matches = (remote: Job) =>
-					remote.job_id === job.id &&
-					remote.provider_job_id === job.providerJobId &&
-					remote.operation === job.operation;
-				if (!matches(audiokitJob)) continue;
-				const terminal = (remote: Job) =>
-					['succeeded', 'refused', 'failed', 'canceled'].includes(remote.status);
-				const result = terminal(audiokitJob)
-					? audiokitJob
-					: await audiokit.cancel(job.providerJobId);
-				if (!matches(result) || !terminal(result)) continue;
-				await db.transaction(async (tx) => {
-					const [changed] = await tx
-						.update(audiokitJobs)
-						.set({ error: { code: 'consent_withdrawn', cancelPending: false } })
-						.where(and(eq(audiokitJobs.id, job.id), pendingWithdrawal))
-						.returning({ id: audiokitJobs.id });
-					if (!changed) return;
-					await recordSystemAudit(tx, {
-						orgId: job.orgId,
-						entity: 'audiokit_job',
-						entityId: job.id,
-						action: 'withdrawal_reconciled',
-						after: { providerStatus: result.status }
-					});
-					updated++;
-				});
-				continue;
-			}
 			// A `refused` job never ran (AudioKit billing refused its credits): it's recorded as
 			// failed. `awaiting_credit` is still in flight, like `queued`, so it's polled again.
 			const refused = audiokitJob.status === 'refused';

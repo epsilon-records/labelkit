@@ -4,6 +4,8 @@ import { type Database, NoChange, withAudit } from './audit';
 import { EditError, type EditCtx } from './catalog-edit';
 import {
 	agreementKindEnum,
+	audiokitJobs,
+	authorizationDecisions,
 	agreements,
 	compositions,
 	compositionWriters,
@@ -568,6 +570,38 @@ export async function revokeConsent(db: Database, ctx: EditCtx, consentId: strin
 			.update(consents)
 			.set({ revokedAt })
 			.where(and(eq(consents.id, consentId), isNull(consents.revokedAt)));
+		// The decision identifies potential uses, not the output's identity or
+		// release state. Record the hold even for a lost submission response.
+		if (cur.purpose === 'voice' || cur.purpose === 'generation') {
+			const d = authorizationDecisions;
+			const j = audiokitJobs;
+			const candidates = await tx
+				.select({ id: j.id, decisionId: d.id })
+				.from(j)
+				.innerJoin(
+					d,
+					and(eq(d.orgId, j.orgId), eq(d.id, j.authorizationId), eq(d.recordingId, j.recordingId))
+				)
+				.where(
+					and(
+						eq(j.orgId, ctx.orgId),
+						eq(d.purpose, cur.purpose),
+						eq(d.allowed, true),
+						cur.recordingId ? eq(j.recordingId, cur.recordingId) : undefined,
+						sql`(${d.basis}->'consents' ? ${cur.id}::text or ${d.basis}->'main_artists' ? ${cur.partyId}::text)`,
+						sql`(${j.attempts}>0 or ${j.providerJobId} is not null or ${j.result} is not null)`
+					)
+				);
+			if (candidates.length)
+				await audit(
+					candidates.map(({ id, decisionId }) => ({
+						entity: 'audiokit_job',
+						entityId: id,
+						action: 'voice_cleanup_blocked',
+						after: { consentId, decisionId, reason: 'unverified_output_or_release_state' }
+					}))
+				);
+		}
 		await audit({ entity: 'consent', entityId: consentId, action: 'revoke', after: { revokedAt } });
 		return { changed: true as const };
 	});
