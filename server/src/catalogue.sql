@@ -1,6 +1,5 @@
 -- One statement snapshot, following src/lib/server/ddex/snapshot.ts.
--- Extract absent delivery fields by key. Today's catalogue yields NULL,
--- never a guessed language, warning, artist, recording type or version.
+-- Owner-supplied delivery fields live in the worker's version history.
 WITH target AS (
     SELECT r.* FROM public.releases r
     JOIN public.orgs o ON o.id=r.org_id
@@ -29,27 +28,20 @@ WITH target AS (
     WHERE p.id IN (SELECT party_id FROM credit_rows)
 )
 SELECT app.current_user_id()::text, r.org_id::text, r.id::text,
-    to_jsonb(r)->>'delivery_version',
     jsonb_build_object(
         'orgId',r.org_id,
         'release',jsonb_build_object(
             'id',r.id,'orgId',r.org_id,'labelId',r.label_id,'upc',r.upc,
             'catalogNumber',r.catalog_number,'title',r.title,'versionTitle',r.version_title,
-            'type',r.type,'releaseDate',r.release_date,'genre',r.genre,'subgenre',r.subgenre,
-            'metadataLanguage',to_jsonb(r)->'metadata_language',
-            'parentalWarning',to_jsonb(r)->'parental_warning',
-            'displayArtistName',to_jsonb(r)->'display_artist_name'),
+            'type',r.type,'releaseDate',r.release_date,'genre',r.genre,'subgenre',r.subgenre),
         'label',jsonb_build_object('id',l.id,'orgId',l.org_id,'name',l.name),
         'tracks',(SELECT jsonb_agg(jsonb_build_object(
             'orgId',t.org_id,'releaseId',t.release_id,'recordingId',t.recording_id,
             'disc',t.disc,'position',t.position) ORDER BY t.disc,t.position) FROM placements t),
         'recordings',(SELECT jsonb_agg(jsonb_build_object(
             'id',s.id,'orgId',s.org_id,'isrc',s.isrc,'title',s.title,'versionTitle',s.version_title,
-            'durationMs',s.duration_ms,'genre',s.genre,'subgenre',s.subgenre,'aiUse',s.ai_use,
-            'recordingType',to_jsonb(s)->'recording_type',
-            'metadataLanguage',to_jsonb(s)->'metadata_language',
-            'parentalWarning',to_jsonb(s)->'parental_warning',
-            'displayArtistName',to_jsonb(s)->'display_artist_name') ORDER BY s.id) FROM resources s),
+            'durationMs',s.duration_ms,'genre',s.genre,'subgenre',s.subgenre,'aiUse',s.ai_use)
+            ORDER BY s.id) FROM resources s),
         'credits',(SELECT jsonb_agg(jsonb_build_object(
             'id',c.id,'orgId',c.org_id,'releaseId',c.release_id,'recordingId',c.recording_id,
             'partyId',c.party_id,'role',c.role,'position',c.position,'approvedAt',c.approved_at)
@@ -62,7 +54,7 @@ SELECT app.current_user_id()::text, r.org_id::text, r.id::text,
         'works',coalesce((SELECT jsonb_agg(jsonb_build_object(
             'id',w.id,'orgId',w.org_id,'iswc',w.iswc) ORDER BY w.id) FROM works w),'[]'),
         'writers','[]'::jsonb,'rights','[]'::jsonb
-    )::text
+    )
 FROM target r JOIN public.labels l ON l.org_id=r.org_id AND l.id=r.label_id
 -- The renderer cannot yet represent these. Never discard an existing row.
 WHERE NOT EXISTS (SELECT FROM public.composition_writers w

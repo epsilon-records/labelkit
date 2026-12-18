@@ -4,21 +4,78 @@
 //! request. The worker needs SET ROLE labelkit_app, not catalogue grants.
 //! No route or authentication transport is installed by this crate.
 use crate::{Action, Delivery, DurableQueue, JobId, StorageError, StoreId, ern};
-use postgres::Transaction;
+use postgres::{Transaction, types::Json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-/// Opaque review of one owner's exact version, including child rows.
-/// Neither the version nor the approved facts come from the enqueue request.
+/// Only missing ERN fields are writable. No actor, tenant, credit approval
+/// or version can be supplied through this type.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DeliveryFacts {
+    pub metadata_language: String,
+    pub parental_warning: String,
+    pub display_artist_name: String,
+    pub recordings: BTreeMap<String, RecordingFacts>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RecordingFacts {
+    pub recording_type: String,
+    pub metadata_language: Option<String>,
+    pub parental_warning: String,
+    pub display_artist_name: String,
+}
+
+impl DeliveryFacts {
+    fn complete(&self, mut source: Value, tenant: &str) -> Result<ern::Snapshot, StorageError> {
+        let r = &mut source["release"];
+        r["metadataLanguage"] = self.metadata_language.clone().into();
+        r["parentalWarning"] = self.parental_warning.clone().into();
+        r["displayArtistName"] = self.display_artist_name.clone().into();
+        let rows = source["recordings"]
+            .as_array_mut()
+            .filter(|rows| rows.len() == self.recordings.len())
+            .ok_or(ern::Invalid("recording facts"))?;
+        for row in rows {
+            let facts = row["id"]
+                .as_str()
+                .and_then(|id| self.recordings.get(id))
+                .ok_or(ern::Invalid("recording facts"))?;
+            row["recordingType"] = facts.recording_type.clone().into();
+            row["metadataLanguage"] = facts.metadata_language.clone().into();
+            row["parentalWarning"] = facts.parental_warning.clone().into();
+            row["displayArtistName"] = facts.display_artist_name.clone().into();
+        }
+        let snapshot: ern::Snapshot = serde_json::from_value(source)
+            .map_err(|_| ern::Invalid("catalogue fields or approvals"))?;
+        snapshot.validate(tenant)?;
+        Ok(snapshot)
+    }
+}
+
 #[derive(PartialEq)]
-pub struct CatalogueRelease {
+struct Approval {
+    version: u32,
+    source: Value,
+    facts: DeliveryFacts,
+}
+
+/// An opaque read token binds approval to the current source and previous
+/// revision. A stale editor cannot overwrite a newer approval.
+#[derive(PartialEq)]
+pub struct CatalogueDraft {
     actor: String,
     tenant: String,
     release: String,
-    version: u32,
-    snapshot: String,
+    source: Value,
+    latest: Option<Approval>,
 }
 
-impl CatalogueRelease {
+impl CatalogueDraft {
     pub fn load(tx: &mut Transaction<'_>, release: &str) -> Result<Self, StorageError> {
         // Fresh visibility after waiting for queue locks is essential. Reject
         // privileged workers as well as privileged catalogue readers.
@@ -39,32 +96,121 @@ impl CatalogueRelease {
             Ok(())
         };
         check_role(&mut read)?;
-        read.batch_execute("SET LOCAL ROLE labelkit_app")?;
+        // Timestamps serialized by jsonb must compare across pooled sessions.
+        read.batch_execute("SET LOCAL ROLE labelkit_app; SET LOCAL TIME ZONE 'UTC'")?;
         check_role(&mut read)?;
         let row = read
             .query_opt(include_str!("catalogue.sql"), &[&release])?
             .ok_or(StorageError::Catalogue)?;
         // Restore the private queue role without resetting to a session owner.
         read.rollback()?;
-        let version = row
-            .try_get::<_, Option<String>>(3)?
-            .and_then(|v| v.parse().ok())
-            .filter(|v| *v > 0)
-            .ok_or(ern::Invalid("release.delivery_version"))?;
-        let result = Self {
+        let tenant: String = row.try_get(1)?;
+        let release: String = row.try_get(2)?;
+        let latest = tx
+            .query_opt(
+                "SELECT version, source, facts FROM delivery.versions
+             WHERE tenant=$1::text::uuid AND release=$2::text::uuid
+             ORDER BY version DESC LIMIT 1",
+                &[&tenant, &release],
+            )?
+            .map(|r| -> Result<_, StorageError> {
+                Ok(Approval {
+                    version: u32::try_from(r.try_get::<_, i64>(0)?)
+                        .map_err(|_| StorageError::Catalogue)?,
+                    source: r.try_get::<_, Json<Value>>(1)?.0,
+                    facts: r.try_get::<_, Json<DeliveryFacts>>(2)?.0,
+                })
+            })
+            .transpose()?;
+        Ok(Self {
             actor: row.try_get(0)?,
-            tenant: row.try_get(1)?,
-            release: row.try_get(2)?,
-            version,
-            snapshot: row.try_get(4)?,
+            tenant,
+            release,
+            source: row.try_get::<_, Json<Value>>(3)?.0,
+            latest,
+        })
+    }
+
+    /// The same release lock guards first approval and first enqueue.
+    pub fn approve(
+        &self,
+        mut tx: Transaction<'_>,
+        facts: &DeliveryFacts,
+    ) -> Result<u32, StorageError> {
+        DurableQueue::lock_release(&mut tx, &self.tenant, &self.release)?;
+        if Self::load(&mut tx, &self.release)? != *self {
+            return Err(StorageError::Catalogue);
+        }
+        facts.complete(self.source.clone(), &self.tenant)?;
+        if let Some(a) = &self.latest
+            && a.source == self.source
+            && &a.facts == facts
+        {
+            tx.commit()?;
+            return Ok(a.version);
+        }
+        let version = self
+            .latest
+            .as_ref()
+            .map_or(0, |a| a.version)
+            .checked_add(1)
+            .ok_or(StorageError::Catalogue)?;
+        tx.execute(
+            "INSERT INTO delivery.versions (tenant,release,version,source,facts,approved_by)
+             VALUES ($1::text::uuid,$2::text::uuid,$3,$4,$5,$6::text::uuid)",
+            &[
+                &self.tenant,
+                &self.release,
+                &i64::from(version),
+                &Json(&self.source),
+                &Json(facts),
+                &self.actor,
+            ],
+        )?;
+        let verified = CatalogueRelease::load(&mut tx, &self.release)?;
+        if verified.actor != self.actor
+            || verified.version != version
+            || verified.source != self.source
+            || &verified.facts != facts
+        {
+            return Err(StorageError::Catalogue);
+        }
+        tx.commit()?;
+        Ok(version)
+    }
+}
+
+#[derive(PartialEq)]
+pub struct CatalogueRelease {
+    actor: String,
+    tenant: String,
+    release: String,
+    version: u32,
+    source: Value,
+    facts: DeliveryFacts,
+}
+
+impl CatalogueRelease {
+    pub fn load(tx: &mut Transaction<'_>, release: &str) -> Result<Self, StorageError> {
+        let draft = CatalogueDraft::load(tx, release)?;
+        let approved = draft
+            .latest
+            .filter(|a| a.source == draft.source)
+            .ok_or(StorageError::Catalogue)?;
+        let result = Self {
+            actor: draft.actor,
+            tenant: draft.tenant,
+            release: draft.release,
+            version: approved.version,
+            source: draft.source,
+            facts: approved.facts,
         };
-        result.parse()?.validate(&result.tenant)?;
+        result.parse()?;
         Ok(result)
     }
 
     fn parse(&self) -> Result<ern::Snapshot, StorageError> {
-        serde_json::from_str(&self.snapshot)
-            .map_err(|_| ern::Invalid("catalogue fields or approvals").into())
+        self.facts.complete(self.source.clone(), &self.tenant)
     }
 
     /// Consumes a dedicated, freshly scoped transaction. Any failure rolls
