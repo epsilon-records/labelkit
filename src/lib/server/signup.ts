@@ -47,12 +47,12 @@ export async function provisionFirstLabel(tx: Database, input: z.infer<typeof la
 	await tx.execute(
 		sql`select pg_advisory_xact_lock(hashtextextended('first-label:' || app.current_user_id()::text, 0))`
 	);
-	const [state] = await tx.execute<{ resume: boolean }>(sql`
-  select app.pinned_org() is not null or exists (
-   select 1 from memberships where user_id = app.current_user_id()
-  ) as resume
- `);
-	if (state.resume) return null;
+	const rows = await tx.execute<{ resume: boolean }>(sql`
+		select app.pinned_org() is not null or exists (
+			select 1 from memberships where user_id = app.current_user_id()
+		) as resume
+	`);
+	if ((rows as Array<{ resume: boolean }>)[0]?.resume !== false) return null;
 	return createLabel(tx, input);
 }
 
