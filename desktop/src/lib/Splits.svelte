@@ -54,6 +54,9 @@
 </script>
 
 <div class="splits" data-path="release.splits">
+	<small>
+		Manual shares apply unless an approved contract overrides a payee’s rate for the report period.
+	</small>
 	<ul>
 		{#each shown as s (s.payee_id)}
 			<li>
@@ -68,10 +71,10 @@
 				</button>
 			</li>
 		{:else}
-			<li class="empty">No splits: the label keeps all net receipts.</li>
+			<li class="empty">No manual shares.</li>
 		{/each}
 		{#if shown.length}<li class="label">
-				Label keeps <span class="mono">{percent(1_000_000 - total)}</span>
+				Manual label share <span class="mono">{percent(1_000_000 - total)}</span>
 			</li>{/if}
 	</ul>
 	<form onsubmit={add}>

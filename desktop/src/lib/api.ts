@@ -236,6 +236,7 @@ export type ReportRow = {
 	totals: Record<string, number>;
 };
 export type ReleaseBreakdown = {
+	terms: string | null;
 	release: string;
 	upc: string;
 	gross: string | null;

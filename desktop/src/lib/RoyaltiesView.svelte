@@ -388,9 +388,15 @@
 													</tr>
 												</thead>
 												<tbody>
-													{#each rows as row (row.upc)}
+													{#each rows as row, index (index)}
 														<tr>
-															<td>{row.release} ({row.upc})</td>
+															<td>
+																{row.release} ({row.upc}){#if row.terms}<p
+																		style="overflow-wrap:anywhere;white-space:pre-line"
+																	>
+																		{row.terms}
+																	</p>{/if}
+															</td>
 															<td class="n">
 																{row.gross ?? 'Unknown'}{#if row.gross}<br />{row.basis}{/if}
 															</td>

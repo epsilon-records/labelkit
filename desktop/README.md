@@ -72,7 +72,7 @@ If either is unknown, leave access disabled. There is no in-app grant command.
    ```
 
 The history stores the supplied template, catalogue snapshot, rendered text, terms,
-account ID and UTC time. Its SHA-256 digest guards against stale previews. Contracts have no
+account ID and UTC time. Its SHA-256 digest guards against stale previews. Drafts and signatures alone have no
 path to royalty splits, statements, advances or payouts.
 
 ### Sign in person and check an export
@@ -97,6 +97,29 @@ choose a PDF (up to 32 MiB) to compare every byte with the stored export after
 checking its SHA-256. Even re-saving a PDF can change its bytes. Verification
 depends on the trusted local catalogue and cannot detect replacement of that
 catalogue and its hashes together. No certificate or remote identity check is used.
+
+### Approve a net royalty share
+
+An authenticated label owner opens the latest signed version on the release,
+chooses an existing catalogue payee and supplies the agreed term start. Confirm
+the signer history, payee ID, exact before and after shares, dates and net basis
+against the agreement before approving. Signer names never select a payee.
+The approval and its audit entry commit together. Approval is permanent. A
+later signature or draft does not change it.
+
+The term begins after the last closed period and ends **before** the same
+calendar day after the signed number of months. Missing anniversary dates,
+overlapping terms on the same release, zero rates and shares above 100% are
+rejected. Only zero advances are supported. The signed amount alone does not
+establish payment, recoupability or whether the ledger already includes it.
+
+Manual shares continue outside the term. Within it the approved rate replaces
+only that payee’s manual share. Close checks the original report dates, including
+late reports, and refuses a report spanning a boundary, a currency mismatch or
+a missing or excluded country for a restricted territory. No conversion or
+proration is performed. Each applicable rate uses the existing floor to a micro
+per store, including negative corrections. Statements retain the applied terms
+and content and PDF hashes independently of later edits. No payment is booked.
 
 ## Not in this version
 

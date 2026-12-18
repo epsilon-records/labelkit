@@ -78,7 +78,13 @@ pub struct Review {
     release: String,
 }
 
-fn current(c: &Catalogue, user: &str, label: &str, release: &str, digest: &str) -> Result<Version> {
+pub(super) fn current(
+    c: &Catalogue,
+    user: &str,
+    label: &str,
+    release: &str,
+    digest: &str,
+) -> Result<Version> {
     let version = super::versions(c, user, label, release, true)?
         .into_iter()
         .next()

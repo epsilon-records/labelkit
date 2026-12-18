@@ -1,4 +1,5 @@
-//! Release drafts and in-person signing. No royalty or ledger writes.
+//! Release drafts, in-person signing and independent owner approval of royalty terms.
+pub mod approval;
 pub mod signing;
 use crate::{Catalogue, Error, Result, db};
 use rusqlite::params;
@@ -763,6 +764,193 @@ mod tests {
             history(&c, "owner", &l, &r).unwrap()[0]
                 .signatures
                 .is_empty()
+        );
+    }
+
+    fn signed_terms(c: &Catalogue, l: &str, r: &str, advance: &str) -> String {
+        let mut t = input();
+        t.advance = advance.into();
+        let digest = preview(c, "owner", l, r, t.clone()).unwrap().digest;
+        save(c, "owner", l, r, t, &digest).unwrap();
+        let review = signing::review(
+            c,
+            "owner",
+            l,
+            r,
+            &digest,
+            "Different signer",
+            "installation",
+        )
+        .unwrap();
+        let token = review.token.clone();
+        signing::Pending(Some(review))
+            .sign(c, "owner", &token, true)
+            .unwrap();
+        digest
+    }
+
+    #[test]
+    fn approval_requires_fresh_owner_review_and_verified_zero_advance() {
+        let (c, l, r) = fixture();
+        let p = royalties::ensure_payee(&c, "Selected").unwrap();
+        let mut pending = approval::Pending::default();
+        let start = "2027-01-01";
+        let unsupported = signed_terms(&c, &l, &r, "1.000001");
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &unsupported, &p, start)
+                .is_err()
+        );
+        assert!(royalties::entries(&c, &p).unwrap().is_empty());
+        let d = signed_terms(&c, &l, &r, "0");
+        assert!(pending.review(&c, "viewer", &l, &r, &d, &p, start).is_err());
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &d, "Different signer", start)
+                .is_err()
+        );
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &d, &p, "2028-02-29")
+                .is_err()
+        );
+        let review = |pending: &mut approval::Pending| {
+            pending
+                .review(&c, "owner", &l, &r, &d, &p, start)
+                .unwrap()
+                .0
+        };
+        let token = review(&mut pending);
+        assert!(pending.approve(&c, "owner", &token, false).is_err());
+        assert!(pending.approve(&c, "owner", &token, true).is_err());
+        let token = review(&mut pending);
+        royalties::set_split(&c, &r, "Other", "5", None).unwrap();
+        assert!(pending.approve(&c, "owner", &token, true).is_err());
+        let token = review(&mut pending);
+        c.conn().execute("DELETE FROM contract_owners", []).unwrap();
+        assert!(pending.approve(&c, "owner", &token, true).is_err());
+        c.conn()
+            .execute("INSERT INTO contract_owners VALUES (?,'owner')", [&l])
+            .unwrap();
+        royalties::set_split(&c, &r, "Other", "90", None).unwrap();
+        assert!(pending.review(&c, "owner", &l, &r, &d, &p, start).is_err());
+        royalties::set_split(&c, &r, "Other", "5", None).unwrap();
+        let token = review(&mut pending);
+        c.conn()
+            .execute_batch(
+                "DROP TRIGGER signature_no_edit; UPDATE contract_signatures SET pdf=x'00'",
+            )
+            .unwrap();
+        assert!(pending.approve(&c, "owner", &token, true).is_err());
+        assert!(approval::history(&c, "owner", &l, &r).unwrap().is_empty());
+    }
+
+    fn sale(c: &Catalogue, day: &str, value: &str) {
+        let map = royalties::ReportMapping {
+            upc: Some("UPC".into()),
+            territory: Some("Country".into()),
+            net: "Net".into(),
+            currency: Some("EUR".into()),
+            decimal: '.',
+            isrc: None,
+            store: None,
+            units: None,
+            gross: None,
+            fee_percent: None,
+            currency_column: None,
+        };
+        let text = format!("UPC,Country,Net\n036000291452,NL,{value}\n");
+        royalties::import_report(c, "Report", "report.csv", &text, day, day, &map).unwrap();
+    }
+
+    #[test]
+    fn approved_periods_preserve_prior_statements_round_reversals_and_audit() {
+        use royalties as ro;
+        let (c, l, r) = fixture();
+        ro::set_split(&c, &r, "Selected", "50", None).unwrap();
+        let p = ro::splits(&c, &r).unwrap()[0].payee_id.clone();
+        let d = signed_terms(&c, &l, &r, "0");
+        sale(&c, "2026-12-01", "1");
+        ro::close_period(&c, "2026-12-01", "2026-12-31").unwrap();
+        let old = ro::statements(&c, None).unwrap().remove(0);
+        assert_eq!(old.earned_micros, 500000);
+        let mut pending = approval::Pending::default();
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &d, &p, "2026-12-31")
+                .is_err()
+        );
+        let start = "2027-01-01";
+        let token = pending
+            .review(&c, "owner", &l, &r, &d, &p, start)
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        assert!(pending.approve(&c, "owner", &token, true).is_err());
+        assert!(pending.review(&c, "owner", &l, &r, &d, &p, start).is_err());
+        assert!(ro::set_split(&c, &r, "Other", "90", None).is_err());
+        assert_eq!(approval::history(&c, "owner", &l, &r).unwrap().len(), 1);
+        assert!(
+            c.conn()
+                .execute("DELETE FROM royalty_approvals", [])
+                .is_err()
+        );
+        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], 500000);
+        sale(&c, start, "1.000009");
+        c.conn().execute("UPDATE sales_reports SET period_start='2026-12-31' WHERE royalty_period_id IS NULL",[]).unwrap();
+        assert!(ro::close_period(&c, start, "2027-01-31").is_err());
+        c.conn()
+            .execute(
+                "UPDATE sales_reports SET period_start=period_end WHERE royalty_period_id IS NULL",
+                [],
+            )
+            .unwrap();
+        for update in ["territory=NULL", "territory='US'", "currency='USD'"] {
+            c.conn()
+                .execute(
+                    &format!("UPDATE sales SET {update} WHERE royalty_period_id IS NULL"),
+                    [],
+                )
+                .unwrap();
+            assert!(ro::close_period(&c, start, "2027-01-31").is_err());
+            c.conn().execute("UPDATE sales SET territory='NL',currency='EUR' WHERE royalty_period_id IS NULL",[]).unwrap();
+        }
+        ro::close_period(&c, start, "2027-01-31").unwrap();
+        let current = ro::statements(&c, None)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id != old.id)
+            .unwrap();
+        assert_eq!(current.opening_micros, 500000);
+        assert_eq!(current.earned_micros, 123457);
+        assert!(
+            ro::statement_breakdown(&c, &old.id).unwrap()[0]
+                .terms
+                .is_none()
+        );
+        let terms = ro::statement_breakdown(&c, &current.id)
+            .unwrap()
+            .remove(0)
+            .terms
+            .unwrap();
+        assert!(terms.contains(&d));
+        assert!(
+            ro::statement_pdf(&c, &current.id)
+                .unwrap()
+                .starts_with(b"%PDF")
+        );
+        sale(&c, "2027-01-02", "-0.000001");
+        sale(&c, "2026-12-15", "0.000004");
+        ro::close_period(&c, "2028-01-01", "2028-01-31").unwrap();
+        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], 623458);
+        sale(&c, "2028-01-01", "2");
+        ro::close_period(&c, "2028-02-01", "2028-02-29").unwrap();
+        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], 1623458);
+        assert_eq!(
+            ro::statement_breakdown(&c, &current.id).unwrap()[0]
+                .terms
+                .as_ref(),
+            Some(&terms)
         );
     }
 }
