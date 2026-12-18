@@ -27,3 +27,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3
+        with:
+          version: 3.1.0-beta.26
+      - name: Durable queue on disposable local Supabase
+        working-directory: .
+        run: |
+          supabase start
+          export QUEUE_TEST_URL=$(supabase status --output json | jq -er .DB_URL)
+          cargo test --manifest-path server/Cargo.toml --locked --test durable -- --ignored

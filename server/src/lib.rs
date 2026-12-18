@@ -5,8 +5,8 @@
 //! keeps a delivery status per release and store. New releases, updates and
 //! takedowns all go through it.
 //!
-//! It holds its state in memory: nothing survives a restart yet. It never reads
-//! the clock or sleeps; callers pass `now` to [`Queue::run_due`].
+//! [`DurableQueue`] persists to PostgreSQL. [`Queue`] is in-memory only. Pass
+//! timestamps explicitly to both.
 //!
 //! Supply canonical tenant IDs from authenticated server context, including
 //! for webhooks. Only trusted workers should access the partner and run or
@@ -15,6 +15,8 @@
 //! Use one queue per partner. A second distributor is another implementation of
 //! [`PartnerClient`].
 
+mod durable;
+pub use durable::{Claim, DurableQueue, Resolution, StorageError};
 mod partner;
 mod queue;
 
