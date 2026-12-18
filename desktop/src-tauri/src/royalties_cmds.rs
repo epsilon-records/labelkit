@@ -202,6 +202,14 @@ pub async fn period_close(
 }
 
 #[tauri::command]
+pub async fn statement_breakdown(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> CmdResult<Vec<r::ReleaseBreakdown>> {
+    with(&state, |c| r::statement_breakdown(c, &id))
+}
+
+#[tauri::command]
 pub async fn statement_save_pdf(
     state: tauri::State<'_, AppState>,
     id: String,

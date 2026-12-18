@@ -139,6 +139,17 @@ UPDATE assets SET
     format = json_extract(report, '$.format')
 WHERE json_valid(report);
 "#,
+    // Snapshot the source calculation at import and the release breakdown at close.
+    // NULL keeps earlier reports and statements explicitly unknown.
+    r#"
+ALTER TABLE sales ADD COLUMN gross_micros INTEGER;
+ALTER TABLE sales ADD COLUMN fee_ppm INTEGER CHECK (fee_ppm BETWEEN 0 AND 999999);
+ALTER TABLE royalty_lines ADD COLUMN gross_micros INTEGER;
+ALTER TABLE royalty_lines ADD COLUMN derived_rows INTEGER;
+ALTER TABLE royalty_lines ADD COLUMN sale_count INTEGER;
+ALTER TABLE royalty_lines ADD COLUMN release_title TEXT;
+ALTER TABLE royalty_lines ADD COLUMN release_upc TEXT;
+"#,
 ];
 
 /// Release fields the app may edit, with how each one is stored.

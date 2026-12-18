@@ -23,16 +23,19 @@
 	let statements = $state<Statement[]>([]);
 	let payouts = $state<PayoutRun[]>([]);
 
+	let loadSeq = 0;
 	async function load() {
+		const seq = ++loadSeq;
 		try {
 			const o = await royalties.overview();
+			if (seq !== loadSeq) return;
 			payees = o.payees;
 			reports = o.reports;
 			statements = o.statements;
 			payouts = o.payouts;
 			if (selected) await loadEntries(selected);
 		} catch (e) {
-			onerror(String(e));
+			if (seq === loadSeq) onerror(String(e));
 		}
 	}
 	onMount(load);
@@ -67,7 +70,10 @@
 		return headers.find((h) => words.some((w) => h.toLowerCase().includes(w))) ?? null;
 	}
 
+	let previewSeq = 0;
 	async function pickReport() {
+		const seq = ++previewSeq;
+		const pickedSource = source.trim();
 		if (!source.trim()) {
 			onerror('Name the source first, such as your distributor.');
 			return;
@@ -75,9 +81,10 @@
 		const path = await open({
 			filters: [{ name: 'Sales report', extensions: ['csv', 'txt', 'tsv'] }]
 		});
-		if (typeof path !== 'string') return;
+		if (typeof path !== 'string' || seq !== previewSeq) return;
 		try {
-			const { file_name, preview } = await royalties.preview(path, source);
+			const { file_name, preview } = await royalties.preview(path, pickedSource);
+			if (seq !== previewSeq) return;
 			const h = preview.headers;
 			const map: ReportMapping = preview.saved ?? {
 				isrc: guess(h, 'isrc'),
@@ -85,16 +92,27 @@
 				store: guess(h, 'store', 'retailer', 'dsp', 'platform', 'shop'),
 				territory: guess(h, 'country', 'territory'),
 				units: guess(h, 'quantity', 'units', 'qty', 'streams'),
-				net: guess(h, 'net', 'revenue', 'royalt', 'amount', 'earning') ?? h[0],
+				net:
+					guess(h, 'net') ??
+					guess(
+						h.filter((v) => !/gross/i.test(v)),
+						'revenue',
+						'royalt',
+						'amount',
+						'earning'
+					) ??
+					'',
+				gross: null,
+				fee_percent: null,
 				currency_column: guess(h, 'currency'),
 				currency: null,
 				decimal: preview.delimiter === ';' ? ',' : '.'
 			};
-			localStorage.setItem('reportSource', source);
+			localStorage.setItem('reportSource', pickedSource);
 			draft = {
 				path,
 				file: file_name,
-				source,
+				source: pickedSource,
 				headers: h,
 				sample: preview.sample,
 				start: '',
@@ -102,7 +120,7 @@
 				map
 			};
 		} catch (e) {
-			onerror(String(e));
+			if (seq === previewSeq) onerror(String(e));
 		}
 	}
 
@@ -117,6 +135,7 @@
 				isoDate(draft.end),
 				{
 					...draft.map,
+					fee_percent: draft.map.gross ? null : draft.map.fee_percent?.trim() || null,
 					currency: draft.map.currency_column ? null : draft.map.currency
 				}
 			);
@@ -136,6 +155,7 @@
 
 	const fields: [keyof ReportMapping, string, boolean][] = [
 		['net', 'Net amount', true],
+		['gross', 'Gross amount', false],
 		['isrc', 'ISRC', false],
 		['upc', 'UPC / EAN', false],
 		['store', 'Store', false],
@@ -145,6 +165,7 @@
 	];
 
 	// ---- statements
+	let expanded = $state<string | null>(null);
 	let periodStart = $state('');
 	let periodEnd = $state('');
 	async function closePeriod(event: SubmitEvent) {
@@ -183,15 +204,17 @@
 	const current = $derived(payees.find((p) => p.payee.id === selected));
 	// Entries shown always belong to `entriesFor`; a reply for an earlier pick is dropped.
 	let entriesFor = $state<string | null>(null);
+	let entrySeq = 0;
 	async function loadEntries(id: string) {
+		const seq = ++entrySeq;
 		try {
 			const list = await royalties.entries(id);
-			if (selected === id) {
+			if (selected === id && seq === entrySeq) {
 				entries = list;
 				entriesFor = id;
 			}
 		} catch (e) {
-			if (selected === id) onerror(String(e));
+			if (selected === id && seq === entrySeq) onerror(String(e));
 		}
 	}
 	async function openPayee(id: string) {
@@ -244,6 +267,7 @@
 		<div class="line">
 			<input
 				bind:value={source}
+				oninput={() => previewSeq++}
 				placeholder="Source, such as your distributor"
 				aria-label="Report source"
 			/>
@@ -337,9 +361,59 @@
 								<strong>{money(s.closing_micros, s.currency)}</strong>
 							</td>
 							<td>
+								<button
+									class="btn small"
+									type="button"
+									aria-expanded={expanded === s.id}
+									onclick={() => (expanded = expanded === s.id ? null : s.id)}
+								>
+									Releases
+								</button>
 								<button class="btn small" type="button" onclick={() => savePdf(s)}>PDF…</button>
 							</td>
 						</tr>
+						{#if expanded === s.id}
+							<tr>
+								<td colspan="8">
+									{#await royalties.breakdown(s.id)}
+										Loading releases…
+									{:then rows}
+										{#if rows.length}
+											<table>
+												<thead>
+													<tr>
+														<th>Release</th><th class="n">Gross</th><th class="n">
+															Distributor fee
+														</th><th class="n">Reported net</th><th class="n">Artist share</th>
+													</tr>
+												</thead>
+												<tbody>
+													{#each rows as row (row.upc)}
+														<tr>
+															<td>{row.release} ({row.upc})</td>
+															<td class="n">
+																{row.gross ?? 'Unknown'}{#if row.gross}<br />{row.basis}{/if}
+															</td>
+															<td class="n">{row.fee ?? 'Unknown'}</td>
+															<td class="n">{row.net}</td>
+															<td class="n">{row.artist} ({row.percent}%)</td>
+														</tr>
+													{/each}
+												</tbody>
+											</table>
+											<p class="quiet">
+												Derived gross uses the source fee. Distributor fee is gross less reported
+												net. Both are unknown if any sale lacks gross and a rate.
+											</p>
+										{:else}
+											No sales this period.
+										{/if}
+									{:catch error}
+										{String(error)}
+									{/await}
+								</td>
+							</tr>
+						{/if}
 					{/each}
 				</tbody>
 			</table>
@@ -560,18 +634,26 @@
 							{label}
 							<select
 								value={draft.map[key] ?? ''}
+								{required}
 								onchange={(e) => {
 									const v = (e.currentTarget as HTMLSelectElement).value;
 									if (draft)
-										(draft.map as Record<string, unknown>)[key] =
-											v || (required ? draft.headers[0] : null);
+										(draft.map as Record<string, unknown>)[key] = v || (required ? '' : null);
 								}}
 							>
-								{#if !required}<option value="">—</option>{/if}
+								<option value="">{required ? 'Choose column' : '—'}</option>
 								{#each draft.headers as h (h)}<option value={h}>{h}</option>{/each}
 							</select>
 						</label>
 					{/each}
+					{#if !draft.map.gross}
+						<label>
+							Distributor fee (%) for {draft.source}
+							<input bind:value={draft.map.fee_percent} inputmode="decimal" placeholder="Unknown" />
+							Leave blank if unknown. A saved rate derives gross for this import only and is suggested
+							next time.
+						</label>
+					{/if}
 					{#if !draft.map.currency_column}
 						<label>
 							Currency of the whole report <input
