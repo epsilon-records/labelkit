@@ -71,6 +71,18 @@ fn until(start: &str, months: u32) -> Result<String> {
 }
 
 impl Review {
+    // load() verifies each signed predecessor and its scope in order. Follow
+    // decreasing versions even when the first term has already expired.
+    fn original<'a>(&'a self, history: &'a [Review]) -> Option<&'a Review> {
+        let mut current = self;
+        while let Some(parent) = &current.supersedes {
+            current = history
+                .iter()
+                .find(|r| &r.digest == parent && r.version < current.version)?;
+        }
+        Some(current)
+    }
+
     fn validate_overlap(&self, history: &[Review]) -> Result<()> {
         let overlaps: Vec<_> = history
             .iter()
@@ -449,8 +461,8 @@ pub(crate) fn check_carry(
     let allowed: Vec<_> = history
         .iter()
         .filter(|r| {
-            r.digest == original.digest
-                || (r.supersedes.as_ref() == Some(&original.digest) && r.evidence.is_none())
+            r.original(&history)
+                .is_some_and(|root| root.draft == original.draft)
         })
         .map(Review::provenance)
         .collect();
@@ -594,10 +606,7 @@ pub(crate) fn applicable(
                         // A verified, same-scope amendment inherits the original
                         // advance. A new independent approval cannot consume it.
                         scope: source.and_then(|r| {
-                            let original = match &r.supersedes {
-                                Some(id) => history.iter().find(|old| &old.digest == id)?,
-                                None => r,
-                            };
+                            let original = r.original(&history)?;
                             Some(match &original.evidence {
                                 Some(e) => SignedScope::Advance(e.entry.clone()),
                                 None => SignedScope::Independent {

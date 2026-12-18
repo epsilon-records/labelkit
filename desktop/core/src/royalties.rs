@@ -1893,7 +1893,6 @@ fn require_single_balance(conn: &Connection, payee: &str, currency: &str) -> Res
 /// What `payee` can be paid now in `currency`: the latest stated balance plus payments made
 /// since, in whole cents.
 fn due(conn: &Connection, payee_id: &str, currency: &str) -> Result<i64> {
-    require_single_balance(conn, payee_id, currency)?;
     let closing: Option<i64> = conn
         .query_row(
             "SELECT s.closing_micros FROM statements s JOIN scoped_periods p ON p.id = s.royalty_period_id
@@ -1950,6 +1949,7 @@ pub fn prepare_payout(cat: &Catalogue, currency: &str, minimum: &str) -> Result<
     for payee_id in payees {
         let due = due(&tx, &payee_id, &currency)?;
         if due > 0 && due >= minimum {
+            require_single_balance(&tx, &payee_id, &currency)?;
             tx.execute(
                 "INSERT INTO payout_items (run_id, payee_id, amount_micros) VALUES (?1, ?2, ?3)",
                 params![id, payee_id, due],
@@ -2075,6 +2075,7 @@ pub fn approve_payout_at(
         return Err(Error::Invalid("this run pays nobody".into()));
     }
     for item in &run.items {
+        require_single_balance(&tx, &item.payee_id, &run.currency)?;
         let now_due = due(&tx, &item.payee_id, &run.currency)?;
         if now_due != item.amount_micros {
             return Err(Error::Invalid(format!(
