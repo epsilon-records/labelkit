@@ -6,6 +6,7 @@ import type { PageServerLoad } from './$types';
 export const load: PageServerLoad = async ({ locals }) => {
 	const m = requireScope(locals, 'catalog:read');
 	return {
+		orgId: m.orgId,
 		canCreate: hasScope(m.role, 'catalog:write'),
 		recordings: await locals.db((tx) =>
 			tx
