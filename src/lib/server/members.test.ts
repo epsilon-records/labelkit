@@ -155,7 +155,7 @@ describe('member management (EPSILON-87)', () => {
 					locals: {
 						user: { id: owner },
 						membership: { role: 'owner', orgId, orgName: orgId },
-						findInviteAccount,
+						findInviteAccount: findInviteAccount as App.Locals['findInviteAccount'],
 						db: scopedTo(tx, owner)
 					},
 					request: new Request('https://labelkit.co/members?/invite', {
