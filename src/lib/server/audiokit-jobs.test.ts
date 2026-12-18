@@ -336,13 +336,35 @@ describe('queueing analysis from the recording page', () => {
 		const { jobId } = await asUser(db, manager, (tx) =>
 			queueJobForLatestMaster(tx, ctx(), recordingId, { operation: 'probe' })
 		);
+		let now = Date.now();
 		for (const code of ['entitlement_unavailable', 'unavailable', 'constructor']) {
 			const { providers } = refusingProviders(new AudioProviderError(code));
 			await expect(
-				submitQueuedJob(db, storage as never, providers, jobId, 'https://labelkit.example/x')
+				submitQueuedJob(
+					db,
+					storage as never,
+					providers,
+					jobId,
+					'https://labelkit.example/x',
+					new Date(now)
+				)
 			).rejects.toMatchObject({ code });
+			now += 60_000;
 		}
 		const [job] = await db.select().from(audiokitJobs).where(eq(audiokitJobs.id, jobId));
 		expect(job.status).toBe('queued');
+	});
+
+	it('does not send a sixth attempt even when a worker has a stale queue snapshot', async () => {
+		const { jobId } = await asUser(db, manager, (tx) =>
+			queueJobForLatestMaster(tx, ctx(), recordingId, { operation: 'probe' })
+		);
+		await db.update(audiokitJobs).set({ attempts: 4 }).where(eq(audiokitJobs.id, jobId));
+		const { calls, providers } = refusingProviders(new AudioProviderError('rate_limited'));
+		const submit = (now: Date) =>
+			submitQueuedJob(db, storage as never, providers, jobId, 'https://labelkit.example/x', now);
+		await expect(submit(new Date())).rejects.toMatchObject({ code: 'rate_limited' });
+		expect(await submit(new Date(Date.now() + 60_000))).toEqual({ status: 'skipped' });
+		expect(calls).toEqual([jobId]);
 	});
 });

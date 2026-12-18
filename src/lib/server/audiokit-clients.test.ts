@@ -13,7 +13,7 @@ import {
 	submissionCredentials
 } from './audiokit-clients';
 import { parseKeyRing } from './audiokit-credentials';
-import { reconcileJobs, submitQueuedJob, webhookUrlFor } from './audiokit-jobs';
+import { dueQueuedJobs, reconcileJobs, submitQueuedJob, webhookUrlFor } from './audiokit-jobs';
 import {
 	audiokitJobs,
 	audiokitLabelClients,
@@ -133,6 +133,45 @@ describe('per-label AudioKit clients', () => {
 	const env = (credentialsKey: string | undefined = KEY_ENV) => ({
 		baseUrl: 'https://api.example',
 		credentialsKey
+	});
+
+	it('shares ten slots with a due retry from another label and lends back idle slots', async () => {
+		const a = await newOrg('backlog-a');
+		const b = await newOrg('backlog-b');
+		const first = await newJob(a, 60);
+		await db.insert(audiokitJobs).values(
+			Array.from({ length: 10 }, () => ({
+				orgId: a,
+				recordingId: first.recordingId,
+				masterId: first.masterId,
+				operation: 'probe',
+				requestedBy: ownerA
+			}))
+		);
+		const retry = await newJob(b, 61);
+		const now = new Date();
+		await db
+			.update(audiokitJobs)
+			.set({ attempts: 1, lastAttemptAt: now })
+			.where(eq(audiokitJobs.id, retry.id));
+		const batch = (ms: number) => dueQueuedJobs(db, new Date(now.getTime() + ms), 60_000, 10);
+		expect((await batch(59_999)).map((j) => j.orgId)).toEqual(Array(10).fill(a));
+		const jobs = await batch(60_000);
+		expect(jobs).toHaveLength(10);
+		expect(jobs.slice(0, 2).map((j) => j.orgId)).toEqual([a, b]);
+		expect(jobs.filter((j) => j.orgId === a)).toHaveLength(9);
+		await db.insert(audiokitJobs).values(
+			Array.from({ length: 5 }, () => ({
+				orgId: b,
+				recordingId: retry.recordingId,
+				masterId: retry.masterId,
+				operation: 'probe',
+				requestedBy: ownerA
+			}))
+		);
+		const busy = await batch(60_000);
+		expect(busy.map((j) => j.orgId)).toEqual([a, b, a, b, a, b, a, b, a, b]);
+		expect(busy.map((j) => j.id)).not.toContain(retry.id);
 	});
 
 	it('stores an issued client sealed, makes it active, and audits it without the secrets', async () => {
@@ -395,7 +434,7 @@ describe('per-label AudioKit clients', () => {
 		expect(await providers.forClient(a, null)).toBeNull();
 		await db
 			.update(audiokitJobs)
-			.set({ clientId: ca.clientId })
+			.set({ clientId: ca.clientId, lastAttemptAt: null })
 			.where(eq(audiokitJobs.id, jobs[2].id));
 		await expect(
 			submitQueuedJob(db, storage as never, providers, jobs[2].id, 'https://erms.example/x')
@@ -579,5 +618,58 @@ describe('per-label AudioKit clients', () => {
 				)
 			).toBeDefined();
 		});
+	});
+	it('claims a stamped retry once while another label hits its fair-use cap', async () => {
+		const billing = fakeBilling();
+		const a = await newOrg('retry-a'),
+			b = await newOrg('retry-b');
+		for (const orgId of [a, b])
+			await issueLabelClient(db, billing, ring, { orgId, actor: { id: ownerA, kind: 'user' } });
+		const keyA = (await submissionCredentials(db, () => ring, a)).apiKey;
+		const keyB = (await submissionCredentials(db, () => ring, b)).apiKey;
+		const refused = await newJob(a, 62),
+			retry = await newJob(b, 63);
+		const calls: [string, string][] = [];
+		const providers = providerResolver(
+			db,
+			env(),
+			(key) =>
+				({
+					submit: async ({ job_id }: { job_id: string }) => {
+						calls.push([key, job_id]);
+						if (key === keyA) throw new AudioProviderError('fair_use_exceeded');
+						if (calls.length === 1) throw new Error('Lost response');
+						return { provider_job_id: randomUUID() };
+					}
+				}) as unknown as AudioProvider
+		);
+		const storage = { presignGet: async () => 'https://r2.example/get' };
+		const now = Date.now();
+		const submit = (id: string, ms: number) =>
+			submitQueuedJob(
+				db,
+				storage as never,
+				providers,
+				id,
+				'https://labelkit.example/x',
+				new Date(now + ms)
+			);
+		await expect(submit(retry.id, 0)).rejects.toThrow('Lost response');
+		expect(await submit(retry.id, 59_999)).toEqual({ status: 'skipped' });
+		const [aResult, ...bResults] = await Promise.all([
+			submit(refused.id, 60_000),
+			submit(retry.id, 60_000),
+			submit(retry.id, 60_000)
+		]);
+		expect(aResult).toEqual({ status: 'failed', code: 'fair_use_exceeded' });
+		expect(bResults.map((r) => r.status).sort()).toEqual(['skipped', 'submitted']);
+		expect(await submit(refused.id, 120_000)).toEqual({ status: 'skipped' });
+		expect(calls.filter(([key]) => key === keyA)).toEqual([[keyA, refused.id]]);
+		expect(calls.filter(([key]) => key === keyB)).toEqual([
+			[keyB, retry.id],
+			[keyB, retry.id]
+		]);
+		const [row] = await db.select().from(audiokitJobs).where(eq(audiokitJobs.id, retry.id));
+		expect(row).toMatchObject({ attempts: 2, status: 'submitted' });
 	});
 });
