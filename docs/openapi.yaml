@@ -341,10 +341,20 @@ webhooks:
             schema:
               type: object
               additionalProperties: false
-              required: [id, type, occurred_at, resource_id]
+              required: [id, type, occurred_at]
+              if:
+                properties:
+                  type: { const: webhook.test }
+              then:
+                maxProperties: 3
+              else:
+                required: [resource_id]
               properties:
                 id: { $ref: '#/components/schemas/Id' }
-                type: { $ref: '#/components/schemas/WebhookEvent' }
+                type:
+                  oneOf:
+                    - { $ref: '#/components/schemas/WebhookEvent' }
+                    - { const: webhook.test, description: Explicit owner test only. }
                 occurred_at: { type: string, format: date-time }
                 resource_id: { $ref: '#/components/schemas/Id' }
                 disc: { type: integer, minimum: 1 }

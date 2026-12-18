@@ -4,6 +4,12 @@ An owner can issue a dedicated `webhooks:manage` key. Each key can see only the 
 
 The eight event types and JSON fields are defined in [OpenAPI](openapi.yaml). Track identity uses the release UUID plus disc and position. Notifications carry identifiers, never catalogue content or credentials. A separate read grant is required to fetch records.
 
+## Owner controls
+
+Open API keys and choose Manage webhooks and view deliveries. The latest 100 deliveries show the event type, subscription, UTC creation time, attempt count, state and last HTTP status. A subscription’s displayed endpoint is its current setting and may have changed since delivery.
+
+Send test event queues a signed `webhook.test` with an id and timestamp only. This action is available once a minute per active subscription. It never writes catalogue data. Test events use the same delivery checks and retry policy as other events. Refresh the page to see the result.
+
 ## Receiving an event
 
 Verify the lowercase hex HMAC-SHA256 in `X-LabelKit-Signature` with a constant-time comparison. Use the one-time signing secret as UTF-8 bytes. Hash the ASCII seconds from `X-LabelKit-Timestamp`, one literal dot and the original request bytes before parsing JSON. Reject stale timestamps and deduplicate by event ID. A retry signs the same payload with a fresh timestamp. Delivery is at least once and ordering is not guaranteed. Return 2xx once the event is durably accepted.
