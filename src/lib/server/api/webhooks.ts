@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { isIP } from 'node:net';
+import { endpoint, webhookAad } from '../outbound-endpoint';
 import { AUDIOKIT_CREDENTIALS_KEY } from '$app/env/private';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -18,36 +18,10 @@ export const webhookEvents = [
 	'artist.updated'
 ] as const;
 
-// Only canonical DNS destinations. Delivery must separately validate and pin DNS answers.
-export function endpoint(value: string) {
-	try {
-		const url = new URL(value);
-		const host = url.hostname;
-		if (
-			url.protocol !== 'https:' ||
-			url.port ||
-			url.username ||
-			url.password ||
-			/[?#\\\s]/.test(value) ||
-			url.href.length > 2048 ||
-			!host.includes('.') ||
-			isIP(host) ||
-			host.endsWith('.localhost') ||
-			!host.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
-		)
-			return null;
-		return url.href;
-	} catch {
-		return null;
-	}
-}
-
 const settings = z.strictObject({
 	endpoint: z.string().max(2048),
 	events: z.array(z.enum(webhookEvents)).min(1).max(8)
 });
-export const webhookAad = (org: string, id: string) =>
-	Buffer.from('labelkit:outbound:' + org + ':' + id);
 type Operation = 'create' | 'update' | 'rotate' | 'disable';
 type Subscription = { id: string; endpoint: string; events: string[]; enabled: boolean };
 const columns = sql`id,endpoint,events,enabled`;

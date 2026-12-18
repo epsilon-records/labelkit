@@ -327,7 +327,10 @@ webhooks:
       description: |
         X-LabelKit-Signature is the lowercase hex HMAC-SHA256 of the Unix timestamp in seconds,
         a dot and the exact JSON bytes, keyed by the UTF-8 secret. Verify freshness and deduplicate
-        by event id. Return 2xx to acknowledge. Failures retry with backoff for up to 24 hours.
+        by event id. Return 2xx to acknowledge. Failures retry with exponential backoff from one
+        minute, up to 12 attempts within 24 hours. Changes to a subscription cancel queued events
+        for its previous revision. For tracks, resource_id identifies the parent release and disc
+        and position identify the track. For other events resource_id identifies the changed record.
       parameters:
         - { name: X-LabelKit-Timestamp, in: header, required: true, schema: { type: integer } }
         - { name: X-LabelKit-Signature, in: header, required: true, schema: { type: string } }
@@ -344,6 +347,8 @@ webhooks:
                 type: { $ref: '#/components/schemas/WebhookEvent' }
                 occurred_at: { type: string, format: date-time }
                 resource_id: { $ref: '#/components/schemas/Id' }
+                disc: { type: integer, minimum: 1 }
+                position: { type: integer, minimum: 1 }
       responses:
         '2XX': { description: Accepted }
 components:
