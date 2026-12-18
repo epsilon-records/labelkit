@@ -80,15 +80,15 @@ export function senderProvider(admin: string, http: typeof fetch) {
 		async recover(attempt: string) {
 			let after = '';
 			const matches: string[] = [];
-			do {
+			for (let index = 0; index < 100; index++) {
 				const page = keyPage.parse(await request('api-keys?limit=100' + after));
 				for (const key of page.data) if (key.name === keyName(attempt)) matches.push(key.id);
 				const last = page.data.at(-1);
-				if (!page.has_more) break;
+				if (!page.has_more) return matches;
 				if (!last || after === '&after=' + last.id) throw new Error('Incomplete key list');
 				after = '&after=' + last.id;
-			} while (true);
-			return matches;
+			}
+			throw new Error('Key pagination limit exceeded');
 		},
 		async revoke(remote: string) {
 			await request('api-keys/' + id.parse(remote), 'DELETE');

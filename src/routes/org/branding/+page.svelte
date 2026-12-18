@@ -422,7 +422,7 @@
 									Add these provider records for {setup.pending}. Check whether your DNS host adds
 									the zone name automatically.
 								</p>
-								{#each setup.records as record}
+								{#each setup.records as record (record)}
 									<p>
 										<strong>{record.type}</strong>
 										{record.name}
