@@ -1,0 +1,33 @@
+import { expect, it, vi } from 'vitest';
+import { domainProvisioner } from './custom-domain-env.js';
+
+const env = vi.hoisted(() => ({
+	DOMAIN_SERVICE_ORIGIN: '',
+	DOMAIN_SERVICE_KEY: '',
+	NETLIFY_API_TOKEN: 'fake',
+	NETLIFY_SITE_ID: 'site',
+	SUPABASE_ACCESS_TOKEN: 'fake',
+	SUPABASE_PROJECT_REF: 'project'
+}));
+vi.mock('$app/env/private', () => env);
+
+it('keeps existing sites working but never falls back once cutover starts', async () => {
+	expect(domainProvisioner().configured).toBe(true);
+	env.DOMAIN_SERVICE_ORIGIN = 'https://service.example';
+	expect(domainProvisioner().configured).toBe(false);
+	env.DOMAIN_SERVICE_ORIGIN = '';
+	env.DOMAIN_SERVICE_KEY = 'a'.repeat(64);
+	expect(domainProvisioner().configured).toBe(false);
+	env.DOMAIN_SERVICE_ORIGIN = 'https://service.example';
+	const http = vi.fn().mockRejectedValue(new Error('offline'));
+	vi.stubGlobal('fetch', http);
+	try {
+		await expect(domainProvisioner().add('tenant.example.com')).rejects.toMatchObject({
+			status: 502
+		});
+		expect(http).toHaveBeenCalledTimes(1);
+		expect(http.mock.calls[0][0]).toBe('https://service.example/v1/add/tenant.example.com');
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
