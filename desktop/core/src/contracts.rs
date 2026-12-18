@@ -369,7 +369,21 @@ mod tests {
     fn recheck_grants_and_release_on_every_operation() {
         let (c, l, r) = fixture();
         let other = c.ensure_label("Label B").unwrap();
+        let other_release = c
+            .create_release(&other, "4006381333931", "Title B", "single")
+            .unwrap();
+        c.conn()
+            .execute("INSERT INTO contract_owners VALUES (?, 'viewer')", [&other])
+            .unwrap();
         let p = preview(&c, "owner", &l, &r, input()).unwrap();
+        save(&c, "owner", &l, &r, input(), &p.digest).unwrap();
+        let p = preview(&c, "owner", &l, &r, input()).unwrap();
+        assert!(
+            history(&c, "viewer", &other, &other_release)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(save(&c, "viewer", &other, &other_release, input(), &p.digest).is_err());
         for (actor, label) in [("viewer", &l), ("owner", &other), ("", &l)] {
             assert!(history(&c, actor, label, &r).is_err());
             assert!(preview(&c, actor, label, &r, input()).is_err());
@@ -379,10 +393,17 @@ mod tests {
             .execute("INSERT INTO contract_owners VALUES (?, 'owner')", [&other])
             .unwrap();
         assert!(preview(&c, "owner", &other, &r, input()).is_err());
+        assert!(history(&c, "owner", &other, &r).is_err());
         c.conn()
             .execute("DELETE FROM contract_owners WHERE label_id=?", [&l])
             .unwrap();
         assert!(save(&c, "owner", &l, &r, input(), &p.digest).is_err());
+        assert!(history(&c, "owner", &l, &r).is_err());
+        assert!(preview(&c, "owner", &l, &r, input()).is_err());
+        c.conn()
+            .execute("INSERT INTO contract_owners VALUES (?, 'owner')", [&l])
+            .unwrap();
+        assert_eq!(history(&c, "owner", &l, &r).unwrap().len(), 1);
     }
     #[test]
     fn reject_missing_fields_active_markup_and_inexact_terms() {
@@ -507,6 +528,48 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 0);
         }
+    }
+
+    #[test]
+    fn changed_terms_need_a_new_preview_and_leave_balances_intact() {
+        let (c, l, r) = fixture();
+        royalties::set_split(&c, &r, "Payee A", "25", None).unwrap();
+        let payee = &royalties::splits(&c, &r).unwrap()[0].payee_id;
+        royalties::add_entry(
+            &c,
+            payee,
+            Some(&r),
+            "adjustment",
+            "42.01",
+            "EUR",
+            "2026-01-01",
+            None,
+        )
+        .unwrap();
+        let before = royalties::balances(&c, payee).unwrap();
+        assert_eq!(before["EUR"], 42_010_000);
+        let first = preview(&c, "owner", &l, &r, input()).unwrap();
+        let changed = Input {
+            rate: "50".into(),
+            advance: "0".into(),
+            term_months: 6,
+            currency: "GBP".into(),
+            territory: "Worldwide".into(),
+            ..input()
+        };
+        assert!(save(&c, "owner", &l, &r, changed.clone(), &first.digest).is_err());
+        save(&c, "owner", &l, &r, input(), &first.digest).unwrap();
+        let second = preview(&c, "owner", &l, &r, changed.clone()).unwrap();
+        save(&c, "owner", &l, &r, changed, &second.digest).unwrap();
+        let versions = history(&c, "owner", &l, &r).unwrap();
+        for (saved, reviewed) in versions.iter().zip([second, first]) {
+            assert_eq!(
+                serde_json::to_value(&saved.preview).unwrap(),
+                serde_json::to_value(reviewed).unwrap()
+            );
+        }
+        assert_eq!(versions.len(), 2);
+        assert_eq!(royalties::balances(&c, payee).unwrap(), before);
     }
 
     #[test]

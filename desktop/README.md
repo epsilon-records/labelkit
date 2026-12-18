@@ -44,6 +44,33 @@ Migration grants nobody access. Remove the pair to revoke access on subsequent c
 The app never derives ownership from a name or from opening a release. Protect the SQLite
 file with OS permissions. Anyone with direct file access can bypass application controls.
 
+### Granting and revoking local access
+
+Only the trusted catalogue administrator should perform these steps. Confirm the
+account UUID and local label ID against the approved owner record independently.
+If either is unknown, leave access disabled. There is no in-app grant command.
+
+1. Quit LabelKit to clear any open previews. Open the existing migrated
+   `catalogue.db` in a local SQLite client with foreign keys enabled.
+2. Bind `:label` to the verified local label ID and `:account` to the account UUID.
+   Run **one** of the following statements for the approved operation.
+
+   ```sql
+   -- Grant
+   INSERT INTO contract_owners (label_id, user_id) VALUES (:label, :account);
+
+   -- Revoke
+   DELETE FROM contract_owners WHERE label_id = :label AND user_id = :account;
+   ```
+
+3. Commit and verify with the same bindings. Expect one row after a grant and
+   zero after revocation. Reopen LabelKit and check **Open owner drafts**.
+   Revocation preserves saved versions and the audit history.
+
+   ```sql
+   SELECT count(*) FROM contract_owners WHERE label_id = :label AND user_id = :account;
+   ```
+
 The history stores the supplied template, catalogue snapshot, rendered text, terms,
 account ID and UTC time. Its SHA-256 digest guards against stale previews. Drafts are
 unsigned and have no path to royalty splits, statements, advances or payouts.
