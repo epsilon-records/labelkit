@@ -9,7 +9,11 @@ fn submit(
     cookie: &str,
     fields: &[(&str, &str)],
 ) -> Result<OwnerPage, StorageError> {
-    let html = page.html();
+    let pairs = form_pairs(&page.html(), fields);
+    page.submit(host, cookie, pairs, at(0))
+}
+
+fn form_pairs(html: &str, fields: &[(&str, &str)]) -> Vec<(String, String)> {
     let token = html
         .split_once("name=\"page\" value=\"")
         .unwrap()
@@ -17,11 +21,10 @@ fn submit(
         .split('"')
         .next()
         .unwrap();
-    let pairs = std::iter::once(("page", token))
+    std::iter::once(("page", token))
         .chain(fields.iter().copied())
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
-    page.submit(host, cookie, pairs, at(0))
+        .collect()
 }
 
 pub(super) fn exercise(
@@ -251,7 +254,11 @@ pub(super) fn statuses(
     }
     let cancelled = submit(page, host, cookie, &[("cancel", "1")]).unwrap();
     assert!(cancelled.job().is_none());
-    assert!(submit(cancelled, host, cookie, &confirm).is_err());
+    assert!(
+        cancelled
+            .submit(host, cookie, form_pairs(&html, &confirm), at(0))
+            .is_err()
+    );
     for fields in [
         vec![],
         vec![("confirm", "Takedown-6")],
