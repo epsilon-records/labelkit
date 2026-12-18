@@ -1,0 +1,14 @@
+[package]
+name = "labelkit-server"
+description = "LabelKit's server: the queue for store deliveries (labelkit 0065)"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "UNLICENSED"
+publish = false
+
+[dependencies]
+thiserror = "2.0.21"
+
+# Its own workspace: the server builds apart from the desktop app.
+[workspace]
