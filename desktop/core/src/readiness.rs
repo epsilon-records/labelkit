@@ -34,54 +34,13 @@ pub fn check(cat: &Catalogue, release_id: &str) -> Result<Vec<Missing>> {
         .collect();
     let r = &snapshot.release;
     let target = format!("Release: {}", r.title);
-    let mut need = |path: &str, message: &str| {
-        if !out.iter().any(|m| m.path == path) {
-            out.push(Missing {
-                level: Level::Error,
-                target: target.clone(),
-                path: path.into(),
-                message: message.into(),
-            });
-        }
-    };
     if r.release_date.is_none() {
-        need("release.release_date", "Add the release date.");
-    }
-    if r.original_release_date.is_none() {
-        need(
-            "release.original_release_date",
-            "Add the original release date (the release date, for a first release).",
-        );
-    }
-    if r.p_line_text.is_none() {
-        need(
-            "release.p_line_text",
-            "Add the ℗ line (who owns the recordings, and the year).",
-        );
-    }
-    if r.c_line_text.is_none() {
-        need(
-            "release.c_line_text",
-            "Add the © line (who owns the artwork and text, and the year).",
-        );
-    }
-    if r.deal_territories.is_none() {
-        need(
-            "release.deal_territories",
-            "Add the territories the release may be sold in (Worldwide, or country codes).",
-        );
-    }
-    if r.deal_start_date.is_none() {
-        need(
-            "release.deal_start_date",
-            "Add the date stores may start offering the release.",
-        );
-    }
-    if r.deal_commercial_models.is_none() {
-        need(
-            "release.deal_commercial_models",
-            "Choose how stores may offer the release: streaming, download, or both.",
-        );
+        out.push(Missing {
+            level: Level::Error,
+            target: target.clone(),
+            path: "release.release_date".into(),
+            message: "Add the release date.".into(),
+        });
     }
     if snapshot.label.ddex_party_id.is_none() {
         let label_target = format!("Label: {}", snapshot.label.name);
@@ -113,30 +72,13 @@ pub fn check(cat: &Catalogue, release_id: &str) -> Result<Vec<Missing>> {
             "Recording: {}",
             crate::ern_export::display_title(&rec.title, rec.version_title.as_deref())
         );
-        let mut need_line = |field: &str, level: Level, message: &str| {
-            let path = format!("recordings.{}.{field}", rec.id);
-            if !out.iter().any(|m| m.path == path) {
-                out.push(Missing {
-                    level,
-                    target: target.clone(),
-                    path,
-                    message: message.into(),
-                });
-            }
-        };
-        if rec.p_line_text.is_none() {
-            need_line(
-                "p_line_text",
-                Level::Error,
-                "Add the ℗ line (who owns the recording, and the year).",
-            );
-        }
-        if rec.c_line_text.is_none() {
-            need_line(
-                "c_line_text",
-                Level::Warning,
-                "Add the © line for this recording (kept in the catalogue; ERN has no © line on a sound recording).",
-            );
+        if rec.c_line_year.is_none() && rec.c_line_text.is_none() {
+            out.push(Missing {
+                level: Level::Warning,
+                target: target.clone(),
+                path: format!("recordings.{}.c_line_text", rec.id),
+                message: "Add the © line for this recording. It stays in the catalogue because ERN has no © line on a sound recording.".into(),
+            });
         }
         let path = format!("recordings.{}.master", rec.id);
         match cat.asset(Owner::Recording(&rec.id), "master")? {
