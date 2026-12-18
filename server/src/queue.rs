@@ -91,6 +91,31 @@ pub struct Job {
 }
 
 impl Job {
+    pub(crate) fn store_statuses(&self) -> impl Iterator<Item = (StoreId, StoreStatus)> {
+        self.stores.iter().map(|(store, outcome)| {
+            let state = match &self.state {
+                JobState::Queued { .. } | JobState::Claimed { .. } => StoreState::Queued,
+                JobState::Unconfirmed { .. } => StoreState::Unconfirmed,
+                JobState::Rejected(reason) => StoreState::Rejected(reason.clone()),
+                JobState::Stalled(reason) => StoreState::Stalled(reason.clone()),
+                JobState::Accepted(_) => match outcome {
+                    StoreOutcome::Processing => StoreState::Submitted,
+                    StoreOutcome::Live => StoreState::Live,
+                    StoreOutcome::TakenDown => StoreState::TakenDown,
+                    StoreOutcome::Rejected(reason) => StoreState::Rejected(reason.clone()),
+                },
+            };
+            (
+                store.clone(),
+                StoreStatus {
+                    version: self.submission.version,
+                    action: self.submission.action,
+                    state,
+                },
+            )
+        })
+    }
+
     pub(crate) fn finish(
         &mut self,
         result: Result<PartnerRef, PartnerError>,
@@ -466,28 +491,7 @@ impl<P> Queue<P> {
             if job.submission.tenant_id != tenant_id || job.submission.release_id != release_id {
                 continue;
             }
-            for (store, outcome) in &job.stores {
-                let state = match &job.state {
-                    JobState::Queued { .. } | JobState::Claimed { .. } => StoreState::Queued,
-                    JobState::Unconfirmed { .. } => StoreState::Unconfirmed,
-                    JobState::Rejected(reason) => StoreState::Rejected(reason.clone()),
-                    JobState::Stalled(reason) => StoreState::Stalled(reason.clone()),
-                    JobState::Accepted(_) => match outcome {
-                        StoreOutcome::Processing => StoreState::Submitted,
-                        StoreOutcome::Live => StoreState::Live,
-                        StoreOutcome::TakenDown => StoreState::TakenDown,
-                        StoreOutcome::Rejected(reason) => StoreState::Rejected(reason.clone()),
-                    },
-                };
-                statuses.insert(
-                    store.clone(),
-                    StoreStatus {
-                        version: job.submission.version,
-                        action: job.submission.action,
-                        state,
-                    },
-                );
-            }
+            statuses.extend(job.store_statuses());
         }
         statuses
     }

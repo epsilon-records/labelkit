@@ -28,3 +28,19 @@ QUEUE_TEST_BROWSER=1 cargo test --manifest-path server/Cargo.toml --locked --fea
 
 The browser receives rendered HTML and returns form pairs over pipes. No
 listener, storage credentials, partner credentials or network transfer is needed.
+
+## Checking simulated store results
+
+Use the trusted worker’s existing `DurableQueue::poll` with the fake partner.
+For each private page load, render `TestHost::test_status(cookie, release)?`
+with the current session and web release UUID. Do not cache the returned HTML.
+Reading the page never polls, submits or retries. An uncertain submission still
+requires independent confirmation and worker reconciliation.
+
+The page joins disposable queue jobs to approved versions by organisation,
+release and version. It shows the newest job per store and the history of
+submissions, including earlier versions and same-version takedowns. Reports
+update the original job, so the first terminal outcome wins and a late result
+cannot replace a newer job. No test result writes to live distribution records.
+The private form still queues new releases only. Update and takedown results
+can be exercised by the fake worker tests.

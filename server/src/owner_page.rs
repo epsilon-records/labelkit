@@ -363,3 +363,73 @@ impl OwnerPage {
         html + "</form>"
     }
 }
+
+impl TestHost<'_> {
+    /// Fresh, read-only view over the disposable fake partner queue. A changed
+    /// catalogue must not hide earlier approved versions or relabel their jobs.
+    pub fn test_status(&mut self, cookie: &str, release: &str) -> Result<String, StorageError> {
+        self.authenticated(cookie, |mut tx| {
+            let draft = CatalogueDraft::load(&mut tx, release)?;
+            let mut latest = BTreeMap::new();
+            let mut history = String::new();
+            // Only jobs for approved catalogue versions. The newest job for
+            // each store wins, including same-version takedowns and retries.
+            for row in tx.query(
+                "SELECT j.payload FROM delivery.jobs j
+                 JOIN delivery.versions v ON v.tenant::text=j.tenant AND v.release::text=j.release
+                   AND v.version::text=j.payload #>> '{submission,version}'
+                 WHERE j.tenant=$1 AND j.release=$2 ORDER BY j.id DESC",
+                &[&draft.tenant, &draft.release],
+            )? {
+                let job = row.try_get::<_, Json<crate::Job>>(0)?.0;
+                for (store, status) in job.store_statuses() {
+                    let item = status_item(&store, &status, job.id);
+                    history.push_str(&item);
+                    latest.entry(store).or_insert(item);
+                }
+            }
+            let mut html = format!(
+                "<h1>Test store status</h1><p>{} · {}</p>",
+                text(&draft.source["release"]["title"]),
+                draft.release
+            );
+            if latest.is_empty() {
+                html.push_str("<p>No test deliveries queued.</p>");
+            } else {
+                html.push_str("<h2>Latest test per store</h2><ul>");
+                for item in latest.values() {
+                    html.push_str(item);
+                }
+                html.push_str("</ul><details><summary>Test delivery history</summary><ol>");
+                html.push_str(&history);
+                html.push_str("</ol></details>");
+            }
+            Ok(include_str!("owner_page.html").replace("<!-- content -->", &html))
+        })
+    }
+}
+
+fn status_item(store: &StoreId, status: &crate::StoreStatus, job: JobId) -> String {
+    use crate::StoreState;
+    let action = match status.action {
+        Action::NewRelease => "New release",
+        Action::Update => "Update",
+        Action::Takedown => "Takedown",
+    };
+    // Never render partner diagnostics, references, asset paths or ERNs.
+    let state = match status.state {
+        StoreState::Queued => "Queued",
+        StoreState::Submitted => "Awaiting store report",
+        StoreState::Unconfirmed => "Submission uncertain · Verify before retrying",
+        StoreState::Live => "Simulated live",
+        StoreState::TakenDown => "Simulated removal",
+        StoreState::Rejected(_) => "Rejected",
+        StoreState::Stalled(_) => "Stalled",
+    };
+    format!(
+        "<li><b>{}</b> · Version {} · {action} · Job {} · {state}</li>",
+        escape(&store.0),
+        status.version,
+        job.0
+    )
+}
