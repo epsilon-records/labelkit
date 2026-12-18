@@ -41,3 +41,22 @@ it('rejects SVG disguised as an image/png upload before writing', async () => {
 	});
 	expect(db).not.toHaveBeenCalled();
 });
+
+it('only previews for the current owner and ignores submitted proof and secrets', async () => {
+	const db = vi.fn();
+	function preview(role: string, orgId: string, senderDomain = 'Auth.Example.com') {
+		const request = new Request('https://labelkit.co/org/branding?/previewSender', {
+			method: 'POST',
+			body: new URLSearchParams({ orgId, senderDomain, verified: 'true', key: 'untrusted' })
+		});
+		const locals = { membership: { role, orgId: 'active' }, db };
+		return actions.previewSender({ request, locals } as never);
+	}
+	await expect(preview('viewer', 'active')).rejects.toMatchObject({ status: 403 });
+	await expect(preview('owner', 'other')).resolves.toMatchObject({ status: 409 });
+	await expect(preview('owner', 'active', 'auth.labelkit.co')).resolves.toMatchObject({
+		status: 400
+	});
+	await expect(preview('owner', 'active')).resolves.toEqual({ senderPreview: 'auth.example.com' });
+	expect(db).not.toHaveBeenCalled();
+});

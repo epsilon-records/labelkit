@@ -49,3 +49,14 @@ it.each([320, 1280])('previews edits and stages a reset at %i px', async (width)
 	expect(preview.textContent).toContain('LabelKit');
 	expect(new FormData((name as HTMLInputElement).form!).get('displayName')).toBe('');
 });
+
+it('keeps the sender preview separate from portal provisioning', () => {
+	render(Branding, {
+		data: { orgId: 'active', domain: { retired: [] } },
+		form: { senderPreview: 'auth.example.com' }
+	} as unknown as PageProps);
+	const input = screen.getByLabelText('Sender domain') as HTMLInputElement;
+	expect(input.form?.getAttribute('action')).toBe('?/previewSender');
+	expect(new FormData(input.form!).get('orgId')).toBe('active');
+	expect(screen.getByText('Preview only · no-reply@auth.example.com')).toBeTruthy();
+});
