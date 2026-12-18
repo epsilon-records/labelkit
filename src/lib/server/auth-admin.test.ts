@@ -3,10 +3,22 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { authAdmin, InviteRefused, supabaseAuthAdmin } from './auth-admin';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_SUPABASE_URL: 'https://example.supabase.co' }));
-vi.mock('$app/env/private', () => ({ SUPABASE_SECRET_KEY: 'test-secret' }));
+vi.mock('$app/env/private', () => ({
+	SUPABASE_SECRET_KEY: 'test-secret',
+	SEND_EMAIL_HOOK_SECRET: 'test-hook'
+}));
 
 function fake(admin: Record<string, unknown>) {
-	return { auth: { admin } } as unknown as SupabaseClient;
+	return {
+		auth: {
+			admin: {
+				getUserById: async (id: string) => ({
+					data: { user: { id, email: 'owner@example.test', email_confirmed_at: '2026-01-01' } }
+				}),
+				...admin
+			}
+		}
+	} as unknown as SupabaseClient;
 }
 
 const missing = async () => null;
@@ -20,12 +32,35 @@ describe('Auth admin (invites)', () => {
 			'  Someone@Example.TEST ',
 			'Label A',
 			'org-a',
+			'owner',
 			missing
 		);
 		expect(out).toEqual({ userId: 'new-user', emailed: true });
 		expect(inviteUserByEmail).toHaveBeenCalledWith('someone@example.test', {
-			data: { invited_org_name: 'Label A', invited_org_id: 'org-a' }
+			data: {
+				invited_org_name: 'Label A',
+				invited_org_id: 'org-a',
+				invited_by_email: 'owner@example.test',
+				invited_by_proof: expect.stringMatching(/^[a-f0-9]{64}$/)
+			}
 		});
+	});
+
+	it.each([
+		null,
+		{ id: 'owner', email: 'unconfirmed@example.test' },
+		{ id: 'other', email: 'other@example.test', email_confirmed_at: '2026-01-01' }
+	])('refuses missing, unconfirmed or mismatched owners before discovery (%j)', async (user) => {
+		const inviteUserByEmail = vi.fn();
+		const lookup = vi.fn();
+		const admin = supabaseAuthAdmin(
+			fake({ inviteUserByEmail, getUserById: async () => ({ data: { user } }) })
+		);
+		await expect(
+			admin.invite('new@example.test', 'A', 'a', 'owner', lookup)
+		).rejects.toBeInstanceOf(InviteRefused);
+		expect(lookup).not.toHaveBeenCalled();
+		expect(inviteUserByEmail).not.toHaveBeenCalled();
 	});
 
 	it('finds an existing account without sending anything', async () => {
@@ -35,6 +70,7 @@ describe('Auth admin (invites)', () => {
 			' Known@Example.TEST ',
 			'Label A',
 			'org-a',
+			'owner',
 			lookup
 		);
 		expect(lookup).toHaveBeenCalledExactlyOnceWith('known@example.test');
@@ -61,6 +97,7 @@ describe('Auth admin (invites)', () => {
 			'pending@example.test',
 			'Label B',
 			'org-b',
+			'owner',
 			async () => pending.id
 		);
 		expect(out).toEqual({ userId: 'pending', emailed: false });
@@ -73,7 +110,13 @@ describe('Auth admin (invites)', () => {
 		const inviteUserByEmail = vi.fn();
 		const lookup = vi.fn().mockRejectedValue(new Error('unavailable'));
 		await expect(
-			supabaseAuthAdmin(fake({ inviteUserByEmail })).invite('a@example.test', 'A', 'a', lookup)
+			supabaseAuthAdmin(fake({ inviteUserByEmail })).invite(
+				'a@example.test',
+				'A',
+				'a',
+				'owner',
+				lookup
+			)
 		).rejects.toThrow('unavailable');
 		expect(inviteUserByEmail).not.toHaveBeenCalled();
 	});
@@ -83,12 +126,12 @@ describe('Auth admin (invites)', () => {
 		const inviteUserByEmail = vi.fn().mockResolvedValue({ data: { user: null }, error });
 		const admin = supabaseAuthAdmin(fake({ inviteUserByEmail }));
 		const lookup = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce('known');
-		await expect(admin.invite('a@example.test', 'A', 'a', lookup)).resolves.toEqual({
+		await expect(admin.invite('a@example.test', 'A', 'a', 'owner', lookup)).resolves.toEqual({
 			userId: 'known',
 			emailed: false
 		});
 		expect(lookup).toHaveBeenCalledTimes(2);
-		await expect(admin.invite('a@example.test', 'A', 'a', missing)).rejects.toBe(error);
+		await expect(admin.invite('a@example.test', 'A', 'a', 'owner', missing)).rejects.toBe(error);
 	});
 
 	it('leaves failed or missing member lookups unknown', async () => {
@@ -107,6 +150,7 @@ describe('Auth admin (invites)', () => {
 				'a@example.test',
 				'Label A',
 				'org-a',
+				'owner',
 				missing
 			)
 		).rejects.toBeInstanceOf(InviteRefused);
@@ -128,16 +172,31 @@ it('keeps the limited invite deadline on the Auth request and off the shared cli
 	const controller = new AbortController();
 	const shared = authAdmin();
 	const limited = authAdmin(controller.signal);
-	const request = vi.fn().mockResolvedValueOnce(Response.json({ id: 'new-user' }));
+	const request = vi
+		.fn()
+		.mockImplementationOnce(() =>
+			Response.json({
+				id: '00000000-0000-4000-8000-0000000000a1',
+				email: 'owner@example.test',
+				email_confirmed_at: '2026-01-01'
+			})
+		)
+		.mockResolvedValueOnce(Response.json({ id: 'new-user' }));
 	vi.stubGlobal('fetch', request);
 	try {
-		await expect(limited!.invite('new@example.test', 'Label A', 'org-a', missing)).resolves.toEqual(
-			{
-				userId: 'new-user',
-				emailed: true
-			}
-		);
-		expect(request).toHaveBeenCalledOnce();
+		await expect(
+			limited!.invite(
+				'new@example.test',
+				'Label A',
+				'org-a',
+				'00000000-0000-4000-8000-0000000000a1',
+				missing
+			)
+		).resolves.toEqual({
+			userId: 'new-user',
+			emailed: true
+		});
+		expect(request).toHaveBeenCalledTimes(2);
 		for (const [, init] of request.mock.calls) expect(init.signal).toBe(controller.signal);
 		controller.abort();
 		expect(authAdmin()).toBe(shared);

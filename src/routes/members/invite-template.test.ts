@@ -23,6 +23,7 @@ describe('invite email copy', () => {
 	it('names the invited label in the subject and body', () => {
 		expect(subject).toContain('{{ .Data.invited_org_name }}');
 		expect(body).toContain('{{ .Data.invited_org_name }}');
+		expect(body).toContain('Inviting account: {{ .Data.invited_by_email }}');
 	});
 
 	it('never hard-codes Epsilon', () => {

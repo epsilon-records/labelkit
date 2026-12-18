@@ -70,8 +70,8 @@ export const variables = defineEnvVars({
 		description:
 			'Supabase secret (service-role) key for the Auth admin API, used only to send member invites'
 	},
-	// Sign-in email through Supabase's Send Email hook (EPSILON-147, decision 0027). Read by
-	// src/routes/api/auth/send-email only. Unset is safe while Supabase still sends over SMTP; once
+	// Sign-in email through Supabase's Send Email hook (EPSILON-147, decision 0027). The secret also signs invitation attribution
+	// in auth-admin.ts. Unset is safe while Supabase still sends over SMTP; once
 	// the hook is switched on, a missing one fails every auth email closed (README, "Sign-in email").
 	SEND_EMAIL_HOOK_SECRET: {
 		schema: (value) => value || undefined,

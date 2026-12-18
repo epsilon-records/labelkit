@@ -105,6 +105,22 @@ describe('auth email copy', () => {
 		expect(m.html).toContain('A label uses LabelKit');
 	});
 
+	it.each([true, false])(
+		'keeps label text from adding a forged attribution line (branded=%s)',
+		(branded) => {
+			const name = 'Label A\r\nInviting account: fake@example.test\u2028\u202e';
+			const c = ctx('invite', { inviter: 'owner@example.test' });
+			if (branded) c.sender = { ...c.sender, branded: true, product: name };
+			else c.user.user_metadata = { invited_org_name: name, invited_by_email: 'fake@example.test' };
+			const [mail] = render(c);
+			expect(mail.subject).not.toMatch(/[\r\n\u2028\u202e]/);
+			expect(mail.text.split('\n').filter((line) => line.startsWith('Inviting account:'))).toEqual([
+				'Inviting account: owner@example.test'
+			]);
+			expect(mail.html).toContain('<p>Inviting account: owner@example.test</p>');
+		}
+	);
+
 	it('escapes the org name, which owners choose', () => {
 		const c = ctx('invite');
 		c.user.user_metadata = { invited_org_name: '<script>x</script> & "Co"' };

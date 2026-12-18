@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { verifiedInviter } from './inviter';
 import { verifyHook } from './signature';
 import { chooseSender, SENDERS, type SenderId } from './sender';
 import { render, UnsupportedEmailType, type HookEmailData, type HookUser } from './templates';
@@ -427,7 +428,20 @@ async function deliver(
 	const type = email.email_action_type;
 	let messages;
 	try {
+		const inviter =
+			type === 'invite' && config.hookSecret
+				? verifiedInviter(config.hookSecret, user.email, user.user_metadata)
+				: null;
+		// Old invitations may have no attribution. Never render an unverified claim.
+		if (
+			type === 'invite' &&
+			!inviter &&
+			(user.user_metadata?.invited_by_email !== undefined ||
+				user.user_metadata?.invited_by_proof !== undefined)
+		)
+			return hookError(400, 'Invalid invitation attribution.');
 		messages = render({
+			inviter,
 			sender,
 			user,
 			email,

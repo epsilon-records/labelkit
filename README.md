@@ -275,6 +275,9 @@ onboarding state, invite by email with a role, change a role, remove someone.
   members route imports that module (`auth-admin-access.test.ts`). It calls Auth and nothing else:
   the membership row is still written under RLS. The route asks the database whether the caller
   owns the org before any email goes out. Without the key, invites are off and the page says so.
+- **Invitation limit** is 20 attempts per label in a 24-hour window. After checking ownership
+  and available seats, the members action commits a hit to the same bucket as the
+  `org_invitations` trigger. Existing accounts and failed Auth calls spend a hit too.
 - **New address:** Supabase creates the account and sends its Invite email through the one sender
   (see [Sign-in email](#sign-in-email) for which domain sends it). **Existing account, including a pending invitation:** reuse it without
   resending mail or changing its shared metadata. Supabase would resend a pending account's stored
@@ -284,7 +287,11 @@ onboarding state, invite by email with a role, change a role, remove someone.
   Failed Auth lookups report unknown state, never confirmed evidence of an unsigned-in account.
 - **The email** is `supabase/templates/invite.html` with the subject in `supabase/config.toml`. It
   names the label from `invited_org_name` and never Epsilon, because one template serves every
-  label. Its link lands on `/auth/confirm` with the token hash: an invite is opened in another
+  label. For a new account the invite stores the inviting owner's confirmed Auth address in
+  the recipient's Auth metadata and shows it in the message body. The Send Email hook verifies
+  a signature binding the address to the label ID and recipient. Legacy invitations without
+  attribution still render. The SMTP fallback uses the admin-supplied address directly.
+  Its link lands on `/auth/confirm` with the token hash: an invite is opened in another
   browser than the one that sent it, so `/auth/callback`'s PKCE code cannot serve it. In
   production the template is pasted into the hosted project's Invite email.
 

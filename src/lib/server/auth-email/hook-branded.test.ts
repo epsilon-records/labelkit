@@ -9,6 +9,7 @@ import {
 	handleSendEmailHook,
 	type HookConfig
 } from './hook';
+import { inviterProof } from './inviter';
 import { hookKey, signHook } from './signature';
 import { randomHookSecret } from './test-secrets';
 
@@ -230,7 +231,17 @@ describe('Send Email hook, branded per label (EPSILON-146)', () => {
 					payload(
 						'invite',
 						{ redirect_to: '' },
-						{ invited_org_id: EPSILON, invited_org_name: 'ERMS' }
+						{
+							invited_org_id: EPSILON,
+							invited_org_name: 'ERMS',
+							invited_by_email: 'owner@example.test',
+							invited_by_proof: inviterProof(
+								SECRET,
+								'staff@example.test',
+								EPSILON,
+								'owner@example.test'
+							)
+						}
 					)
 				)
 			);
@@ -238,6 +249,8 @@ describe('Send Email hook, branded per label (EPSILON-146)', () => {
 			const [mail] = t.sent();
 			expect(mail.body.from).toBe('"ERMS" <no-reply@auth.epsilonrecords.com>');
 			expect(mail.body.subject).toBe("You're invited to ERMS");
+			expect(mail.body.text).toContain('Inviting account: owner@example.test');
+			expect(mail.body.html).toContain('Inviting account: owner@example.test');
 			expect(mail.body.text).toContain('https://labelkit.co/auth/confirm?token_hash=');
 			expect(mail.body.text).not.toContain('LabelKit');
 		});

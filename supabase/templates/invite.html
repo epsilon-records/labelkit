@@ -21,6 +21,10 @@
 	end }} on LabelKit
 </h2>
 
+{{ if .Data.invited_by_email }}
+<p>Inviting account: {{ .Data.invited_by_email }}</p>
+{{ end }}
+
 <p>
 	{{ if .Data.invited_org_name }}{{ .Data.invited_org_name }}{{ else }}A label{{ end }} uses
 	LabelKit for its catalogue, rights and releases, and has invited you to join.

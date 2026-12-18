@@ -5,7 +5,7 @@
  * `app.hit_rate_limit(bucket, max_hits, win)` (drizzle/0046_request_limits.sql). No per-process
  * counters. The numbers live here, in config, so they can be tuned without touching call sites.
  *
- * Invitations are enforced inside the database by a trigger on `org_invitations`, so the 20 in 24 hours
+ * The members action and the trigger on `org_invitations` share the same invite:<org id> bucket, so the 20 in 24 hours
  * per label holds whatever code inserts them; `invite_per_label_per_day` below must match the
  * literal in that trigger (the migration says so, and a new migration changes it). Open uploads use
  * the live pending count under a label lock. The sign-in and sign-up forms call the
