@@ -56,7 +56,7 @@ describe('isolated provisioning', () => {
 				netlify ? { domain_aliases: aliases } : { uri_allow_list: '', private: 'sensitive' }
 			);
 		});
-		const server = domainServer(key, { ...config, fetch: provider });
+		const server = domainServer(key, { ...config, fetch: provider as unknown as typeof fetch });
 		server.listen(0, '127.0.0.1');
 		await once(server, 'listening');
 		try {

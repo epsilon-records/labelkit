@@ -2,13 +2,18 @@ import { createServer } from 'node:http';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { DomainError, parseDomain, provisioner } from '../src/lib/server/domain-provider.ts';
 
+/** @param {string} key
+ * @param {import("../src/lib/server/domain-provider.ts").ProvisionConfig} config */
 export function domainServer(key, config) {
 	const provider = provisioner(config);
-	if (!provider.configured || !/^[a-f0-9]{64}$/.test(key))
+	if (!key || !provider.configured || !/^[a-f0-9]{64}$/.test(key))
 		throw new Error('Missing domain service configuration');
 	const seen = new Map();
 	let busy = false;
+	/** @param {import("node:http").IncomingMessage} req
+	 * @param {import("node:http").ServerResponse} res */
 	async function handle(req, res) {
+		/** @param {number} status */
 		const respond = (status) => res.writeHead(status, { 'cache-control': 'no-store' }).end();
 		const auth = /^Domain (\d{13}\.[a-f0-9-]{36})\.([a-f0-9]{64})$/.exec(
 			req.headers.authorization ?? ''
@@ -25,7 +30,7 @@ export function domainServer(key, config) {
 		for (const [id, expires] of seen) if (expires < now) seen.delete(id);
 		if (seen.has(stamp)) return respond(401);
 		seen.set(stamp, time + 30000);
-		const match = /^\/v1\/(add|remove)\/([a-z0-9.-]{1,253})$/.exec(req.url);
+		const match = /^\/v1\/(add|remove)\/([a-z0-9.-]{1,253})$/.exec(req.url ?? '');
 		if (!match) return respond(400);
 		const [, action, domain] = match;
 		try {
@@ -37,7 +42,8 @@ export function domainServer(key, config) {
 		if (busy) return respond(503);
 		busy = true;
 		try {
-			await provider[action](domain);
+			if (action === 'add') await provider.add(domain);
+			else await provider.remove(domain);
 			res.setHeader('x-domain-operation', stamp);
 			return respond(204);
 		} catch (e) {
@@ -53,7 +59,7 @@ export function domainServer(key, config) {
 
 if (import.meta.main) {
 	const env = process.env;
-	domainServer(env.DOMAIN_SERVICE_KEY, {
+	domainServer(env.DOMAIN_SERVICE_KEY ?? '', {
 		netlifyToken: env.NETLIFY_API_TOKEN,
 		netlifySiteId: env.NETLIFY_SITE_ID,
 		supabaseToken: env.SUPABASE_ACCESS_TOKEN,
