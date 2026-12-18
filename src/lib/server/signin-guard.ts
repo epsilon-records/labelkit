@@ -1,5 +1,10 @@
 import { fail, type ActionFailure } from '@sveltejs/kit';
-import { RateLimitedError, checkSignInLimits, type HitRateLimit } from './request-limits';
+import {
+	RateLimitedError,
+	checkSignInLimits,
+	formatWait,
+	type HitRateLimit
+} from './request-limits';
 
 /**
  * The request limits of the sign-in and sign-up forms (labelkit#292 part 2, knowledge labelkit
@@ -15,18 +20,28 @@ export async function signInLimitFailure(
 	email: string
 ): Promise<ActionFailure<{ error: string }> | null> {
 	try {
-		await checkSignInLimits(locals.hitRateLimit, { email, clientAddress: getClientAddress() });
+		// Also bound a lost network response, which Postgres statement timeouts cannot cover.
+		const hit: HitRateLimit = async (...args) => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const deadline = new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error('limiter timeout')), 3000);
+			});
+			try {
+				return await Promise.race([locals.hitRateLimit(...args), deadline]);
+			} finally {
+				clearTimeout(timer);
+			}
+		};
+		await checkSignInLimits(hit, { email, clientAddress: getClientAddress() });
 		return null;
 	} catch (error) {
 		if (error instanceof RateLimitedError) {
-			return fail(429, { error: `Too many attempts. Try again in ${waitText(error)}.` });
+			return fail(429, {
+				error: `Too many attempts. Try again in ${formatWait(error.retryAfterSeconds)}.`
+			});
 		}
 		// Class only, never the address.
 		console.warn(JSON.stringify({ level: 'warn', msg: 'sign-in limiter unavailable' }));
 		return fail(503, { error: 'Sign-in is unavailable right now. Try again shortly.' });
 	}
-}
-
-function waitText(error: RateLimitedError): string {
-	return error.message.replace(/^Too many requests\. Try again in /, '').replace(/\.$/, '');
 }

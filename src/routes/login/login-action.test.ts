@@ -140,3 +140,20 @@ describe('login action', () => {
 		});
 	});
 });
+
+it('fails closed if a limiter response stalls', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+	try {
+		const hit = vi.fn(() => new Promise<number>(() => {}));
+		const result = submit('a@example.test', null, hit);
+		await vi.waitFor(() => expect(hit).toHaveBeenCalledOnce());
+		await vi.advanceTimersByTimeAsync(3000);
+		const { outcome, signInWithOtp } = await result;
+		expect(outcome).toMatchObject({ status: 503 });
+		expect(signInWithOtp).not.toHaveBeenCalled();
+	} finally {
+		vi.useRealTimers();
+		warning.mockRestore();
+	}
+});

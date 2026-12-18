@@ -1,8 +1,9 @@
+import { countSignInHit } from './signin-limits';
 import { DATABASE_URL } from '$app/env/private';
-import { sql } from 'drizzle-orm';
 import { createDb, declareParams, schema } from './index';
 
 let instance: ReturnType<typeof createDb> | undefined;
+let signInDatabase: ReturnType<typeof createDb> | undefined;
 
 /** Lazily created so `vite build` never opens a connection. */
 export function db() {
@@ -73,10 +74,20 @@ export async function hitRateLimit(
 	maxHits: number,
 	windowSeconds: number
 ): Promise<number> {
-	const rows = await db().execute<{ wait: number }>(
-		sql`select app.hit_rate_limit(${bucket}, ${maxHits}::integer, make_interval(secs => ${windowSeconds}::double precision)) as wait`
-	);
-	const wait = Number((rows as unknown as Array<{ wait: unknown }>)[0]?.wait);
-	if (!Number.isSafeInteger(wait) || wait < 0) throw new Error('request limiter gave no answer');
-	return wait;
+	// Bound connection setup, pool waits and blocked rows independently of catalogue traffic.
+	if (!signInDatabase) {
+		const pool = postgres(DATABASE_URL, {
+			max: 3,
+			prepare: false,
+			connect_timeout: 1,
+			queue_timeout: 1,
+			connection: {
+				statement_timeout: 1000,
+				lock_timeout: 500,
+				idle_in_transaction_session_timeout: 2000
+			}
+		});
+		signInDatabase = drizzle(declareParams(pool), { schema });
+	}
+	return countSignInHit(signInDatabase, bucket, maxHits, windowSeconds);
 }
