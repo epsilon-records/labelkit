@@ -1,5 +1,5 @@
 //! LabelKit for desktop: a thin shell over `labelkit-core`. Every command runs against the local
-//! catalogue file; nothing here talks to the network.
+//! catalogue file or uses the signed-in account for remote operations.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -14,6 +14,7 @@ use tauri::Manager;
 mod auth;
 mod promote;
 mod royalties_cmds;
+mod uploads;
 use royalties_cmds::*;
 
 pub(crate) struct AppState {
@@ -373,6 +374,10 @@ pub fn run() {
             auth::auth_verify,
             auth::auth_sign_out,
             auth::auth_request_access,
+            uploads::upload_release,
+            uploads::upload_list,
+            uploads::upload_step,
+            uploads::upload_cancel,
             promote::promote_labels,
             promote::promote_state,
             promote::promote_connect,
