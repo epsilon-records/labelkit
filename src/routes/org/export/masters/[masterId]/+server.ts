@@ -30,5 +30,6 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 			)
 	);
 	if (!row) error(404, 'Master not found.');
-	redirect(302, await storage.presignGet(row.objectKey, 900));
+	// The signer builds the destination from the configured R2 account.
+	redirect(302, await storage.presignGet(row.objectKey, 900), { external: true });
 };
