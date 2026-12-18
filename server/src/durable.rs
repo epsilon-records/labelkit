@@ -110,15 +110,24 @@ impl DurableQueue {
 
     // Serialize even the first enqueue of a release. Always read after taking
     // the lock. Hash collisions only serialize unrelated releases.
+    pub(crate) fn lock_release(
+        tx: &mut Transaction<'_>,
+        tenant: &str,
+        release: &str,
+    ) -> Result<(), StorageError> {
+        tx.query_one(
+            "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
+            &[&tenant, &release],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn history(
         tx: &mut Transaction<'_>,
         tenant: &str,
         release: &str,
     ) -> Result<Queue<()>, StorageError> {
-        tx.query_one(
-            "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
-            &[&tenant, &release],
-        )?;
+        Self::lock_release(tx, tenant, release)?;
         let mut q = Queue::new((), RetryPolicy::default());
         for row in tx.query(
             "SELECT payload FROM delivery.jobs WHERE tenant=$1 AND release=$2 ORDER BY id FOR UPDATE",
