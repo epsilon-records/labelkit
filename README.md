@@ -141,9 +141,9 @@ has neither, so the schedule silently 403s without it.
 ### Per-label AudioKit clients
 
 Each label (org) uses its own AudioKit client, with its own key and webhook secret, issued by the
-billing service (EPSILON-102; the contract is in knowledge#69). Until an org has one, its jobs use
-the deployment-wide `AUDIOKIT_API_KEY` / `AUDIOKIT_WEBHOOK_SECRET`; once it has had one, that
-fallback is closed to it for good, so a label whose client is revoked fails closed.
+billing service (EPSILON-102, knowledge#69). This includes ERMS. The worker requires an active
+client before signing URLs. Retries and polls require the same org and the original active or
+draining client. The public analysis API reads stored results under RLS and makes no AudioKit calls.
 
 - **Where the secrets live.** In `audiokit_label_clients`, sealed with AES-256-GCM
   (`src/lib/server/audiokit-credentials.ts`). The sealing key is `AUDIOKIT_CREDENTIALS_KEY`, held in
@@ -162,7 +162,29 @@ fallback is closed to it for good, so a label whose client is revoked fails clos
   revokes a replaced client when none of its jobs is unfinished.
 - **Webhooks.** A label's jobs carry `webhook.url` = `/api/audiokit/webhook/{client_id}`. The route
   picks the secret by client id before parsing the body, and only touches jobs submitted under that
-  client. The original `/api/audiokit/webhook` stays for fallback jobs only.
+  client and org. The original `/api/audiokit/webhook` returns 404.
+
+#### Rollout without a shared key
+
+1. On the old release, inventory each org using analysis, including the ERMS org by verified UUID.
+   Check the runtime base URL and key ring. Have each owner issue a missing client using the
+   setup above. Verify the billing org and client IDs, active status and synced state without
+   displaying secrets. Resolve any pending, revoked or unreadable credentials before cutover.
+2. Pause new queue entries and drain the old workers. Confirm there are no queued or submitted
+   jobs with a null client ID. Investigate uncertain submissions with billing before proceeding.
+   Never stamp a legacy job retroactively or resubmit it under another client. AudioKit scopes
+   idempotency by client, so that could incur a second charge.
+3. Remove `AUDIOKIT_API_KEY`, `AUDIOKIT_WEBHOOK_SECRET` and `AUDIOKIT_FALLBACK_ORG_IDS` from
+   runtime configuration. Keep the sealing ring. Deploy the worker, reconciler and webhook
+   handlers together. Verify two distinct client IDs and callback paths in staging with a stub.
+4. Resume queueing and monitor failed attempts, stale submitted jobs and rejected callbacks.
+   An unconfigured org exhausts the existing retry budget without submitting. If needed, pause
+   work and roll back with the shared settings still absent. Restore the affected org's client
+   or key ring before resuming.
+
+Separate keys isolate client attribution. Billing still issues unlimited clients and shared
+infrastructure spending limits still apply. The worker queue, admin token and sealing ring are
+shared across organisations.
 
 ### Uptime prober
 

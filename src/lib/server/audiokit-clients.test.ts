@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { LabelClientsBilling } from './audio/billing';
-import type { AudioProvider } from './audio/provider';
+import { AudioProviderError, type AudioProvider } from './audio/provider';
 import {
 	advanceLabelClients,
 	credentialsForClient,
@@ -30,15 +30,16 @@ const ownerA = '00000000-0000-7000-8000-00000000000a';
 const viewerA = '00000000-0000-7000-8000-0000000000a2';
 const KEY_ENV = `k1:${randomBytes(32).toString('base64')}`;
 const ring = parseKeyRing(KEY_ENV);
-const FALLBACK = { apiKey: 'ak_fallback_key', webhookSecret: 'whsec_fallback' };
 
 /** A billing double that hands out numbered clients and remembers what was asked of it. */
 function fakeBilling(opts: { httpStatus?: 201 | 202; syncState?: string } = {}) {
+	const owners = new Map<string, string>();
 	const state = new Map<string, string>(); // client id -> sync_state
 	let n = 0;
 	const issue = async (orgId: string) => {
 		const clientId = randomUUID();
 		const sync = opts.syncState ?? 'synced';
+		owners.set(clientId, orgId);
 		state.set(clientId, sync);
 		n++;
 		return {
@@ -58,7 +59,7 @@ function fakeBilling(opts: { httpStatus?: 201 | 202; syncState?: string } = {}) 
 		rotate: vi.fn(issue),
 		get: vi.fn(async (clientId: string) => ({
 			client_id: clientId,
-			erms_org_id: 'x',
+			erms_org_id: owners.get(clientId) as string,
 			status: 'active',
 			sync_state: state.get(clientId) as 'synced'
 		})),
@@ -66,7 +67,7 @@ function fakeBilling(opts: { httpStatus?: 201 | 202; syncState?: string } = {}) 
 			state.set(clientId, 'revoked');
 			return {
 				client_id: clientId,
-				erms_org_id: 'x',
+				erms_org_id: owners.get(clientId) as string,
 				status: 'revoked',
 				sync_state: 'revoked' as const
 			};
@@ -131,7 +132,6 @@ describe('per-label AudioKit clients', () => {
 
 	const env = (credentialsKey: string | undefined = KEY_ENV) => ({
 		baseUrl: 'https://api.example',
-		fallback: FALLBACK,
 		credentialsKey
 	});
 
@@ -176,7 +176,7 @@ describe('per-label AudioKit clients', () => {
 		expect(billing.issue).toHaveBeenCalledTimes(1);
 	});
 
-	it('keeps a client pending while billing has not synced it, and uses the fallback meanwhile', async () => {
+	it('keeps a client pending while billing has not synced it, and refuses submission meanwhile', async () => {
 		const orgId = await newOrg('pending');
 		const billing = fakeBilling({ httpStatus: 202, syncState: 'pending_sync' });
 		const out = await issueLabelClient(db, billing, ring, {
@@ -184,20 +184,19 @@ describe('per-label AudioKit clients', () => {
 			actor: { id: ownerA, kind: 'user' }
 		});
 		expect(out.status).toBe('pending');
-		const listed = { ...FALLBACK, orgIds: [orgId] };
-		expect((await submissionCredentials(db, () => ring, orgId, listed)).clientId).toBeNull();
+		await expect(submissionCredentials(db, () => ring, orgId)).rejects.toMatchObject({
+			status: 409
+		});
 		expect(await credentialsForClient(db, () => ring, out.clientId)).toBeNull();
 
 		// Billing has not caught up: nothing moves. Once it has, the client becomes the active one.
 		expect(await advanceLabelClients(db, billing)).toMatchObject({ activated: 0 });
 		billing.state.set(out.clientId, 'synced');
 		expect(await advanceLabelClients(db, billing)).toMatchObject({ activated: 1 });
-		expect((await submissionCredentials(db, () => ring, orgId, FALLBACK)).clientId).toBe(
-			out.clientId
-		);
+		expect((await submissionCredentials(db, () => ring, orgId)).clientId).toBe(out.clientId);
 	});
 
-	it('gives each org its own key, and the fallback only to a listed org with no client', async () => {
+	it('gives each org its own key, and refuses an org with no client', async () => {
 		const [a, b, none] = [await newOrg('own-a'), await newOrg('own-b'), await newOrg('own-none')];
 		const billing = fakeBilling();
 		const ca = await issueLabelClient(db, billing, ring, {
@@ -209,29 +208,12 @@ describe('per-label AudioKit clients', () => {
 			actor: { id: ownerA, kind: 'user' }
 		});
 
-		const credsA = await submissionCredentials(db, () => ring, a, FALLBACK);
-		const credsB = await submissionCredentials(db, () => ring, b, FALLBACK);
+		const credsA = await submissionCredentials(db, () => ring, a);
+		const credsB = await submissionCredentials(db, () => ring, b);
 		expect(credsA.clientId).toBe(ca.clientId);
 		expect(credsB.clientId).toBe(cb.clientId);
 		expect(credsA.apiKey).not.toBe(credsB.apiKey);
-		expect(credsA.apiKey).not.toBe(FALLBACK.apiKey);
-		expect(
-			await submissionCredentials(db, () => ring, none, { ...FALLBACK, orgIds: [none] })
-		).toEqual({ clientId: null, apiKey: FALLBACK.apiKey, webhookSecret: FALLBACK.webhookSecret });
-		await expect(
-			submissionCredentials(db, () => ring, none, { orgIds: [none] })
-		).rejects.toMatchObject({ status: 503 });
-	});
-
-	it('fails closed for an unlisted org with no client instead of using the fallback (EPSILON-135)', async () => {
-		const [listed, unlisted] = [await newOrg('fb-listed'), await newOrg('fb-unlisted')];
-		const fallback = { ...FALLBACK, orgIds: [listed] };
-		expect((await submissionCredentials(db, () => ring, listed, fallback)).clientId).toBeNull();
-		await expect(submissionCredentials(db, () => ring, unlisted, fallback)).rejects.toMatchObject({
-			status: 409
-		});
-		// Unset list: no org may use the fallback.
-		await expect(submissionCredentials(db, () => ring, listed, FALLBACK)).rejects.toMatchObject({
+		await expect(submissionCredentials(db, () => ring, none)).rejects.toMatchObject({
 			status: 409
 		});
 	});
@@ -246,7 +228,7 @@ describe('per-label AudioKit clients', () => {
 			.update(audiokitLabelClients)
 			.set({ status: 'revoked', apiKeySealed: null, webhookSecretSealed: null })
 			.where(eq(audiokitLabelClients.clientId, out.clientId));
-		await expect(submissionCredentials(db, () => ring, orgId, FALLBACK)).rejects.toMatchObject({
+		await expect(submissionCredentials(db, () => ring, orgId)).rejects.toMatchObject({
 			status: 409
 		});
 		expect(await credentialsForClient(db, () => ring, out.clientId)).toBeNull();
@@ -274,9 +256,7 @@ describe('per-label AudioKit clients', () => {
 		await expect(rotateLabelClient(db, billing, ring, admin)).rejects.toMatchObject({
 			status: 409
 		});
-		expect((await submissionCredentials(db, () => ring, orgId, FALLBACK)).clientId).toBe(
-			second.clientId
-		);
+		expect((await submissionCredentials(db, () => ring, orgId)).clientId).toBe(second.clientId);
 
 		// The first client is draining but still opens, so its job's webhook still verifies.
 		expect(await credentialsForClient(db, () => ring, first.clientId)).not.toBeNull();
@@ -319,7 +299,7 @@ describe('per-label AudioKit clients', () => {
 		expect(rows).toHaveLength(1);
 	});
 
-	it('revokes the client again when its credentials could not be stored, and surfaces the original failure', async () => {
+	it('never revokes another label’s client on an issuance collision', async () => {
 		const orgId = await newOrg('lost');
 		const taken = await issueLabelClient(db, fakeBilling(), ring, {
 			orgId: await newOrg('lost-other'),
@@ -336,8 +316,8 @@ describe('per-label AudioKit clients', () => {
 		}) as never);
 		await expect(
 			issueLabelClient(db, clash, ring, { orgId, actor: { id: ownerA, kind: 'user' } })
-		).rejects.not.toBeInstanceOf(LabelClientError);
-		expect(clash.revoke).toHaveBeenCalledWith(taken.clientId);
+		).rejects.toBeInstanceOf(LabelClientError);
+		expect(clash.revoke).not.toHaveBeenCalled();
 		const rows = await db
 			.select()
 			.from(audiokitLabelClients)
@@ -380,17 +360,18 @@ describe('per-label AudioKit clients', () => {
 					return { status: 'running' };
 				}
 			}) as unknown as AudioProvider;
-		// `none` has no client of its own and is allowed the fallback (EPSILON-135).
-		const listedEnv = { ...env(), fallback: { ...FALLBACK, orgIds: [none] } };
-		const providers = providerResolver(db, listedEnv, factory);
+		const providers = providerResolver(db, env(), factory);
 		const storage = {
 			presignGet: async () => 'https://r2.example/get',
 			presignPut: async () => 'https://r2.example/put'
 		};
 
-		for (const j of jobs)
+		for (const j of jobs.slice(0, 2))
 			await submitQueuedJob(db, storage as never, providers, j.id, 'https://erms.example/x');
 
+		await expect(
+			submitQueuedJob(db, storage as never, providers, jobs[2].id, 'https://erms.example/x')
+		).rejects.toMatchObject({ status: 409 });
 		const stamped = await db
 			.select({ id: audiokitJobs.id, clientId: audiokitJobs.clientId })
 			.from(audiokitJobs);
@@ -399,17 +380,63 @@ describe('per-label AudioKit clients', () => {
 		expect(byId.get(jobs[1].id)).toBe(cb.clientId);
 		expect(byId.get(jobs[2].id)).toBeNull();
 
-		expect(seen.map((s) => s.key.startsWith('ak_issued_'))).toEqual([true, true, false]);
+		expect(seen.map((s) => s.key.startsWith('ak_issued_'))).toEqual([true, true]);
 		expect(seen[0].key).not.toBe(seen[1].key);
-		expect(seen[2].key).toBe(FALLBACK.apiKey);
 		expect(seen[0].hook).toBe(webhookUrlFor('https://erms.example/', ca.clientId));
 		expect(seen[0].hook).toBe(`https://erms.example/api/audiokit/webhook/${ca.clientId}`);
-		expect(seen[2].hook).toBe('https://erms.example/api/audiokit/webhook');
 
 		// Reconcile polls each job with the key of the client it was submitted under.
 		await db.update(audiokitJobs).set({ submittedAt: new Date(Date.now() - 3_600_000) });
-		await reconcileJobs(db, providerResolver(db, listedEnv, factory));
+		await reconcileJobs(db, providerResolver(db, env(), factory));
 		expect(polled.sort()).toEqual(seen.map((s) => s.key).sort());
+		// A cached provider must never cross orgs, even for an inconsistent job stamp.
+		expect(await providers.forClient(a, ca.clientId)).toBeTruthy();
+		expect(await providers.forClient(b, ca.clientId)).toBeNull();
+		expect(await providers.forClient(a, null)).toBeNull();
+		await db
+			.update(audiokitJobs)
+			.set({ clientId: ca.clientId })
+			.where(eq(audiokitJobs.id, jobs[2].id));
+		await expect(
+			submitQueuedJob(db, storage as never, providers, jobs[2].id, 'https://erms.example/x')
+		).rejects.toThrow('client unavailable');
+		expect(seen).toHaveLength(2);
+		await db
+			.update(audiokitJobs)
+			.set({ clientId: ca.clientId })
+			.where(eq(audiokitJobs.id, jobs[1].id));
+		await db.update(audiokitJobs).set({ clientId: null }).where(eq(audiokitJobs.id, jobs[0].id));
+		polled.length = 0;
+		await reconcileJobs(db, providers);
+		expect(polled).toEqual([]);
+	});
+
+	it('isolates a quota refusal and never persists the upstream secret', async () => {
+		const billing = fakeBilling();
+		const a = await newOrg('quota-a'),
+			b = await newOrg('quota-b');
+		for (const orgId of [a, b])
+			await issueLabelClient(db, billing, ring, { orgId, actor: { id: ownerA, kind: 'user' } });
+		const keyA = (await submissionCredentials(db, () => ring, a)).apiKey;
+		const providers = providerResolver(
+			db,
+			env(),
+			(key) =>
+				({
+					submit: async () => {
+						if (key === keyA) throw new AudioProviderError('insufficient_credits', keyA);
+						return { provider_job_id: randomUUID() };
+					}
+				}) as unknown as AudioProvider
+		);
+		const storage = { presignGet: async () => 'https://r2.example/get' };
+		const submit = (id: string) =>
+			submitQueuedJob(db, storage as never, providers, id, 'https://erms.example/x');
+		const job = await newJob(a, 50);
+		expect(await submit(job.id)).toEqual({ status: 'failed', code: 'insufficient_credits' });
+		expect(await submit((await newJob(b, 51)).id)).toEqual({ status: 'submitted' });
+		const [row] = await db.select().from(audiokitJobs).where(eq(audiokitJobs.id, job.id));
+		expect(JSON.stringify(row.error)).not.toContain(keyA);
 	});
 
 	it('lets a job that never reached AudioKit fail terminally (EPSILON-135)', async () => {

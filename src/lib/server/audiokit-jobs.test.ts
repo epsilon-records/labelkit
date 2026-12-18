@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { AudioProviderError, type AudioProvider } from './audio/provider';
+import { parseKeyRing, seal } from './audiokit-credentials';
 import { providerResolver } from './audiokit-clients';
 import {
 	dueQueuedJobs,
@@ -10,7 +11,15 @@ import {
 	queueJobForLatestMaster,
 	submitQueuedJob
 } from './audiokit-jobs';
-import { audiokitJobs, auditLog, masters, memberships, orgs, recordings } from './db/schema';
+import {
+	audiokitLabelClients,
+	audiokitJobs,
+	auditLog,
+	masters,
+	memberships,
+	orgs,
+	recordings
+} from './db/schema';
 import { asUser } from './db/scoped';
 import { createR2Storage } from './storage/r2';
 import { createTestDb } from './test-db';
@@ -33,6 +42,7 @@ describe('queueing analysis from the recording page', () => {
 	let older: string;
 	let newest: string;
 
+	const credentialsKey = 'test:' + randomBytes(32).toString('base64');
 	const ctx = (userId = manager, role: 'catalog_manager' | 'viewer' = 'catalog_manager') => ({
 		orgId,
 		role,
@@ -77,6 +87,16 @@ describe('queueing analysis from the recording page', () => {
 			{ orgId, userId: viewer, role: 'viewer' },
 			{ orgId: otherOrg, userId: outsider, role: 'owner' }
 		]);
+		const clientId = randomUUID();
+		const ring = parseKeyRing(credentialsKey);
+		await db.insert(audiokitLabelClients).values({
+			orgId,
+			clientId,
+			status: 'active',
+			syncState: 'synced',
+			apiKeySealed: seal(ring, 'test-key', { orgId, clientId, field: 'api_key' }),
+			webhookSecretSealed: seal(ring, 'test-secret', { orgId, clientId, field: 'webhook_secret' })
+		});
 		recordingId = await addRecording(orgId, 'Invented');
 		bare = await addRecording(orgId, 'No master yet');
 		older = await addMaster(recordingId, 'ready', new Date(Date.now() - 60_000));
@@ -174,8 +194,7 @@ describe('queueing analysis from the recording page', () => {
 			db,
 			{
 				baseUrl: 'https://api.example',
-				fallback: { apiKey: 'ak_fallback', webhookSecret: 'whsec_fallback', orgIds: [orgId] },
-				credentialsKey: undefined
+				credentialsKey
 			},
 			() => provider
 		);
@@ -213,8 +232,7 @@ describe('queueing analysis from the recording page', () => {
 			db,
 			{
 				baseUrl: 'https://api.example',
-				fallback: { apiKey: 'ak_fallback', webhookSecret: 'whsec_fallback', orgIds: [orgId] },
-				credentialsKey: undefined
+				credentialsKey
 			},
 			() => provider
 		);
@@ -270,8 +288,7 @@ describe('queueing analysis from the recording page', () => {
 			db,
 			{
 				baseUrl: 'https://api.example',
-				fallback: { apiKey: 'ak_fallback', webhookSecret: 'whsec_fallback', orgIds: [orgId] },
-				credentialsKey: undefined
+				credentialsKey
 			},
 			() => provider
 		);

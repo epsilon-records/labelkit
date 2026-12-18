@@ -1060,7 +1060,7 @@ export const audiokitJobs = pgTable(
 		providerJobId: uuid('provider_job_id'),
 		/**
 		 * The AudioKit client the job was (or is about to be) submitted under; its key polls the job
-		 * and its secret verifies the job's webhook. Null means the deployment-wide fallback key.
+		 * and its secret verifies the job's webhook. Null means unstamped or legacy.
 		 */
 		clientId: uuid('client_id').references(() => audiokitLabelClients.clientId),
 		status: audiokitJobStatusEnum('status').notNull().default('queued'),

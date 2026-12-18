@@ -1,4 +1,12 @@
-import type { ApiError, ApiErrorCode, Capability, Job, JobRequest, WebhookEvent } from './contract';
+import {
+	KNOWN_API_ERROR_CODES,
+	DEPRECATED_API_ERROR_CODES,
+	type ApiError,
+	type Capability,
+	type Job,
+	type JobRequest,
+	type WebhookEvent
+} from './contract';
 import { AudioProviderError, type AudioProvider, WebhookRejected } from './provider';
 import * as webhook from './webhook';
 
@@ -43,13 +51,17 @@ export class AudioKitClient implements AudioProvider {
 		try {
 			data = text ? JSON.parse(text) : null;
 		} catch {
-			throw new AudioProviderError('internal', `Invalid JSON response from AudioKit: ${text}`);
+			throw new AudioProviderError('internal', 'Invalid JSON response from AudioKit');
 		}
 
 		if (!res.ok) {
 			const error = data as ApiError | null;
-			const code = (error?.error?.code ?? 'internal') as ApiErrorCode;
-			const message = error?.error?.message ?? `AudioKit returned ${res.status}`;
+			// Responses can echo the Authorization header or signed storage URLs.
+			const code =
+				[...KNOWN_API_ERROR_CODES, ...DEPRECATED_API_ERROR_CODES].find(
+					(c) => c === error?.error?.code
+				) ?? 'internal';
+			const message = 'AudioKit returned ' + res.status;
 			// AudioKit publishes delta seconds (integer >= 1), not an HTTP date.
 			const retryAfter = res.status === 429 ? res.headers.get('Retry-After') : null;
 			const seconds = retryAfter && /^[0-9]+$/.test(retryAfter) ? Number(retryAfter) : NaN;
@@ -57,6 +69,10 @@ export class AudioKitClient implements AudioProvider {
 			throw new AudioProviderError(code, message, retryAfterSeconds);
 		}
 
+		// Successful job payloads are persisted and visible to members.
+		const payload = JSON.stringify(data);
+		if (payload.includes(this.apiKey) || payload.includes(this.webhookSecret))
+			throw new AudioProviderError('internal', 'Invalid AudioKit response');
 		return { data: data as T, status: res.status };
 	}
 

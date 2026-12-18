@@ -257,7 +257,14 @@ export async function submitQueuedJob(
 			masterFileName: masters.fileName
 		})
 		.from(audiokitJobs)
-		.innerJoin(masters, eq(audiokitJobs.masterId, masters.id))
+		.innerJoin(
+			masters,
+			and(
+				eq(audiokitJobs.masterId, masters.id),
+				eq(audiokitJobs.orgId, masters.orgId),
+				eq(audiokitJobs.recordingId, masters.recordingId)
+			)
+		)
 		.where(eq(audiokitJobs.id, jobId))
 		.for('update');
 
@@ -266,14 +273,28 @@ export async function submitQueuedJob(
 	if (!job.masterSha256) throw new Error(`Master ${job.masterId} has no sha256`);
 
 	// The org comes from the job row, which was written from the signed-in member's membership; it
-	// is never read from a request. A retry stays under the client the job was first tried with
-	// (AudioKit's idempotency is per client), unless that client is gone.
-	const stamped = job.clientId ? await providers.forClient(job.clientId) : null;
-	const { provider: audiokit, clientId } = stamped
-		? { provider: stamped, clientId: job.clientId }
+	// is never read from a request.
+	// AudioKit idempotency is per client. Never retry a stamped job under a different key.
+	const { provider: audiokit, clientId } = job.clientId
+		? { provider: await providers.forClient(job.orgId, job.clientId), clientId: job.clientId }
 		: await providers.forSubmission(job.orgId);
+	if (!audiokit) throw new Error('AudioKit client unavailable for this job.');
 	if (clientId !== job.clientId) {
-		await db.update(audiokitJobs).set({ clientId }).where(eq(audiokitJobs.id, job.id));
+		// The initial SELECT lock ends before this write. A concurrent worker may have stamped
+		// the job during a rotation. Only the winner can submit it.
+		const [stamped] = await db
+			.update(audiokitJobs)
+			.set({ clientId })
+			.where(
+				and(
+					eq(audiokitJobs.id, job.id),
+					eq(audiokitJobs.orgId, job.orgId),
+					eq(audiokitJobs.status, 'queued'),
+					isNull(audiokitJobs.clientId)
+				)
+			)
+			.returning({ id: audiokitJobs.id });
+		if (!stamped) throw new Error('AudioKit job already claimed.');
 	}
 	const webhookUrl = webhookUrlFor(webhookBase, clientId);
 
@@ -365,14 +386,8 @@ export async function submitQueuedJob(
 	return { status: 'submitted' };
 }
 
-/**
- * Where AudioKit posts a job's webhook: a per-client URL for a label's own client, so the secret is
- * picked by the URL before the body is parsed; the original URL for the deployment-wide fallback.
- */
-export function webhookUrlFor(base: string, clientId: string | null) {
-	const url = new URL('/api/audiokit/webhook', base);
-	if (clientId) url.pathname += `/${clientId}`;
-	return url.toString();
+export function webhookUrlFor(base: string, clientId: string) {
+	return new URL('/api/audiokit/webhook/' + clientId, base).toString();
 }
 
 /**
@@ -433,7 +448,7 @@ export async function reconcileJobs(
 		try {
 			// Poll with the key of the client the job was submitted under. A revoked client's key is
 			// gone (and would answer 401), so its jobs are left alone rather than retried in a loop.
-			const audiokit = await providers.forClient(job.clientId);
+			const audiokit = await providers.forClient(job.orgId, job.clientId);
 			if (!audiokit) continue;
 			checked++;
 			// Poll AudioKit for the current job status
@@ -481,9 +496,9 @@ export async function reconcileJobs(
 
 				updated++;
 			}
-		} catch (err) {
+		} catch {
 			// Log but don't fail the reconciliation for a single job
-			console.error(`Failed to reconcile job ${job.id}:`, err);
+			console.error(`Failed to reconcile job ${job.id}`);
 		}
 	}
 
