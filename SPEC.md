@@ -1,6 +1,6 @@
 # LabelKit replacement specification
 
-Baseline `463673546d0e7536c81cbbb3be5622ea32ea8c27`, locally tracked `origin/main`. This describes executable behavior at that revision. Deployment, enabled flags, private decision records and provider accounts are unverified. Prefer route handlers, SQL and tests over older roadmap text. The appendices define storage and wire contracts so the implementation can start without this tree.
+Baseline `7b95925ffbee2caeb92bf9ad6d6ce6aaf0cfbcc8`, locally tracked `origin/main`. This describes executable behavior at that revision. Deployment, enabled flags, private decision records and provider accounts are unverified. Prefer route handlers, SQL and tests over older roadmap text. The appendices define storage and wire contracts so the implementation can start without this tree.
 
 ## Product boundaries
 
@@ -118,9 +118,13 @@ Prepare one open payout per currency from latest stated balance less subsequent 
 
 ### Owner contracts
 
-Require unexpired local session and explicit contract_owners(label_id,user_id) grant provisioned separately by trusted administrator. Recheck each command. Protect files with OS permissions. One history per release. Accept plain text and Markdown headings 1–3, substitute double-brace fields once literally (label, title, upc, artist, catalog_number, rate, advance, currency, term_months, territory). Percentages up to four decimals, advances six, comma or point without grouping, three uppercase currency letters, whole months and territory codes or Worldwide. Preview then explicitly save template, snapshot, rendered text, terms, actor, UTC time and digest. Discard unsaved edits on exit. Reopen latest. Keep separate from royalties.
+Require unexpired local session and explicit contract_owners(label_id,user_id) grant provisioned separately by trusted administrator. Recheck each command. Protect files with OS permissions. One history per release. Accept plain text and Markdown headings 1–3, substitute double-brace fields once literally (label, title, upc, artist, catalog_number, rate, advance, currency, term_months, territory). Percentages up to four decimals, advances six, comma or point without grouping, three uppercase currency letters, whole months and territory codes or Worldwide. Preview then explicitly save template, snapshot, rendered text, terms, actor, UTC time and digest. Discard unsaved edits on exit. Reopen latest. Drafts and signatures alone do not change royalties.
 
 Sign in person under owner session. Each distinct self-declared signer reviews latest unchanged version and earlier signatures, checks consent and confirms. Cancel discards review. Reject stale digest, unsupported characters and over 200 pages. New versions start unsigned. Record local UTC, installation UUID from contract-installation and cumulative PDF bytes and SHA-256 per signature. Export through selected signature to new file. Verify selected PDF up to 32 MiB by digest and exact bytes. Trust depends on local DB integrity. No independent signer authentication.
+
+A local owner can permanently approve the latest signed version for a chosen catalogue payee. Verify the signature history, payee ID, net shares before and after, currency, territory and dates against the reviewed terms. Never infer the payee from a name. Commit approval and audit together without booking a payment. Require zero advance, positive rate, total at most 100%, a start after the last closed period and no overlap on the release. End exclusively on the same calendar day after the signed number of months. Reject missing anniversaries.
+
+During the term replace only that payee’s manual share. Check original report dates even for late matches. Reject boundary crossings, currency mismatches and missing or excluded countries for restricted terms. Keep incompatible rematches unresolved. Apply per-store flooring including negative corrections and retain terms and content and PDF hashes with statements. Preserve existing statements during the period table rename. Use the upgraded client for royalties thereafter.
 
 ### Promote
 
@@ -177,6 +181,7 @@ Use isolated test transactions, a frozen clock and authorised fixtures. Keep the
 - [ ] Withdraw a required grant after queueing stems. Verify cancellation before submission and rejection of a new request. Repeat after submission and verify a late success cannot restore the job.
 - [ ] Exactly 104857600 bytes gives single PUT. One byte more gives two parts. Wrong digest never becomes ready. Stale lease result cannot override a new lease. Webhook at clock minus 301 seconds fails. Duplicate valid event has one effect.
 - [ ] Desktop detach track retains recording. After transfer restart resume only current account. A modified PDF fails verification. Revoking contract grant blocks the next owner command without deleting history.
+- [ ] Signing alone leaves splits unchanged. Approve a future term and reject a report crossing its start. Verify a later draft cannot change approved terms.
 - [ ] For two separate stores each earning 3 micros and a 50% split, payee earns 2 micros and label keeps 4. A closed report cannot be removed. Exporting an approved payout twice changes the ledger only once.
 - [ ] After campaign review, change updated_at before approval and expect rejection. On uncertain final publish do not send again. Simulated store rejection frees a rejected submission version only when rejected by partner. Enqueue cancellation preserves approved version.
 - [ ] With metrics active 250 ms enters bucket 3. Duplicate JSON keys fail. Rehearse restore and compare per-tenant counts, ready master digests, statement balances and contract PDFs before cutover.
@@ -446,7 +451,7 @@ webhook_events
 
 ## Appendix B · SQLite catalogue
 
-Execute each numbered step once in sequence and advance user_version transactionally. Definitions from `desktop/core/src/db.rs`, `desktop/core/src/royalties.rs`, `desktop/core/src/contracts.rs` and `desktop/core/src/contracts/signing.rs`.
+Execute each numbered step once in sequence and advance user_version transactionally. Definitions from `desktop/core/src/db.rs`, `desktop/core/src/royalties.rs`, `desktop/core/src/contracts.rs`, `desktop/core/src/contracts/signing.rs` and `desktop/core/src/contracts/approval.rs`.
 
 ```sql
 -- Step 1
@@ -751,6 +756,32 @@ CREATE TRIGGER signature_no_edit BEFORE UPDATE ON contract_signatures
 BEGIN SELECT RAISE(ABORT,'Immutable signature'); END;
 CREATE TRIGGER signature_no_delete BEFORE DELETE ON contract_signatures
 BEGIN SELECT RAISE(ABORT,'Immutable signature'); END;
+
+-- Step 7
+CREATE TABLE royalty_approvals (
+ draft TEXT PRIMARY KEY REFERENCES contract_drafts(id),
+ release_id TEXT NOT NULL REFERENCES releases(id),
+ payee_id TEXT NOT NULL REFERENCES payees(id),
+ review TEXT NOT NULL CHECK(json_valid(review)),
+ approved_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX approval_release ON royalty_approvals(release_id);
+CREATE TRIGGER approval_insert BEFORE INSERT ON royalty_approvals
+WHEN EXISTS(SELECT 1 FROM royalty_approvals WHERE draft=NEW.draft)
+ OR NOT EXISTS(SELECT 1 FROM contract_drafts d JOIN contract_owners o USING(label_id)
+ JOIN contract_signatures s ON s.draft=d.id WHERE d.id=NEW.draft AND d.release_id=NEW.release_id
+ AND o.user_id=json_extract(NEW.review,'$.owner') AND s.pdf_digest=json_extract(NEW.review,'$.pdf'))
+BEGIN SELECT RAISE(ABORT,'Invalid royalty approval'); END;
+CREATE TRIGGER approval_no_edit BEFORE UPDATE ON royalty_approvals
+BEGIN SELECT RAISE(ABORT,'Immutable royalty approval'); END;
+CREATE TRIGGER approval_no_delete BEFORE DELETE ON royalty_approvals
+BEGIN SELECT RAISE(ABORT,'Immutable royalty approval'); END;
+ALTER TABLE ledger ADD COLUMN approved_terms TEXT;
+
+-- Step 8
+ALTER TABLE royalty_periods RENAME TO statement_periods;
+CREATE INDEX sales_period_idx ON sales(royalty_period_id);
+CREATE INDEX changes_row_idx ON changes(table_name, row_id);
 ```
 
 ## Appendix C · Public HTTP contract
