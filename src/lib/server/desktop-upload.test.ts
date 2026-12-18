@@ -61,7 +61,15 @@ it('pins every action to a writable label, the initiating user and immutable fil
 	const signed = await send('part', { part: 1 });
 	expect(signed.url).toContain(`orgs/${start.org}/desktop/${start.release}/`);
 	expect(signed.url).toContain('X-Amz-Expires=900');
-	await client`update memberships set role='viewer'`;
+	const second = randomUUID();
+	await client`insert into memberships(org_id,user_id,role,onboarded_at)
+		values(${start.org},${second},'owner',now())`;
+	expect(
+		await transfer(client, storage, second, { ...start, action: 'part', part: 1 })
+	).toMatchObject({
+		status: 'denied'
+	});
+	await client`update memberships set role='viewer' where user_id<>${second}`;
 	expect(await send('part', { part: 1 })).toMatchObject({ status: 'denied' });
 });
 

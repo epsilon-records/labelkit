@@ -64,9 +64,9 @@ impl Queue {
         let db = Connection::open(path).map_err(local)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS transfers(
- id TEXT PRIMARY KEY,user TEXT NOT NULL,org TEXT NOT NULL,asset TEXT NOT NULL,
+ id TEXT PRIMARY KEY,user TEXT NOT NULL,org TEXT NOT NULL,release TEXT NOT NULL,asset TEXT NOT NULL,
  job TEXT NOT NULL,status TEXT NOT NULL,cancel INTEGER DEFAULT 0,revision INTEGER DEFAULT 0,
- UNIQUE(user,org,asset))",
+ UNIQUE(user,org,release,asset))",
         )
         .map_err(local)?;
         Ok(Self(db))
@@ -100,10 +100,10 @@ impl Queue {
             tags: vec![],
             phase: "start".into(),
         };
-        self.0.execute("INSERT INTO transfers(id,user,org,asset,job,status) VALUES(?,?,?,?,?,'queued')
- ON CONFLICT(user,org,asset) DO UPDATE SET id=excluded.id,job=excluded.job,status='queued',cancel=0,revision=0
+        self.0.execute("INSERT INTO transfers(id,user,org,release,asset,job,status) VALUES(?,?,?,?,?,?,'queued')
+ ON CONFLICT(user,org,release,asset) DO UPDATE SET id=excluded.id,job=excluded.job,status='queued',cancel=0,revision=0
  WHERE transfers.status IN ('cancelled','expired','rejected','denied','invalid')",
- params![job.id,user,job.source.org,job.source.asset,serde_json::to_string(&job).map_err(local)?]).map_err(local)?;
+ params![job.id,user,job.source.org,job.source.release,job.source.asset,serde_json::to_string(&job).map_err(local)?]).map_err(local)?;
         Ok(())
     }
     pub fn list(&self, user: &str) -> Result<Vec<Progress>> {
@@ -167,7 +167,10 @@ impl Client {
         let s = &j.source;
         let i = j.tags.len();
         let action = if cancel { "cancel" } else { &j.phase };
-        let mut body = json!({"id":j.id,"release":s.release,"owner":s.owner,"org":s.org,"format":s.format,"bytes":s.bytes,"digest":s.digest,"action":action});
+        let mut body = json!({
+            "id":j.id, "release":s.release, "owner":s.owner, "org":s.org,
+            "format":s.format, "bytes":s.bytes, "digest":s.digest, "action":action
+        });
         let mut bytes = None;
         if action == "part" {
             let Ok(data) = block(s, i) else {
@@ -180,6 +183,16 @@ impl Client {
             body["part"] = json!(i + 1);
         }
         if action == "finish" {
+            // The file may have been edited in an already acknowledged part while
+            // the app was closed. Never publish that stale revision as current.
+            for (index, expected) in j.hashes.iter().enumerate() {
+                let Ok(data) = block(s, index) else {
+                    return Some("changed".into());
+                };
+                if Sha256::digest(data).as_slice() != expected.as_slice() {
+                    return Some("changed".into());
+                }
+            }
             body["tags"] = json!(j.tags);
         }
         let res = self
@@ -280,6 +293,19 @@ mod tests {
             org: "label".into(),
             asset: "asset".into(),
         }
+    }
+
+    #[test]
+    fn a_shared_recording_has_one_transfer_per_release_and_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Queue::open(&dir.path().join("queue")).unwrap();
+        for (org, release) in [("a", "one"), ("a", "one"), ("a", "two"), ("b", "two")] {
+            let mut item = source(dir.path(), b"RIFF0000WAVE");
+            item.org = org.into();
+            item.release = release.into();
+            db.enqueue("user", item).unwrap();
+        }
+        assert_eq!(db.list("user").unwrap().len(), 3);
     }
 
     #[tokio::test]
