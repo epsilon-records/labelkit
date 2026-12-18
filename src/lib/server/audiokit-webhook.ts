@@ -4,17 +4,7 @@ import { SIGNATURE_HEADER, verify } from './audio/webhook';
 import { recordSystemAudit, type Database } from './audit';
 import { audiokitJobs, webhookEvents } from './db/schema';
 
-/**
- * Applies one AudioKit job webhook. The routes decide which secret verifies it (the one picked by
- * the client id in the URL, or the deployment-wide fallback) and hand it in with the scope the
- * event is allowed to touch, so this code never reads a secret from anywhere else:
- *  - `label`: only jobs of that client's org that were submitted under that client;
- *  - `fallback`: only jobs that were not submitted under a label client.
- * A job outside the scope answers 404, the same as a job that does not exist.
- */
-
-export type WebhookScope =
-	{ kind: 'label'; clientId: string; orgId: string } | { kind: 'fallback' };
+export type WebhookScope = { kind: 'label'; clientId: string; orgId: string };
 
 export type WebhookOutcome =
 	| { status: 200; body: { received: true; duplicate?: true } }
@@ -28,7 +18,13 @@ class Rejected {
 
 export async function applyWebhook(
 	db: Database,
-	input: { rawBody: string; signature: string | null; secret: string; scope: WebhookScope }
+	input: {
+		rawBody: string;
+		signature: string | null;
+		secret: string;
+		apiKey: string;
+		scope: WebhookScope;
+	}
 ): Promise<WebhookOutcome> {
 	const result = verify(input.secret, input.rawBody, input.signature);
 	if (!result.ok) return { status: 400, message: `Webhook rejected: ${result.reason}` };
@@ -42,6 +38,10 @@ export async function applyWebhook(
 	const parsed = WebhookEvent.safeParse(json);
 	if (!parsed.success) return { status: 400, message: 'Invalid webhook event structure' };
 
+	// Responses can be stored in tenant-visible results and errors.
+	const payload = JSON.stringify(parsed.data);
+	if (payload.includes(input.apiKey) || payload.includes(input.secret))
+		return { status: 400, message: 'Invalid webhook event structure' };
 	const validEvent = parsed.data;
 	const { event_id, type: eventType } = validEvent;
 	const { job_id: ermsJobId, provider_job_id, provenance, finished_at } = validEvent.data;
@@ -54,12 +54,6 @@ export async function applyWebhook(
 	// the duplicate check, and the result would be lost (EPSILON-66).
 	try {
 		return await db.transaction(async (tx): Promise<WebhookOutcome> => {
-			const [existingEvent] = await tx
-				.select({ eventId: webhookEvents.eventId })
-				.from(webhookEvents)
-				.where(eq(webhookEvents.eventId, event_id));
-			if (existingEvent) return { status: 200, body: { received: true, duplicate: true } };
-
 			const [job] = await tx
 				.select({
 					id: audiokitJobs.id,
@@ -71,12 +65,16 @@ export async function applyWebhook(
 				.where(eq(audiokitJobs.id, ermsJobId))
 				.for('update');
 
-			const inScope =
-				job &&
-				(input.scope.kind === 'label'
-					? job.orgId === input.scope.orgId && job.clientId === input.scope.clientId
-					: job.clientId === null);
-			if (!job || !inScope) throw new Rejected({ status: 404, message: 'Job not found' });
+			if (!job || job.orgId !== input.scope.orgId || job.clientId !== input.scope.clientId)
+				throw new Rejected({ status: 404, message: 'Job not found' });
+
+			const [existingEvent] = await tx
+				.select({ jobId: webhookEvents.jobId })
+				.from(webhookEvents)
+				.where(eq(webhookEvents.eventId, event_id));
+			if (existingEvent && existingEvent.jobId !== job.id)
+				throw new Rejected({ status: 404, message: 'Job not found' });
+			if (existingEvent) return { status: 200, body: { received: true, duplicate: true } };
 
 			if (job.providerJobId !== provider_job_id) {
 				throw new Rejected({ status: 400, message: 'provider_job_id mismatch' });

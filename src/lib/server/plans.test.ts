@@ -48,6 +48,22 @@ describe('LabelPlansBilling', () => {
 		).rejects.toMatchObject({ status: 409, code: 'already_subscribed' });
 	});
 
+	it('rejects missing and cross-label identity even for an otherwise valid plan', async () => {
+		for (const erms_org_id of [undefined, 'org-2']) {
+			const client = new LabelPlansBilling(
+				'https://b',
+				't',
+				respond(200, {
+					label_plan: { ...view.label_plan, erms_org_id }
+				})
+			);
+			await expect(client.plan('org-1')).rejects.toMatchObject({
+				status: 502,
+				code: 'unexpected_response'
+			});
+		}
+	});
+
 	it('refuses a response that is not a plan', async () => {
 		const client = new LabelPlansBilling('https://b', 't', respond(200, { nope: true }));
 		await expect(client.plan('org-1')).rejects.toBeInstanceOf(PlansError);

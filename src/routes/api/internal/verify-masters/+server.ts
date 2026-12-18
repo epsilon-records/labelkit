@@ -2,11 +2,15 @@ import { error, json } from '@sveltejs/kit';
 import { z } from 'zod';
 import { db as adminDb } from '#lib/server/db/client.js';
 import { leaseVerifications, recordVerification, VerifyResult } from '#lib/server/master-verify.js';
+import { sweepPendingMasters } from '#lib/server/master-sweep.js';
 import { masterStorage } from '#lib/server/storage/env.js';
 import { isAuthorizedWorkerRequest } from '#lib/server/worker-auth.js';
 import type { RequestHandler } from './$types';
 
-const Body = z.object({ results: z.array(VerifyResult).max(20).optional() });
+const Body = z.union([
+	z.strictObject({ sweepOrgId: z.uuid() }),
+	z.strictObject({ results: z.array(VerifyResult).max(20).optional() })
+]);
 
 /**
  * POST /api/internal/verify-masters: the background check of uploaded masters (EPSILON-120).
@@ -25,6 +29,9 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (!parsed.success) error(400, 'Invalid request');
 	const db = adminDb();
 
+	// Only explicit requests sweep. The scheduled verifier sends {}.
+	if ('sweepOrgId' in parsed.data)
+		return json(await sweepPendingMasters(db, storage, parsed.data.sweepOrgId));
 	if (!parsed.data.results) {
 		return json({ jobs: await leaseVerifications(db, storage) });
 	}

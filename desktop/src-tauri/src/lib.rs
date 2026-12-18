@@ -11,6 +11,8 @@ use labelkit_core::{Catalogue, Owner};
 use serde::Serialize;
 use tauri::Manager;
 
+mod auth;
+mod promote;
 mod royalties_cmds;
 use royalties_cmds::*;
 
@@ -348,6 +350,8 @@ async fn export_ern(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -364,6 +368,18 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            auth::auth_state,
+            auth::auth_send_code,
+            auth::auth_verify,
+            auth::auth_sign_out,
+            auth::auth_request_access,
+            promote::promote_labels,
+            promote::promote_state,
+            promote::promote_connect,
+            promote::promote_upload,
+            promote::promote_save,
+            promote::promote_approve,
+            promote::promote_cancel,
             info,
             list_releases,
             release_detail,

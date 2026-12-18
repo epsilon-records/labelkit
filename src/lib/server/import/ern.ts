@@ -202,7 +202,23 @@ function losses(root: Element, report: (code: string, message: string) => void) 
 	}
 }
 
-function parseDocument(document: ErnDocument, plan: ImportPlan) {
+// Keep comparison-only metadata out of the persisted import plan.
+type OriginalDates = {
+	releases: Map<string, string | null>;
+	recordings: Map<string, string | null>;
+};
+
+function originalDate(node: Element) {
+	const values = new Set(
+		children(node, 'OriginalReleaseDate')
+			.map((item) => item.textContent?.trim())
+			.filter(Boolean)
+	);
+	if (values.size > 1) throw new InvalidErn('Ambiguous OriginalReleaseDate.');
+	return date([...values][0] ?? '');
+}
+
+function parseDocument(document: ErnDocument, plan: ImportPlan, dates?: OriginalDates) {
 	if (!document.text.trimStart().startsWith('<')) throw new InvalidErn('Expected XML.');
 	if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(document.text)) {
 		throw new InvalidErn('DTD and entity declarations are not accepted.');
@@ -294,6 +310,7 @@ function parseDocument(document: ErnDocument, plan: ImportPlan) {
 			throw new InvalidErn('Expected exactly one valid current ISRC for ' + ref + '.');
 		}
 		const isrc = [...currentIsrcs][0];
+		if (dates) put(dates.recordings, isrc, originalDate(node), 'recording original date');
 		const row: PlannedRecording = {
 			isrc,
 			...title(node),
@@ -314,6 +331,7 @@ function parseDocument(document: ErnDocument, plan: ImportPlan) {
 		// Zero-padded forms of one UPC/EAN are the same release; a nonzero indicator is not.
 		const upc = canonicalGtin(text(id, 'ICPN'));
 		if (!upc) throw new InvalidErn('A release has a missing or invalid UPC/EAN.');
+		if (dates) put(dates.releases, upc, originalDate(node), 'release original date');
 		const references = children(node, 'ReleaseLabelReference');
 		const labelRefs = references.map((reference) =>
 			required(reference.textContent?.trim() ?? '', 'ReleaseLabelReference')
@@ -406,6 +424,19 @@ function parseDocument(document: ErnDocument, plan: ImportPlan) {
 }
 
 export function parseErnDocuments(documents: ErnDocument[]): ImportPlan {
+	return parseDocuments(documents);
+}
+
+export function parseErnForComparison(documents: ErnDocument[]) {
+	const dates: OriginalDates = { releases: new Map(), recordings: new Map() };
+	const plan = parseDocuments(documents, dates);
+	const error = plan.issues.find((issue) => issue.level === 'error');
+	if (error) throw new Error(error.message);
+	if (!plan.releases.size) throw new Error('No releases to compare.');
+	return { plan, dates };
+}
+
+function parseDocuments(documents: ErnDocument[], dates?: OriginalDates): ImportPlan {
 	const plan: ImportPlan = {
 		labels: [],
 		parties: new Map(),
@@ -416,7 +447,7 @@ export function parseErnDocuments(documents: ErnDocument[]): ImportPlan {
 	};
 	for (const document of documents) {
 		try {
-			parseDocument(document, plan);
+			parseDocument(document, plan, dates);
 		} catch (e) {
 			if (e instanceof TooManyFindings) {
 				// One more than the cap, so callers that check the cap refuse the upload; stop here.

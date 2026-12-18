@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { fail } from '@sveltejs/kit';
 import { recentImports } from '#lib/server/catalog.js';
 import { requireScope } from '#lib/server/guard.js';
-import { applyImport, ImportTrackConflict } from '#lib/server/import/apply.js';
+import { applyImport, ImportTrackConflict, StalePreview } from '#lib/server/import/apply.js';
 import { countRecordings, LIMIT_MESSAGES, limitsFor, lockLimit } from '#lib/server/plans.js';
 import { plansConfig } from '#lib/server/plans-env.js';
 
@@ -117,6 +117,7 @@ async function run(request: Request, locals: App.Locals, dryRun: boolean) {
 				fileName: name,
 				fileSha256: sha256,
 				dryRun,
+				expectedFingerprint: isErn && !dryRun ? String(form.get('fingerprint') ?? '') : undefined,
 				source: isErn ? 'ddex-ern' : undefined
 			});
 			// A dry run has already rolled back, so count what it would add on top of today's catalog.
@@ -132,6 +133,11 @@ async function run(request: Request, locals: App.Locals, dryRun: boolean) {
 			return applied;
 		});
 	} catch (e) {
+		if (isErn && !dryRun && (e instanceof StalePreview || e instanceof ImportTrackConflict)) {
+			return fail(409, {
+				error: 'The catalogue changed since the dry run. Run the dry run again.'
+			});
+		}
 		if (e instanceof ImportTrackConflict) {
 			return fail(409, { ...base, stage: 'blocked' as const, error: e.message });
 		}
@@ -155,6 +161,7 @@ async function run(request: Request, locals: App.Locals, dryRun: boolean) {
 		...base,
 		stage: dryRun ? ('previewed' as const) : ('imported' as const),
 		counts: result.counts,
+		fingerprint: result.fingerprint,
 		// Carried to the confirm step so the import applies exactly what was previewed.
 		csv: dryRun ? csvText : undefined
 	};

@@ -138,12 +138,25 @@ neither a same-origin `origin` header nor a JSON `content-type` with 403 _Cross-
 submissions are forbidden_, before the route's own bearer check runs; a bare scheduled-function POST
 has neither, so the schedule silently 403s without it.
 
+Each AudioKit HTTP request has a 20-second timeout, including reading the body. The submission
+worker also shares its caller's 25-second deadline across the batch. It reserves five seconds
+to record outcomes and respond, and defers new claims when less than five seconds remain before
+that reserve. A timeout can leave a submission's outcome unknown.
+Retries keep the original client and job ID. Refreshed signed URLs can cause a 409 even when the
+original job was refused. A conflict proves neither acceptance nor refusal.
+
+Safe recovery ([#294](https://github.com/epsilon-records/labelkit/issues/294)) needs a read-only
+lookup by job ID scoped to the authenticated client. AudioKit must return the provider ID, stored
+acceptance or refusal state and an immutable request fingerprint covering the operation, parameters,
+input version or digest and output targets. Stripping URL query strings can lose object versions.
+Do not probe with a submission, which could create a billable job.
+
 ### Per-label AudioKit clients
 
 Each label (org) uses its own AudioKit client, with its own key and webhook secret, issued by the
-billing service (EPSILON-102; the contract is in knowledge#69). Until an org has one, its jobs use
-the deployment-wide `AUDIOKIT_API_KEY` / `AUDIOKIT_WEBHOOK_SECRET`; once it has had one, that
-fallback is closed to it for good, so a label whose client is revoked fails closed.
+billing service (EPSILON-102, knowledge#69). This includes ERMS. The worker requires an active
+client before signing URLs. Retries and polls require the same org and the original active or
+draining client. The public analysis API reads stored results under RLS and makes no AudioKit calls.
 
 - **Where the secrets live.** In `audiokit_label_clients`, sealed with AES-256-GCM
   (`src/lib/server/audiokit-credentials.ts`). The sealing key is `AUDIOKIT_CREDENTIALS_KEY`, held in
@@ -162,7 +175,29 @@ fallback is closed to it for good, so a label whose client is revoked fails clos
   revokes a replaced client when none of its jobs is unfinished.
 - **Webhooks.** A label's jobs carry `webhook.url` = `/api/audiokit/webhook/{client_id}`. The route
   picks the secret by client id before parsing the body, and only touches jobs submitted under that
-  client. The original `/api/audiokit/webhook` stays for fallback jobs only.
+  client and org. The original `/api/audiokit/webhook` returns 404.
+
+#### Rollout without a shared key
+
+1. On the old release, inventory each org using analysis, including the ERMS org by verified UUID.
+   Check the runtime base URL and key ring. Have each owner issue a missing client using the
+   setup above. Verify the billing org and client IDs, active status and synced state without
+   displaying secrets. Resolve any pending, revoked or unreadable credentials before cutover.
+2. Pause new queue entries and drain the old workers. Confirm there are no queued or submitted
+   jobs with a null client ID. Investigate uncertain submissions with billing before proceeding.
+   Never stamp a legacy job retroactively or resubmit it under another client. AudioKit scopes
+   idempotency by client, so that could incur a second charge.
+3. Remove `AUDIOKIT_API_KEY`, `AUDIOKIT_WEBHOOK_SECRET` and `AUDIOKIT_FALLBACK_ORG_IDS` from
+   runtime configuration. Keep the sealing ring. Deploy the worker, reconciler and webhook
+   handlers together. Verify two distinct client IDs and callback paths in staging with a stub.
+4. Resume queueing and monitor failed attempts, stale submitted jobs and rejected callbacks.
+   An unconfigured org exhausts the existing retry budget without submitting. If needed, pause
+   work and roll back with the shared settings still absent. Restore the affected org's client
+   or key ring before resuming.
+
+Separate keys isolate client attribution. Billing still issues unlimited clients and shared
+infrastructure spending limits still apply. The worker queue, admin token and sealing ring are
+shared across organisations.
 
 ### Uptime prober
 
@@ -504,6 +539,16 @@ A recording page uploads a WAV master straight from the browser to R2. ERMS neve
    answers 400 and touches nothing.
 
 Only `ready` masters are used: analysis jobs, the export and master downloads all require it.
+
+### Open upload limits and manual cleanup
+
+Each label can have **10 pending uploads** across all recordings. A new start returns HTTP 429 at capacity. Finish or cancel an upload to free a slot. Existing uploads can still request part URLs and complete. The defaults live in `src/lib/server/request-limits.ts`.
+
+**Wait at least 24 hours after every instance starts recording part signatures before the first sweep.** Earlier resumes have no activity record. Cleanup is manual. The scheduled verifier never requests it.
+
+An authorised operator can send a worker-authenticated `POST /api/internal/verify-masters` with only `{"sweepOrgId":"<label UUID>"}`. Confirm the label and storage configuration first. This deletes data. Each request considers up to 10 pending uploads idle for at least 24 hours since creation or the last successful part signing, whichever is later. Direct browser transfers do not send progress updates to the server.
+
+Check the returned `removed`, `skipped` and `failed` counts. Busy rows can be retried later. Cleanup excludes referenced and finalised masters. It deletes expired single PUT objects and aborts unfinished multipart uploads. If the key cannot be confirmed absent, the row stays pending. Investigate storage failures before retrying. An assembled multipart object can indicate a lost completion response and should be recovered by retrying completion.
 
 ### The background check (EPSILON-120)
 
