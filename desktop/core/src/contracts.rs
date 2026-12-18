@@ -1043,7 +1043,10 @@ mod tests {
         c.conn()
             .execute("INSERT INTO recoupment_labels VALUES (?)", [&l])
             .unwrap();
-        assert_eq!(ro::recoupment_releases(&c).unwrap(), [a.clone()]);
+        assert_eq!(
+            ro::recoupment_releases(&c).unwrap(),
+            std::slice::from_ref(&a)
+        );
         assert!(issue(Some(&b)).is_err());
         assert!(issue(None).is_err());
         assert!(

@@ -1427,6 +1427,29 @@ mod tests {
         assert_eq!(prior[0].period_end, "2026-01-31");
         assert_eq!(prior[0].closing_micros, 125000);
         assert_eq!(prior[0].totals[4], "0,13 EUR");
+        let pdf = crate::royalties::statement_pdf(&reopened, "existing").unwrap();
+        let text = printpdf::PdfDocument::parse(&pdf, &Default::default(), &mut vec![])
+            .unwrap()
+            .extract_text()
+            .concat()
+            .join(" ");
+        assert!(text.contains("0,13 EUR"), "{text}");
+        // The pre-upgrade writer omits the policy marker. Its insert must
+        // fail even with a distinct currency and a valid statement period.
+        let error = reopened
+            .conn
+            .execute(
+                "INSERT INTO statements (id,royalty_period_id,payee_id,currency,opening_micros,
+              earned_micros,charged_micros,paid_micros,closing_micros,issued_at,author)
+             VALUES ('stale','period',?,'USD',0,0,0,0,0,'now','old')",
+                [&payee],
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("Update LabelKit"));
+        assert_eq!(
+            crate::royalties::statements(&reopened, None).unwrap(),
+            prior
+        );
         assert!(
             crate::royalties::recoupment_releases(&reopened)
                 .unwrap()
