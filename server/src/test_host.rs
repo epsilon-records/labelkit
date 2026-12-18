@@ -1,8 +1,18 @@
-//! Private in-process adapter, compiled only into the disposable durable tests.
+//! In-process adapter for private test hosts only (feature `test-host`).
+//! Use a disposable migrated database with a queue drained exclusively by a fake
+//! partner. A TestMessage is still a queued job. Never share a live worker.
+//!
+//! The caller owns session issuance, cookie transport, request integrity and
+//! server-side retention of the opaque review between the two operations.
+//! Supply two independent connections to the same database. The session
+//! connection must be able to lock label sessions and orgs for shared reads.
+//! The queue connection needs the restricted worker role and SET ROLE
+//! labelkit_app. Bound waits on both connections before calling the adapter.
+//!
 //! No route, session minting, partner selection or submission. The host supplies
 //! its configured canonical domain and a separate session reader, never session
 //! table privileges on the queue worker.
-use labelkit_server::{CatalogueRelease, DeliveryFacts, JobId, StorageError, StoreId, ern};
+use crate::{CatalogueRelease, DeliveryFacts, JobId, StorageError, StoreId, ern};
 use postgres::{Client, IsolationLevel, Transaction};
 use sha2::{Digest, Sha256};
 use std::time::SystemTime;

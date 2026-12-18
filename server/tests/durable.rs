@@ -3,7 +3,10 @@
 #[path = "support/catalogue.rs"]
 mod catalogue;
 mod support;
-#[path = "../test_host.rs"]
+// Keep the default durable suite intact. With test-host enabled CI uses
+// the server crate's adapter directly via the import below.
+#[cfg(not(feature = "test-host"))]
+#[path = "../src/test_host.rs"]
 mod test_host;
 
 use labelkit_server::*;
