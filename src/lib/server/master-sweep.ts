@@ -1,4 +1,5 @@
 import { and, eq, isNull, notExists, sql } from 'drizzle-orm';
+import { MULTIPART_THRESHOLD } from '../masters';
 import { type Database, recordSystemAudit } from './audit';
 import { audiokitJobs, auditLog, masters } from './db/schema';
 import { masterKey } from './masters';
@@ -71,8 +72,17 @@ export async function sweepPendingMasters(db: Database, storage: MasterStorage, 
 					action: 'upload_expire',
 					before: { status: row.status }
 				});
-				if (row.uploadId) await storage.abortMultipart(row.objectKey, row.uploadId);
-				await storage.remove(row.objectKey);
+				if (row.uploadId) {
+					// R2 can finish a multipart upload before the DB commits. NoSuchUpload
+					// also describes that case. Never delete an assembled multipart object.
+					await storage.abortMultipart(row.objectKey, row.uploadId);
+				} else {
+					if (row.sizeBytes > MULTIPART_THRESHOLD) throw new Error('Missing multipart ID');
+					await storage.remove(row.objectKey);
+				}
+				// A missing bucket, an ambiguous response or a still-present object
+				// leaves the row available for inspection, completion or retry.
+				if (!(await storage.isMissing(row.objectKey))) throw new Error('Unconfirmed cleanup');
 				return true;
 			});
 			if (removed) result.removed++;

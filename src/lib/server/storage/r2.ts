@@ -164,7 +164,10 @@ export function createR2Storage(config: R2Config, fetchImpl: typeof fetch = fetc
 				{ method: 'DELETE' },
 				'abort multipart upload'
 			);
-			if (res.status === 404 && errorCode(await res.text()) !== 'NoSuchUpload') {
+			if (
+				res.status !== 204 &&
+				!(res.status === 404 && errorCode(await res.text()) === 'NoSuchUpload')
+			) {
 				throw new StorageError('R2 could not confirm the multipart upload was gone');
 			}
 		},

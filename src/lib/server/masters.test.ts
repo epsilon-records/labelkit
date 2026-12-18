@@ -1232,16 +1232,49 @@ describe('open master capacity and expiry', () => {
 		expect(await a.sweep()).toEqual({ removed: 0, skipped: 0, failed: 0 });
 		expect(storage.removed).toEqual([]);
 	});
-	it('retries after abort succeeds but removal fails, committing independent rows once', async () => {
+	it('preserves an assembled multipart file when the completion transaction was lost', async () => {
+		const a = await label(),
+			row = await a.start(MULTIPART_THRESHOLD + 1);
+		await age(row.id);
+		storage.uploads.clear();
+		storage.put(row.objectKey, row.sizeBytes);
+		expect(await a.sweep()).toEqual({ removed: 0, skipped: 0, failed: 1 });
+		expect(storage.removed).toEqual([]);
+		const parts = Array.from({ length: Math.ceil(row.sizeBytes / PART_SIZE) }, (_, i) => ({
+			partNumber: i + 1,
+			etag: 'abc'
+		}));
+		const retry = await asUser(db, ownerA, (tx) =>
+			completeMasterUpload(tx, storage, a.ctx, row.id, { sha256: SHA, parts })
+		);
+		expect(retry.status).toBe('verifying');
+	});
+	it('keeps the row on an uncertain single PUT deletion and retries safely', async () => {
+		const a = await label(),
+			row = await a.start();
+		await age(row.id);
+		storage.failRemove.add(row.objectKey);
+		expect(await a.sweep()).toMatchObject({ failed: 1 });
+		storage.failRemove.clear();
+		storage.bucketMissing = true;
+		expect(await a.sweep()).toMatchObject({ failed: 1 });
+		storage.bucketMissing = false;
+		expect(await a.sweep()).toMatchObject({ removed: 1 });
+	});
+	it('retries after abort succeeds but confirmation fails, committing independent rows once', async () => {
 		const a = await label(),
 			multi = await a.start(MULTIPART_THRESHOLD + 1),
 			single = await a.start();
 		await age(multi.id);
 		await age(single.id);
-		storage.failRemove.add(multi.objectKey);
+		const check = storage.isMissing.bind(storage);
+		vi.spyOn(storage, 'isMissing').mockImplementation(async (key) => {
+			if (key === multi.objectKey) throw new Error('Connection lost');
+			return check(key);
+		});
 		expect(await a.sweep()).toEqual({ removed: 1, skipped: 0, failed: 1 });
 		expect(storage.uploads.size).toBe(0);
-		storage.failRemove.clear();
+		vi.mocked(storage.isMissing).mockRestore();
 		expect(await a.sweep()).toEqual({ removed: 1, skipped: 0, failed: 0 });
 		expect(await a.sweep()).toEqual({ removed: 0, skipped: 0, failed: 0 });
 		expect(
