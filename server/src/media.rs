@@ -26,6 +26,8 @@ pub trait TestStorage: PartnerClient {
 pub(crate) struct Media {
     id: String,
     recording: Option<String>,
+    desktop: Option<String>,
+    owner: Option<String>,
     format: String,
     size: u64,
     digest: String,
@@ -39,7 +41,11 @@ pub(crate) fn manifest(source: &Value) -> Result<Vec<Media>, StorageError> {
         .ok_or(StorageError::Catalogue)?;
     let files: Vec<Media> =
         serde_json::from_value(source["media"].clone()).map_err(|_| StorageError::Catalogue)?;
-    if rows.is_empty()
+    let mut ids = std::collections::HashSet::new();
+    let mut owners = std::collections::HashSet::new();
+    if files.iter().any(|file| {
+        !ids.insert(&file.id) || file.owner.as_ref().is_some_and(|id| !owners.insert(id))
+    }) || rows.is_empty()
         || files.len() != rows.len() + 1
         || files.iter().zip(rows).any(|(file, row)| {
             file.recording.is_none()
@@ -47,7 +53,7 @@ pub(crate) fn manifest(source: &Value) -> Result<Vec<Media>, StorageError> {
                 || file.format != "wav"
         })
         || files[rows.len()].recording.is_some()
-        || !matches!(files[rows.len()].format.as_str(), "jpg" | "png")
+        || !matches!(files[rows.len()].format.as_str(), "jpeg" | "png")
     {
         return Err(StorageError::Catalogue);
     }
@@ -83,6 +89,22 @@ pub(crate) fn current(
     manifest(source)
 }
 
+// Match the desktop upload verifier. Recheck the actual bytes at handoff
+// even when the row and checksum agree on a mislabeled object.
+fn matches_format(format: &str, bytes: &[u8]) -> bool {
+    match format {
+        "wav" => {
+            bytes.get(8..12) == Some(b"WAVE")
+                && [b"RIFF", b"BW64", b"RF64"]
+                    .iter()
+                    .any(|tag| bytes.starts_with(*tag))
+        }
+        "jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        _ => false,
+    }
+}
+
 fn digest_hex(bytes: &[u8]) -> String {
     let mut hex = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
@@ -97,18 +119,22 @@ pub(crate) fn transfer(
     files: Vec<Media>,
 ) -> Result<(), TransferError> {
     for (file, asset) in files.into_iter().zip(&job.assets) {
-        let key = match file.recording {
-            Some(id) => format!(
-                "orgs/{}/recordings/{id}/masters/{}.wav",
+        let key = match (file.desktop, file.owner, file.recording) {
+            (Some(release), Some(owner), _) => format!(
+                "orgs/{}/desktop/{release}/{owner}/{}",
+                job.tenant_id, asset.file_name
+            ),
+            (None, None, Some(recording)) => format!(
+                "orgs/{}/recordings/{recording}/masters/{}.wav",
                 job.tenant_id, file.id
             ),
-            None => format!(
-                "orgs/{}/releases/{}/artwork/{}",
-                job.tenant_id, job.release_id, asset.file_name
-            ),
+            _ => return Err(TransferError::Invalid),
         };
         let bytes = storage.read(&key)?;
-        if bytes.len() as u64 != file.size || digest_hex(&bytes) != file.digest {
+        if bytes.len() as u64 != file.size
+            || !matches_format(&file.format, &bytes)
+            || digest_hex(&bytes) != file.digest
+        {
             return Err(TransferError::Invalid);
         }
         storage.stage(&job.idempotency_key, &asset.file_name, bytes)?;
@@ -166,6 +192,17 @@ mod tests {
         source["media"] = json!([master, cover]);
         source["media"][0]["recording"] = "other".into();
         assert!(assets(&source).is_err());
+    }
+
+    #[test]
+    fn signatures_match_verified_upload_formats() {
+        for header in [b"RIFF....WAVE", b"RF64....WAVE", b"BW64....WAVE"] {
+            assert!(matches_format("wav", header));
+        }
+        assert!(!matches_format("wav", b"RIFF....AVI "));
+        assert!(!matches_format("wav", b"WAVE"));
+        assert!(matches_format("jpeg", &[255, 216, 255]));
+        assert!(!matches_format("png", &[255, 216, 255]));
     }
 
     #[test]

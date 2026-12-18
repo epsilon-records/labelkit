@@ -34,6 +34,7 @@ impl DeliveryFacts {
     fn complete(&self, mut source: Value, tenant: &str) -> Result<ern::Snapshot, StorageError> {
         crate::media::manifest(&source)?;
         source.as_object_mut().unwrap().remove("media");
+        source.as_object_mut().unwrap().remove("selection");
         let r = &mut source["release"];
         r["metadataLanguage"] = self.metadata_language.clone().into();
         r["parentalWarning"] = self.parental_warning.clone().into();
@@ -67,6 +68,23 @@ struct Approval {
     facts: DeliveryFacts,
 }
 
+/// Explicit owner choices. Desktop IDs are local to the selected catalogue,
+/// never inferred from web IDs. No keys, hashes or verification flags accepted.
+#[derive(Serialize)]
+pub struct MediaSelection {
+    pub desktop_release: String,
+    pub cover: String,
+    /// Web recording UUID to a specific verified master.
+    pub masters: BTreeMap<String, MasterSelection>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind")]
+pub enum MasterSelection {
+    Web { id: String },
+    Desktop { id: String, owner: String },
+}
+
 /// An opaque read token binds approval to the current source and previous
 /// revision. A stale editor cannot overwrite a newer approval.
 #[derive(PartialEq)]
@@ -80,6 +98,27 @@ pub struct CatalogueDraft {
 
 impl CatalogueDraft {
     pub fn load(tx: &mut Transaction<'_>, release: &str) -> Result<Self, StorageError> {
+        Self::read(tx, release, None)
+    }
+
+    /// Use for first approval or to replace an earlier selection. Approval
+    /// re-reads both the same choices and the previous version under lock.
+    pub fn select(
+        tx: &mut Transaction<'_>,
+        release: &str,
+        selection: &MediaSelection,
+    ) -> Result<Self, StorageError> {
+        let choices = serde_json::to_value(selection).map_err(|_| StorageError::Catalogue)?;
+        let draft = Self::read(tx, release, Some(&choices))?;
+        crate::media::manifest(&draft.source)?;
+        Ok(draft)
+    }
+
+    fn read(
+        tx: &mut Transaction<'_>,
+        release: &str,
+        selection: Option<&Value>,
+    ) -> Result<Self, StorageError> {
         // Fresh visibility after waiting for queue locks is essential. Reject
         // privileged workers as well as privileged catalogue readers.
         let mut read = tx.transaction()?;
@@ -99,22 +138,12 @@ impl CatalogueDraft {
             Ok(())
         };
         check_role(&mut read)?;
-        // Timestamps serialized by jsonb must compare across pooled sessions.
-        read.batch_execute("SET LOCAL ROLE labelkit_app; SET LOCAL TIME ZONE 'UTC'")?;
-        check_role(&mut read)?;
-        let row = read
-            .query_opt(include_str!("catalogue.sql"), &[&release])?
-            .ok_or(StorageError::Catalogue)?;
-        // Restore the private queue role without resetting to a session owner.
-        read.rollback()?;
-        let tenant: String = row.try_get(1)?;
-        let release: String = row.try_get(2)?;
-        let latest = tx
+        let latest = read
             .query_opt(
                 "SELECT version, source, facts, approved_by::text FROM delivery.versions
-             WHERE tenant=$1::text::uuid AND release=$2::text::uuid
+             WHERE tenant::text=current_setting('app.pinned_org',true) AND release=$1::text::uuid
              ORDER BY version DESC LIMIT 1",
-                &[&tenant, &release],
+                &[&release],
             )?
             .map(|r| -> Result<_, StorageError> {
                 Ok(Approval {
@@ -126,6 +155,19 @@ impl CatalogueDraft {
                 })
             })
             .transpose()?;
+        let choices = selection
+            .or_else(|| latest.as_ref().map(|a| &a.source["selection"]))
+            .unwrap_or(&Value::Null);
+        // Timestamps serialized by jsonb must compare across pooled sessions.
+        read.batch_execute("SET LOCAL ROLE labelkit_app; SET LOCAL TIME ZONE 'UTC'")?;
+        check_role(&mut read)?;
+        let row = read
+            .query_opt(include_str!("catalogue.sql"), &[&release, &Json(choices)])?
+            .ok_or(StorageError::Catalogue)?;
+        // Restore the private queue role without resetting to a session owner.
+        read.rollback()?;
+        let tenant: String = row.try_get(1)?;
+        let release: String = row.try_get(2)?;
         Ok(Self {
             actor: row.try_get(0)?,
             tenant,
@@ -142,7 +184,7 @@ impl CatalogueDraft {
         facts: &DeliveryFacts,
     ) -> Result<u32, StorageError> {
         DurableQueue::lock_release(&mut tx, &self.tenant, &self.release)?;
-        if Self::load(&mut tx, &self.release)? != *self {
+        if Self::read(&mut tx, &self.release, Some(&self.source["selection"]))? != *self {
             return Err(StorageError::Catalogue);
         }
         facts.complete(self.source.clone(), &self.tenant)?;
