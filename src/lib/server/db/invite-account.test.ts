@@ -1,7 +1,18 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import postgres from 'postgres';
-import { expect, inject, it } from 'vitest';
+import { expect, inject, it, vi } from 'vitest';
+import { supabaseAuthAdmin } from '../auth-admin';
 import { createTestDb } from '../test-db';
 import { inviteAccountId } from './invite-account';
+
+function invitation(address: string, lookup: (email: string) => Promise<string | null>) {
+	const inviteUserByEmail = vi.fn();
+	const admin = supabaseAuthAdmin({
+		auth: { admin: { inviteUserByEmail } }
+	} as unknown as SupabaseClient);
+	const result = admin.invite(address, 'Label A', 'org-a', lookup);
+	return { result, inviteUserByEmail };
+}
 
 it('matches only the exact normalized address and refuses ambiguous identities', async () => {
 	const { client } = await createTestDb();
@@ -14,7 +25,9 @@ it('matches only the exact normalized address and refuses ambiguous identities',
 	await expect(inviteAccountId(client, 'known@example.test')).resolves.toBe(known.id);
 	await expect(inviteAccountId(client, 'known_@example.test')).resolves.toBeNull();
 	await client`insert into auth.users(email) values ('known@example.test')`;
-	await expect(inviteAccountId(client, 'known@example.test')).rejects.toThrow('Ambiguous');
+	const ambiguous = invitation(' Known@Example.Test ', (email) => inviteAccountId(client, email));
+	await expect(ambiguous.result).rejects.toThrow('Ambiguous');
+	expect(ambiguous.inviteUserByEmail).not.toHaveBeenCalled();
 });
 
 // Only the local stack itself has Supabase's real Auth schema and grants.
@@ -24,7 +37,8 @@ it('can read the Auth ID on the local stack without granting application roles a
 	if ('error' in info) throw new Error(info.error);
 	const pool = postgres(info.adminUrl, { max: 1, prepare: false });
 	try {
-		await expect(inviteAccountId(pool, crypto.randomUUID() + '@example.test')).resolves.toBeNull();
+		const address = crypto.randomUUID() + '@example.test';
+		await expect(inviteAccountId(pool, address)).resolves.toBeNull();
 		const readers = await pool`
 			select rolname from pg_roles
 			where rolname in ('anon', 'authenticated', 'labelkit_app')
@@ -32,6 +46,14 @@ it('can read the Auth ID on the local stack without granting application roles a
 			and has_column_privilege(oid, 'auth.users', 'email', 'select')
 		`;
 		expect(readers).toEqual([]);
+		const denied = invitation(address, (email) =>
+			pool.begin(async (tx) => {
+				await tx`set local role labelkit_app`;
+				return inviteAccountId(tx, email);
+			})
+		);
+		await expect(denied.result).rejects.toMatchObject({ code: '42501' });
+		expect(denied.inviteUserByEmail).not.toHaveBeenCalled();
 	} finally {
 		await pool.end();
 	}
