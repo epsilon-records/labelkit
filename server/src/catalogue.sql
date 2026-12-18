@@ -8,6 +8,11 @@ WITH target AS (
       AND o.closed_at IS NULL AND m.user_id=app.current_user_id()
       AND m.user_id=nullif(current_setting('request.jwt.claim.sub',true),'')::uuid
       AND m.role='owner' AND m.onboarded_at IS NOT NULL
+), choices AS (
+    SELECT key AS recording, value->>'id' AS asset, value->>'kind' AS kind,
+           value->>'owner' AS owner
+    FROM jsonb_each($2::jsonb->'masters')
+    UNION ALL SELECT NULL, $2->>'cover', 'Desktop', $2->>'desktop_release'
 ), placements AS (
     SELECT t.* FROM public.release_tracks t JOIN target r
       ON t.org_id=r.org_id AND t.release_id=r.id
@@ -29,16 +34,24 @@ WITH target AS (
 )
 SELECT app.current_user_id()::text, r.org_id::text, r.id::text,
     jsonb_build_object(
+        'selection',$2::jsonb,
         'media',(SELECT jsonb_agg(jsonb_build_object(
-            'id',a.asset,'recording',a.recording,'format',a.format,
-            'size',coalesce(m.size_bytes,a.size_bytes),'digest',coalesce(m.sha256,a.sha256))
-            ORDER BY a.recording NULLS LAST)
-            FROM test_media.selections a LEFT JOIN public.masters m
-              ON m.org_id=a.tenant AND m.recording_id=a.recording AND m.id=a.asset
-              AND m.status='ready' AND m.completed_at IS NOT NULL AND m.format='wav'
-              AND m.sha256=m.claimed_sha256 AND m.upload_id IS NULL
-              AND m.object_key='orgs/'||a.tenant||'/recordings/'||a.recording||'/masters/'||a.asset||'.wav'
-            WHERE a.tenant=r.org_id AND a.release=r.id),
+            'id',a.asset,'recording',a.recording,'format',coalesce(m.format,lower(u.format)),
+            'desktop',u.release_id,'owner',u.owner_id,
+            'size',coalesce(m.size_bytes,u.bytes),'digest',coalesce(m.sha256,u.digest))
+            ORDER BY a.recording COLLATE "C" NULLS LAST)
+            FROM choices a LEFT JOIN public.masters m
+              ON a.kind='Web' AND m.org_id=r.org_id AND m.recording_id::text=a.recording
+              AND m.id::text=a.asset AND m.status='ready' AND m.completed_at IS NOT NULL
+              AND m.format='wav' AND m.sha256=m.claimed_sha256 AND m.upload_id IS NULL
+              AND m.object_key='orgs/'||r.org_id||'/recordings/'||a.recording||'/masters/'||a.asset||'.wav'
+            LEFT JOIN app.desktop_uploads u
+              ON a.kind='Desktop' AND u.org_id=r.org_id AND u.id::text=a.asset
+              AND u.release_id::text=$2->>'desktop_release' AND u.owner_id::text=a.owner
+              AND u.status='ready' AND (
+                (a.recording IS NOT NULL AND u.format='WAV' AND u.owner_id<>u.release_id)
+                OR (a.recording IS NULL AND u.format IN ('JPEG','PNG')
+                    AND u.owner_id=u.release_id AND u.bytes<=50000000))),
         'orgId',r.org_id,
         'release',jsonb_build_object(
             'id',r.id,'orgId',r.org_id,'labelId',r.label_id,'upc',r.upc,

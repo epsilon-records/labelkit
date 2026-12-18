@@ -5,6 +5,26 @@ use std::collections::BTreeMap;
 const MASTER: &str = "40000000-0000-7000-8000-000000000001";
 const COVER: &str = "40000000-0000-7000-8000-000000000002";
 const RECORDING: &str = "20000000-0000-7000-8000-000000000004";
+const LOCAL_RELEASE: &str = "50000000-0000-7000-8000-000000000001";
+const LOCAL_OWNER: &str = "50000000-0000-7000-8000-000000000002";
+const UPLOAD: &str = "50000000-0000-7000-8000-000000000003";
+
+pub(super) fn choices(desktop: bool) -> MediaSelection {
+    let master = if desktop {
+        MasterSelection::Desktop {
+            id: UPLOAD.into(),
+            owner: LOCAL_OWNER.into(),
+        }
+    } else {
+        MasterSelection::Web { id: MASTER.into() }
+    };
+    MediaSelection {
+        desktop_release: LOCAL_RELEASE.into(),
+        cover: COVER.into(),
+        masters: BTreeMap::from([(RECORDING.into(), master)]),
+    }
+}
+
 const WAV: &[u8] = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
 const PNG: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0,
@@ -17,10 +37,19 @@ pub(super) fn seed(admin: &mut Client) {
         SELECT $1::text::uuid,org_id,id,'orgs/'||org_id||'/recordings/'||id||'/masters/'||$1||'.wav',
         octet_length($2::bytea),encode(sha256($2),'hex'),encode(sha256($2),'hex'),'unused','ready',now(),'fixture'
         FROM recordings WHERE id=$3::text::uuid", &[&MASTER,&WAV,&RECORDING]).unwrap();
-    admin.execute("INSERT INTO test_media.selections VALUES
-        ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,'wav',NULL,NULL),
-        ($1::text::uuid,$2::text::uuid,NULL,$5::text::uuid,'png',octet_length($6::bytea),encode(sha256($6),'hex'))",
-        &[&ORG,&RELEASE,&RECORDING,&MASTER,&COVER,&PNG]).unwrap();
+    for (id, owner, format, bytes) in [
+        (COVER, LOCAL_RELEASE, "PNG", PNG),
+        (UPLOAD, LOCAL_OWNER, "WAV", WAV),
+    ] {
+        admin.execute("INSERT INTO app.desktop_uploads(org_id,id,actor,release_id,owner_id,format,bytes,digest,upload_id,status)
+            VALUES ($1::text::uuid,$2::text::uuid,gen_random_uuid(),$3::text::uuid,$4::text::uuid,$5,
+                octet_length($6::bytea),encode(sha256($6),'hex'),'unused','ready')",
+            &[&ORG,&id,&LOCAL_RELEASE,&owner,&format,&bytes]).unwrap();
+    }
+}
+
+pub(super) fn restore_cover(admin: &mut Client) {
+    admin.execute("UPDATE app.desktop_uploads SET digest=encode(sha256($1::bytea),'hex') WHERE format='PNG'", &[&PNG]).unwrap();
 }
 
 type Staged = BTreeMap<(String, String), Arc<[u8]>>;
@@ -42,12 +71,12 @@ enum Fault {
 
 impl TestStorage for Fake {
     fn read(&self, key: &str) -> Result<Arc<[u8]>, TransferError> {
-        if key == format!("orgs/{ORG}/recordings/{RECORDING}/masters/{MASTER}.wav") {
+        if key == format!("orgs/{ORG}/desktop/{LOCAL_RELEASE}/{LOCAL_OWNER}/{UPLOAD}.wav") {
             return Ok(WAV.into());
         }
         assert_eq!(
             key,
-            format!("orgs/{ORG}/releases/{RELEASE}/artwork/{COVER}.png")
+            format!("orgs/{ORG}/desktop/{LOCAL_RELEASE}/{LOCAL_RELEASE}/{COVER}.png")
         );
         match self.fault.get() {
             Some(Fault::Missing) => Err(TransferError::Invalid),
@@ -63,7 +92,7 @@ impl TestStorage for Fake {
                 Some(Fault::Temporary) => return Err(TransferError::Temporary),
                 Some(Fault::Replace) => {
                     database().0.connect(NoTls).unwrap().batch_execute(
-                        "UPDATE test_media.selections SET asset=gen_random_uuid() WHERE recording IS NULL").unwrap();
+                        "UPDATE app.desktop_uploads SET id=gen_random_uuid() WHERE format='PNG'").unwrap();
                 }
                 _ => {}
             }
@@ -137,7 +166,7 @@ pub(super) fn exercise(
             assert!(enqueue(current, scoped(db, ORG)).is_err());
             admin
                 .execute(
-                    "UPDATE test_media.selections SET asset=$1::text::uuid WHERE recording IS NULL",
+                    "UPDATE app.desktop_uploads SET id=$1::text::uuid WHERE format='PNG'",
                     &[&COVER],
                 )
                 .unwrap();

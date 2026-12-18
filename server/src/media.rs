@@ -26,6 +26,8 @@ pub trait TestStorage: PartnerClient {
 pub(crate) struct Media {
     id: String,
     recording: Option<String>,
+    desktop: Option<String>,
+    owner: Option<String>,
     format: String,
     size: u64,
     digest: String,
@@ -39,7 +41,11 @@ pub(crate) fn manifest(source: &Value) -> Result<Vec<Media>, StorageError> {
         .ok_or(StorageError::Catalogue)?;
     let files: Vec<Media> =
         serde_json::from_value(source["media"].clone()).map_err(|_| StorageError::Catalogue)?;
-    if rows.is_empty()
+    let mut ids = std::collections::HashSet::new();
+    let mut owners = std::collections::HashSet::new();
+    if files.iter().any(|file| {
+        !ids.insert(&file.id) || file.owner.as_ref().is_some_and(|id| !owners.insert(id))
+    }) || rows.is_empty()
         || files.len() != rows.len() + 1
         || files.iter().zip(rows).any(|(file, row)| {
             file.recording.is_none()
@@ -47,7 +53,7 @@ pub(crate) fn manifest(source: &Value) -> Result<Vec<Media>, StorageError> {
                 || file.format != "wav"
         })
         || files[rows.len()].recording.is_some()
-        || !matches!(files[rows.len()].format.as_str(), "jpg" | "png")
+        || !matches!(files[rows.len()].format.as_str(), "jpeg" | "png")
     {
         return Err(StorageError::Catalogue);
     }
@@ -97,15 +103,16 @@ pub(crate) fn transfer(
     files: Vec<Media>,
 ) -> Result<(), TransferError> {
     for (file, asset) in files.into_iter().zip(&job.assets) {
-        let key = match file.recording {
-            Some(id) => format!(
-                "orgs/{}/recordings/{id}/masters/{}.wav",
+        let key = match (file.desktop, file.owner, file.recording) {
+            (Some(release), Some(owner), _) => format!(
+                "orgs/{}/desktop/{release}/{owner}/{}",
+                job.tenant_id, asset.file_name
+            ),
+            (None, None, Some(recording)) => format!(
+                "orgs/{}/recordings/{recording}/masters/{}.wav",
                 job.tenant_id, file.id
             ),
-            None => format!(
-                "orgs/{}/releases/{}/artwork/{}",
-                job.tenant_id, job.release_id, asset.file_name
-            ),
+            _ => return Err(TransferError::Invalid),
         };
         let bytes = storage.read(&key)?;
         if bytes.len() as u64 != file.size || digest_hex(&bytes) != file.digest {

@@ -102,7 +102,9 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
         recordings: Default::default(),
     };
     assert!(CatalogueRelease::load(&mut scoped(&mut db, ORG), RELEASE).is_err());
-    let first = CatalogueDraft::load(&mut scoped(&mut db, ORG), RELEASE).unwrap();
+    let missing = CatalogueDraft::load(&mut scoped(&mut db, ORG), RELEASE).unwrap();
+    let first =
+        CatalogueDraft::select(&mut scoped(&mut db, ORG), RELEASE, &media::choices(false)).unwrap();
     assert!(first.approve(scoped(&mut db, ORG), &facts).is_err());
     facts.recordings.insert(
         "20000000-0000-7000-8000-000000000004".into(),
@@ -113,6 +115,10 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
             display_artist_name: "Fixture & Company".into(),
         },
     );
+    assert!(matches!(
+        missing.approve(scoped(&mut db, ORG), &facts),
+        Err(StorageError::Catalogue)
+    ));
     assert!(first.approve(scoped(&mut db, OTHER), &facts).is_err());
     assert_eq!(first.approve(scoped(&mut db, ORG), &facts).unwrap(), 1);
     // The private relation is pinned independently of the catalogue policies.
@@ -274,7 +280,50 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
     assert!(queue(OTHER).claim(at(0), LEASE).unwrap().is_none());
 
     assert!(CatalogueRelease::load(&mut scoped(&mut db, ORG), RELEASE).is_err());
-    let edited = CatalogueDraft::load(&mut second_owner(&mut db), RELEASE).unwrap();
+    for (change, restore) in [
+        (
+            "UPDATE app.desktop_uploads SET status='rejected' WHERE format='WAV'",
+            "UPDATE app.desktop_uploads SET status='ready'",
+        ),
+        (
+            "UPDATE app.desktop_uploads SET org_id='30000000-0000-7000-8000-000000000001' WHERE format='PNG'",
+            "UPDATE app.desktop_uploads SET org_id='20000000-0000-7000-8000-000000000001'",
+        ),
+        (
+            "UPDATE app.desktop_uploads SET status='verifying' WHERE format='PNG'",
+            "UPDATE app.desktop_uploads SET status='ready'",
+        ),
+        (
+            "UPDATE app.desktop_uploads SET org_id='30000000-0000-7000-8000-000000000001' WHERE format='WAV'",
+            "UPDATE app.desktop_uploads SET org_id='20000000-0000-7000-8000-000000000001'",
+        ),
+        (
+            "UPDATE app.desktop_uploads SET owner_id=release_id WHERE format='WAV'",
+            "UPDATE app.desktop_uploads SET owner_id='50000000-0000-7000-8000-000000000002' WHERE format='WAV'",
+        ),
+        (
+            "UPDATE app.desktop_uploads SET release_id=gen_random_uuid() WHERE format='WAV'",
+            "UPDATE app.desktop_uploads SET release_id='50000000-0000-7000-8000-000000000001'",
+        ),
+    ] {
+        admin.batch_execute(change).unwrap();
+        assert!(
+            CatalogueDraft::select(&mut scoped(&mut db, ORG), RELEASE, &media::choices(true))
+                .is_err()
+        );
+        admin.batch_execute(restore).unwrap();
+    }
+    let replaced =
+        CatalogueDraft::select(&mut scoped(&mut db, ORG), RELEASE, &media::choices(true)).unwrap();
+    admin
+        .batch_execute("UPDATE app.desktop_uploads SET digest=repeat('a',64) WHERE format='PNG'")
+        .unwrap();
+    assert!(matches!(
+        replaced.approve(scoped(&mut db, ORG), &facts),
+        Err(StorageError::Catalogue)
+    ));
+    media::restore_cover(&mut admin);
+    let edited = CatalogueDraft::select(&mut second_owner(&mut db), RELEASE,&media::choices(true)).unwrap();
     assert_eq!(edited.approve(second_owner(&mut db), &facts).unwrap(), 3);
     // Identical facts, different authority. The worker must check the new
     // approval, even after the previous owner has lost access.

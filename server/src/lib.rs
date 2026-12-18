@@ -16,7 +16,10 @@
 //! [`PartnerClient`].
 
 mod catalogue;
-pub use catalogue::{CatalogueDraft, CatalogueRelease, DeliveryFacts, RecordingFacts};
+pub use catalogue::{
+    CatalogueDraft, CatalogueRelease, DeliveryFacts, MasterSelection, MediaSelection,
+    RecordingFacts,
+};
 mod durable;
 pub mod ern;
 pub use durable::{Claim, DurableQueue, Resolution, StorageError};
