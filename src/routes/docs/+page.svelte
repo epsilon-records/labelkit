@@ -117,6 +117,7 @@
 		white-space: pre-line;
 	}
 	.contents {
+		overflow-wrap: anywhere;
 		display: grid;
 		gap: 1rem;
 		margin-block: 2.5rem;

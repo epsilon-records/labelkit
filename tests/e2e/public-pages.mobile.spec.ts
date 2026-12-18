@@ -68,3 +68,35 @@ for (const { path, heading, action } of pages) {
 		}
 	});
 }
+
+test.describe('320 px public pages', () => {
+	test.use({ viewport: { width: 320, height: 640 } });
+
+	for (const { path, heading } of [...pages, { path: '/docs', heading: 'API reference' }]) {
+		test(`${path} fits in light and dark`, async ({ page }) => {
+			expect((await page.goto(path))?.status()).toBe(200);
+			await page.waitForLoadState('networkidle');
+			await expect(
+				page.getByRole('heading', { level: 1, name: heading, exact: true })
+			).toBeVisible();
+			await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'dark');
+			for (const theme of ['light', 'dark']) {
+				if (theme === 'dark') {
+					await page.getByRole('button', { name: /^Theme: / }).click();
+					await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+				}
+				await page.evaluate(() => document.fonts.ready);
+				// Mobile browsers may expand innerWidth to fit overflowing content.
+				expect(
+					await page.evaluate(() => document.documentElement.scrollWidth),
+					theme
+				).toBeLessThanOrEqual(320);
+				if (path === '/docs') {
+					const nav = page.getByRole('navigation', { name: 'API operations' });
+					await expect(nav).toBeVisible();
+					expect(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth), theme).toBe(true);
+				}
+			}
+		});
+	}
+});
