@@ -89,16 +89,14 @@ describe('queueing analysis from the recording page', () => {
 		]);
 		const clientId = randomUUID();
 		const ring = parseKeyRing(credentialsKey);
-		await db
-			.insert(audiokitLabelClients)
-			.values({
-				orgId,
-				clientId,
-				status: 'active',
-				syncState: 'synced',
-				apiKeySealed: seal(ring, 'test-key', { orgId, clientId, field: 'api_key' }),
-				webhookSecretSealed: seal(ring, 'test-secret', { orgId, clientId, field: 'webhook_secret' })
-			});
+		await db.insert(audiokitLabelClients).values({
+			orgId,
+			clientId,
+			status: 'active',
+			syncState: 'synced',
+			apiKeySealed: seal(ring, 'test-key', { orgId, clientId, field: 'api_key' }),
+			webhookSecretSealed: seal(ring, 'test-secret', { orgId, clientId, field: 'webhook_secret' })
+		});
 		recordingId = await addRecording(orgId, 'Invented');
 		bare = await addRecording(orgId, 'No master yet');
 		older = await addMaster(recordingId, 'ready', new Date(Date.now() - 60_000));
