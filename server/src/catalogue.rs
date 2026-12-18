@@ -177,6 +177,21 @@ impl CatalogueDraft {
         })
     }
 
+    fn approval_version(&self, facts: &DeliveryFacts) -> Result<u32, StorageError> {
+        if let Some(a) = &self.latest
+            && a.actor == self.actor
+            && a.source == self.source
+            && &a.facts == facts
+        {
+            return Ok(a.version);
+        }
+        self.latest
+            .as_ref()
+            .map_or(0, |a| a.version)
+            .checked_add(1)
+            .ok_or(StorageError::Catalogue)
+    }
+
     /// The same release lock guards first approval and first enqueue.
     pub fn approve(
         &self,
@@ -188,20 +203,11 @@ impl CatalogueDraft {
             return Err(StorageError::Catalogue);
         }
         facts.complete(self.source.clone(), &self.tenant)?;
-        if let Some(a) = &self.latest
-            && a.actor == self.actor
-            && a.source == self.source
-            && &a.facts == facts
-        {
+        let version = self.approval_version(facts)?;
+        if self.latest.as_ref().is_some_and(|a| a.version == version) {
             tx.commit()?;
-            return Ok(a.version);
+            return Ok(version);
         }
-        let version = self
-            .latest
-            .as_ref()
-            .map_or(0, |a| a.version)
-            .checked_add(1)
-            .ok_or(StorageError::Catalogue)?;
         tx.execute(
             "INSERT INTO delivery.versions (tenant,release,version,source,facts,approved_by)
              VALUES ($1::text::uuid,$2::text::uuid,$3,$4,$5,$6::text::uuid)",
@@ -308,3 +314,7 @@ impl CatalogueRelease {
         Ok(id)
     }
 }
+
+#[cfg(feature = "test-host")]
+#[path = "owner_page.rs"]
+pub(crate) mod owner_page;
