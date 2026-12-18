@@ -385,6 +385,29 @@ fn a_single_disc_release_built_by_hand_exports() {
 }
 
 #[test]
+fn readiness_points_to_the_invalid_title_or_version() {
+    let cat = Catalogue::open_in_memory("tester").unwrap();
+    let label = cat.ensure_label("Fictional Tone Records").unwrap();
+    let id = cat
+        .create_release(&label, "4006381333931", "Ferrous", "single")
+        .unwrap();
+    let rec = cat.add_track(&id, "ZZX9T2600010", "Ferrous", 1).unwrap();
+    for (field, other) in [("version_title", "title"), ("title", "version_title")] {
+        cat.update_release(&id, field, Some("bad\u{1}text"))
+            .unwrap();
+        cat.update_recording(&rec, field, Some("bad\u{1}text"))
+            .unwrap();
+        let list = check(&cat, &id).unwrap();
+        for prefix in ["release".to_string(), format!("recordings.{rec}")] {
+            assert!(list.iter().any(|m| m.path == format!("{prefix}.{field}")));
+            assert!(!list.iter().any(|m| m.path == format!("{prefix}.{other}")));
+        }
+        cat.update_release(&id, field, Some("Ferrous")).unwrap();
+        cat.update_recording(&rec, field, Some("Ferrous")).unwrap();
+    }
+}
+
+#[test]
 fn delivery_fields_round_trip_and_readiness_names_each_missing_one() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("catalogue.db");

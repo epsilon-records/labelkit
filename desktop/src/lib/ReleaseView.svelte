@@ -498,6 +498,7 @@
 						label="Title"
 						value={rec.title}
 						path="{p}.title"
+						missing={has(`${p}.title`)}
 						disabled={locked}
 						onsave={saveRecording(rec.id, 'title')}
 					/>
@@ -505,6 +506,7 @@
 						label="Version"
 						value={rec.version_title}
 						path="{p}.version_title"
+						missing={has(`${p}.version_title`)}
 						disabled={locked}
 						onsave={saveRecording(rec.id, 'version_title')}
 					/>

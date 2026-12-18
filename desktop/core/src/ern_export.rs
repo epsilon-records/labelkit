@@ -309,11 +309,14 @@ pub fn findings(s: &Snapshot, context: Option<&ErnContext>) -> Vec<Finding> {
                 message: message.to_string(),
             })
         };
-        if !valid_text(Some(title)) || (version.is_some() && !valid_text(version)) {
+        if !valid_text(Some(title)) {
+            add(Invalid, "title", "Enter a valid title.");
+        }
+        if version.is_some() && !valid_text(version) {
             add(
                 Invalid,
-                "title",
-                "Valid title and version text are required.",
+                "version_title",
+                "Enter a valid version or clear it.",
             );
         }
         if (path == "release" || language.is_some()) && !language.is_some_and(is_language_code) {

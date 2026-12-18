@@ -19,8 +19,8 @@ catalogue; nothing leaves the machine.
   where they are; LabelKit keeps their path and SHA-256, and a cover's size and format.
 - **Before stores** lists everything a release still needs, among them the label's DDEX party
   ID, the ℗ and © lines on the release and its recordings, the original release date, and the deal
-  terms (territories, start date, and streaming, download or both). Each item jumps to the field or
-  file that fixes it.
+  terms (territories, start date, and streaming, download or both). When the app has a matching
+  editor, selecting an item jumps to the field or file that fixes it.
 - **Export** a DDEX ERN 4.3.2 message (⌘E). It is a test message for checking with partners, not a
   delivery.
 
