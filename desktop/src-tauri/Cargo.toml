@@ -15,6 +15,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
+getrandom = "0.4.4"
+httparse = "1"
+if-addrs = "0.14"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 tokio = { version = "1", features = ["sync"] }
 encoding_rs = "0.8.44"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }

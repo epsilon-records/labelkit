@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Let invited collaborators review and sign a split sheet on this Mac over local Wi-Fi.</string>
+</dict>
+</plist>
