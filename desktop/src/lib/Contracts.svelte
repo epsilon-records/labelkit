@@ -85,7 +85,9 @@
 					file.name +
 					' · ' +
 					digest.slice(0, 12) +
-					(ok ? ' · Exact match with the local record.' : ' · Does not match the local record.');
+					(ok
+						? ' · Exact match with the archived PDF in this catalogue.'
+						: ' · Does not match the archived PDF in this catalogue.');
 			} else if (review) {
 				const token = review.token;
 				if (action === 'sign' && consent) {
@@ -304,8 +306,12 @@
 					<button class="btn" type="button" onclick={() => signing('export', s.pdf_digest)}>
 						Export PDF to a new file
 					</button>
+					<small>
+						Verification compares every byte with the PDF stored in this local catalogue. It does
+						not confirm the signer’s identity.
+					</small>
 					<label>
-						Verify this export against the local record<input
+						Verify this export<input
 							type="file"
 							accept=".pdf"
 							onchange={(e) => {
