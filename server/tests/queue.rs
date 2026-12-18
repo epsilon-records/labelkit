@@ -40,7 +40,7 @@ fn delivery(version: u32, action: Action) -> Delivery {
 }
 
 fn temporary() -> PartnerError {
-    PartnerError::Temporary("timeout".into())
+    PartnerError::Temporary("rate limit".into())
 }
 
 fn state(queue: &Queue<FakePartner>, name: &str) -> StoreState {
@@ -138,7 +138,7 @@ fn a_stalled_delivery_keeps_its_version_and_can_be_retried() {
     for t in [0, 10, 30] {
         q.run_due(at(t));
     }
-    assert_eq!(state(&q, "a"), StoreState::Stalled("timeout".into()));
+    assert_eq!(state(&q, "a"), StoreState::Stalled("rate limit".into()));
     assert!(q.enqueue(delivery(1, Action::NewRelease), at(40)).is_err());
 
     q.retry("one", id, at(40)).unwrap();

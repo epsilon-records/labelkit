@@ -1,10 +1,10 @@
 //! What the queue needs from a distribution partner.
 
 /// A store as the partner names it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StoreId(pub String);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     NewRelease,
     Update,
@@ -12,7 +12,7 @@ pub enum Action {
 }
 
 /// A file that goes with the message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Asset {
     /// The name the ERN message refers to.
     pub file_name: String,
@@ -21,10 +21,10 @@ pub struct Asset {
 }
 
 /// One message to hand to the partner.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Submission {
     /// The same on every attempt of one delivery. A client must use it so that
-    /// a retry after a lost reply does not deliver twice.
+    /// a retry can be correlated with the original submission.
     pub idempotency_key: String,
     pub tenant_id: String,
     pub release_id: String,
@@ -37,20 +37,23 @@ pub struct Submission {
 }
 
 /// The partner's handle for an accepted submission.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PartnerRef(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PartnerError {
-    /// Worth trying again: network trouble, rate limit, partner outage.
+    /// Submission definitely did not take effect (e.g. explicit rate limit).
+    /// A timeout after sending must instead be classified as Unknown.
     #[error("temporary partner error: {0}")]
     Temporary(String),
+    #[error("unknown partner outcome: {0}")]
+    Unknown(String),
     /// The partner refused the message; sending it again cannot help.
     #[error("partner rejected the message: {0}")]
     Rejected(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum StoreOutcome {
     Processing,
     Live,
@@ -58,7 +61,7 @@ pub enum StoreOutcome {
     Rejected(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct StoreReport {
     pub store: StoreId,
     pub outcome: StoreOutcome,

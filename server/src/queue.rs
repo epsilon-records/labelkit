@@ -4,8 +4,8 @@
 //! - A release version is delivered once. New releases and updates need a
 //!   version higher than any already queued or sent.
 //! - A release the partner rejected frees its version: nothing was delivered.
-//! - A delivery that ran out of attempts keeps its version, because the partner
-//!   may have received it. [`Queue::retry`] sends the same submission again.
+//! - A delivery that ran out of attempts keeps its version for manual retry.
+//!   [`Queue::retry`] sends the same submission again.
 //! - Jobs for one release are sent in the order they were queued.
 
 use std::collections::BTreeMap;
@@ -16,8 +16,8 @@ use crate::partner::{
     Submission,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JobId(usize);
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobId(pub(crate) i64);
 
 /// What the caller asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +58,7 @@ impl RetryPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum JobState {
     /// Waiting to be sent, from `not_before` on.
     Queued {
@@ -67,11 +67,20 @@ pub enum JobState {
     },
     Accepted(PartnerRef),
     Rejected(String),
-    /// Out of attempts. Whether the partner has it is unknown.
+    /// Reserved, but no external call is permitted yet.
+    Claimed {
+        token: i64,
+        until: SystemTime,
+    },
+    /// A submit may be in flight or its reply lost. Never automatically replay.
+    Unconfirmed {
+        token: i64,
+    },
+    /// Out of safe retry attempts.
     Stalled(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Job {
     pub id: JobId,
     /// Failed or successful submissions since the job was queued or retried.
@@ -82,14 +91,44 @@ pub struct Job {
 }
 
 impl Job {
+    pub(crate) fn finish(
+        &mut self,
+        result: Result<PartnerRef, PartnerError>,
+        now: SystemTime,
+        policy: RetryPolicy,
+        token: i64,
+    ) {
+        self.state = match result {
+            Err(PartnerError::Unknown(_)) => JobState::Unconfirmed { token },
+            Ok(reference) => JobState::Accepted(reference),
+            Err(PartnerError::Rejected(reason)) => JobState::Rejected(reason),
+            Err(PartnerError::Temporary(reason)) if self.attempts >= policy.max_attempts => {
+                JobState::Stalled(reason)
+            }
+            Err(PartnerError::Temporary(reason)) => {
+                match now.checked_add(policy.delay(self.attempts)) {
+                    Some(not_before) => JobState::Queued {
+                        not_before,
+                        last_error: Some(reason),
+                    },
+                    None => JobState::Stalled(reason),
+                }
+            }
+        };
+    }
+
     // Polls and webhooks can arrive in either order. Without a partner sequence
     // number the first terminal outcome wins for each store on this submission.
-    fn record(&mut self, reports: &[StoreReport]) {
+    pub(crate) fn record(&mut self, reports: &[StoreReport]) {
         for report in reports {
             if let Some(outcome @ StoreOutcome::Processing) = self.stores.get_mut(&report.store) {
                 *outcome = report.outcome.clone();
             }
         }
+    }
+
+    pub(crate) fn needs_poll(&self) -> bool {
+        self.stores.values().any(|o| *o == StoreOutcome::Processing)
     }
 
     pub fn submission(&self) -> &Submission {
@@ -100,6 +139,7 @@ impl Job {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreState {
     Queued,
+    Unconfirmed,
     /// Accepted by the partner, not yet confirmed by the store.
     Submitted,
     Live,
@@ -147,11 +187,11 @@ pub enum ReportError {
 pub struct Queue<P> {
     partner: P,
     policy: RetryPolicy,
-    /// In the order queued; a `JobId` is an index.
-    jobs: Vec<Job>,
+    /// In enqueue order.
+    pub(crate) jobs: Vec<Job>,
 }
 
-impl<P: PartnerClient> Queue<P> {
+impl<P> Queue<P> {
     pub fn new(partner: P, policy: RetryPolicy) -> Self {
         Self {
             partner,
@@ -166,7 +206,8 @@ impl<P: PartnerClient> Queue<P> {
 
     pub fn job(&self, tenant_id: &str, id: JobId) -> Option<&Job> {
         self.jobs
-            .get(id.0)
+            .iter()
+            .find(|job| job.id == id)
             .filter(|job| job.submission.tenant_id == tenant_id)
     }
 
@@ -184,7 +225,7 @@ impl<P: PartnerClient> Queue<P> {
     }
 
     // Recheck before sending: an earlier queued release may have been rejected.
-    fn validate_targets(
+    pub(crate) fn validate_targets(
         &self,
         before: usize,
         tenant: &str,
@@ -220,6 +261,15 @@ impl<P: PartnerClient> Queue<P> {
     }
 
     pub fn enqueue(&mut self, delivery: Delivery, now: SystemTime) -> Result<JobId, EnqueueError> {
+        self.enqueue_as(delivery, now, JobId(self.jobs.len() as i64))
+    }
+
+    pub(crate) fn enqueue_as(
+        &mut self,
+        delivery: Delivery,
+        now: SystemTime,
+        id: JobId,
+    ) -> Result<JobId, EnqueueError> {
         if delivery.tenant_id.trim().is_empty()
             || delivery.release_id.trim().is_empty()
             || delivery.ern_xml.trim().is_empty()
@@ -261,7 +311,6 @@ impl<P: PartnerClient> Queue<P> {
             delivery.action,
             &delivery.stores,
         )?;
-        let id = JobId(self.jobs.len());
         let stores = delivery
             .stores
             .iter()
@@ -297,7 +346,10 @@ impl<P: PartnerClient> Queue<P> {
     }
 
     /// Sends every job that is due, and returns the ones it tried.
-    pub fn run_due(&mut self, now: SystemTime) -> Vec<JobId> {
+    pub fn run_due(&mut self, now: SystemTime) -> Vec<JobId>
+    where
+        P: PartnerClient,
+    {
         let mut tried = Vec::new();
         for index in 0..self.jobs.len() {
             let job = &self.jobs[index];
@@ -307,7 +359,12 @@ impl<P: PartnerClient> Queue<P> {
             let waits_for_earlier = self.jobs[..index].iter().any(|earlier| {
                 earlier.submission.tenant_id == job.submission.tenant_id
                     && earlier.submission.release_id == job.submission.release_id
-                    && matches!(earlier.state, JobState::Queued { .. })
+                    && matches!(
+                        earlier.state,
+                        JobState::Queued { .. }
+                            | JobState::Unconfirmed { .. }
+                            | JobState::Claimed { .. }
+                    )
             });
             if not_before > now || waits_for_earlier {
                 continue;
@@ -326,24 +383,7 @@ impl<P: PartnerClient> Queue<P> {
             let result = self.partner.submit(submission);
             let job = &mut self.jobs[index];
             job.attempts += 1;
-            job.state = match result {
-                Ok(reference) => JobState::Accepted(reference),
-                Err(PartnerError::Rejected(reason)) => JobState::Rejected(reason),
-                Err(PartnerError::Temporary(reason))
-                    if job.attempts >= self.policy.max_attempts =>
-                {
-                    JobState::Stalled(reason)
-                }
-                Err(PartnerError::Temporary(reason)) => {
-                    match now.checked_add(self.policy.delay(job.attempts)) {
-                        Some(not_before) => JobState::Queued {
-                            not_before,
-                            last_error: Some(reason),
-                        },
-                        None => JobState::Stalled(reason),
-                    }
-                }
-            };
+            job.finish(result, now, self.policy, 0);
             tried.push(job.id);
         }
         tried
@@ -364,7 +404,7 @@ impl<P: PartnerClient> Queue<P> {
         {
             return Err(RetryError::Superseded);
         }
-        let job = &mut self.jobs[id.0];
+        let job = self.jobs.iter_mut().find(|job| job.id == id).unwrap();
         job.attempts = 0;
         job.state = JobState::Queued {
             not_before: now,
@@ -395,13 +435,16 @@ impl<P: PartnerClient> Queue<P> {
 
     /// Asks the partner about every accepted delivery that a store has not yet
     /// answered. A failed question is returned and asked again next time.
-    pub fn poll(&mut self) -> Vec<(JobId, PartnerError)> {
+    pub fn poll(&mut self) -> Vec<(JobId, PartnerError)>
+    where
+        P: PartnerClient,
+    {
         let mut failed = Vec::new();
         for job in &mut self.jobs {
             let JobState::Accepted(reference) = &job.state else {
                 continue;
             };
-            if !job.stores.values().any(|o| *o == StoreOutcome::Processing) {
+            if !job.needs_poll() {
                 continue;
             }
             match self.partner.status(&job.submission.tenant_id, reference) {
@@ -425,7 +468,8 @@ impl<P: PartnerClient> Queue<P> {
             }
             for (store, outcome) in &job.stores {
                 let state = match &job.state {
-                    JobState::Queued { .. } => StoreState::Queued,
+                    JobState::Queued { .. } | JobState::Claimed { .. } => StoreState::Queued,
+                    JobState::Unconfirmed { .. } => StoreState::Unconfirmed,
                     JobState::Rejected(reason) => StoreState::Rejected(reason.clone()),
                     JobState::Stalled(reason) => StoreState::Stalled(reason.clone()),
                     JobState::Accepted(_) => match outcome {
