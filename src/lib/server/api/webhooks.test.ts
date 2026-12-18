@@ -1,5 +1,6 @@
+import { endpoint } from '../outbound-endpoint';
 import { expect, it } from 'vitest';
-import { endpoint, webhookRoute } from './webhooks';
+import { webhookRoute } from './webhooks';
 import { expectMatchesSpec } from './openapi-validate';
 
 it('accepts standard HTTPS DNS endpoints without credentials or IP literals', () => {

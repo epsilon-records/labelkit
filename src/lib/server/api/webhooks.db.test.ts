@@ -1,10 +1,11 @@
+import { webhookAad } from '../outbound-endpoint';
 import { sql } from 'drizzle-orm';
 import { expect, it } from 'vitest';
 import { createTestDb } from '../test-db';
 import { asUser } from '../db/scoped';
 import { orgs, memberships } from '../db/schema';
 import { createApiKey, resolveApiKey, revokeApiKey } from '../api-keys';
-import { changeWebhook, webhookAad } from './webhooks';
+import { changeWebhook } from './webhooks';
 import { openWithAad, parseKeyRing } from '../audiokit-credentials';
 import { expectMatchesSpec } from './openapi-validate';
 
