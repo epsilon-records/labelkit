@@ -24,7 +24,7 @@ catalogue. Uploading attachments requires an explicit destination.
 - **Export** a DDEX ERN 4.3.2 message (⌘E). It is a test message for checking with partners, not a
   delivery.
 
-## Local contract drafts
+## Local contracts
 
 On a release, choose **Open owner drafts**. Paste supplied Markdown, fill in the terms,
 preview and explicitly save. Each release has one draft history. Reopening starts from
@@ -72,8 +72,31 @@ If either is unknown, leave access disabled. There is no in-app grant command.
    ```
 
 The history stores the supplied template, catalogue snapshot, rendered text, terms,
-account ID and UTC time. Its SHA-256 digest guards against stale previews. Drafts are
-unsigned and have no path to royalty splits, statements, advances or payouts.
+account ID and UTC time. Its SHA-256 digest guards against stale previews. Contracts have no
+path to royalty splits, statements, advances or payouts.
+
+### Sign in person and check an export
+
+Keep the owner present at the Mac throughout. The app stays in the owner's session.
+Each signer enters a distinct name, chooses **Review before signing**, checks the
+saved version, terms and any earlier signatures, then explicitly checks the consent
+box and chooses **Sign version**. Cancel discards that review. Signing requires
+the latest version, unchanged catalogue fields and a fresh review for each person.
+A revised version starts with no signatures. Earlier versions remain available.
+
+The signer declares their own name. Only the owner account is authenticated.
+The local clock supplies UTC time. A UUID in the app data file
+`contract-installation` identifies this installation. Copying that file copies
+its identifier and removing it causes a new identifier to be generated.
+
+Expand a version and export the PDF through the desired signature to a new filename.
+The PDF contains the reviewed fields, rendered text and cumulative signing history.
+Signing stops for unsupported characters or documents over 200 pages. Each signature
+stores its own PDF in SQLite, increasing backup size. In that same history entry,
+choose a PDF (up to 32 MiB) to compare every byte with the stored export after
+checking its SHA-256. Even re-saving a PDF can change its bytes. Verification
+depends on the trusted local catalogue and cannot detect replacement of that
+catalogue and its hashes together. No certificate or remote identity check is used.
 
 ## Not in this version
 

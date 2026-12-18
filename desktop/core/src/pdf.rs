@@ -129,7 +129,7 @@ impl Doc {
         }
     }
 
-    fn break_page(&mut self) {
+    pub(crate) fn break_page(&mut self) {
         let ops = std::mem::take(&mut self.ops);
         self.pages.push(ops);
         self.y = PAGE_H - MARGIN;
@@ -151,6 +151,44 @@ impl Doc {
             },
             Op::EndTextSection,
         ]);
+    }
+
+    /// Contracts must preserve literal spacing and never substitute missing glyphs.
+    pub(crate) fn literal(&mut self, face: Face, size: f32, text: &str) -> crate::Result<()> {
+        let mut start = 0;
+        let mut width = 0.0;
+        for (i, ch) in text.char_indices() {
+            let metrics = &self.metrics[Self::index(face)];
+            if ch.is_control()
+                || !metrics.has(ch)
+                || matches!(ch, '\u{ad}' | '\u{300}'..='\u{36f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}')
+            {
+                return Err(crate::Error::Invalid(format!(
+                    "Cannot print U+{:04X} faithfully. Revise before signing.",
+                    ch as u32
+                )));
+            }
+            let advance = metrics.width(ch.encode_utf8(&mut [0; 4]), size);
+            if width + advance > PAGE_W - 2.0 * MARGIN {
+                self.literal_row(face, size, &text[start..i])?;
+                start = i;
+                width = 0.0;
+            }
+            width += advance;
+        }
+        self.literal_row(face, size, &text[start..])
+    }
+
+    fn literal_row(&mut self, face: Face, size: f32, text: &str) -> crate::Result<()> {
+        self.ensure(size * 1.5);
+        if self.pages.len() >= 200 {
+            return Err(crate::Error::Invalid("Contract exceeds 200 pages.".into()));
+        }
+        self.y -= size * 1.5;
+        if !text.is_empty() {
+            self.put(face, size, MARGIN, self.y, text);
+        }
+        Ok(())
     }
 
     pub fn space(&mut self, pt: f32) {

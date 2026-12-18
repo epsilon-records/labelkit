@@ -151,6 +151,7 @@ ALTER TABLE royalty_lines ADD COLUMN release_title TEXT;
 ALTER TABLE royalty_lines ADD COLUMN release_upc TEXT;
 "#,
     crate::contracts::MIGRATION,
+    crate::contracts::signing::MIGRATION,
 ];
 
 /// Release fields the app may edit, with how each one is stored.

@@ -1,4 +1,5 @@
-//! Unsigned release drafts. No royalty or ledger writes.
+//! Release drafts and in-person signing. No royalty or ledger writes.
+pub mod signing;
 use crate::{Catalogue, Error, Result, db};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,9 @@ pub struct Preview {
 
 #[derive(Debug, Serialize)]
 pub struct Version {
+    #[serde(skip)]
+    id: String,
+    pub signatures: Vec<signing::Signature>,
     pub preview: Preview,
     pub author: String,
     pub saved_at: String,
@@ -248,15 +252,20 @@ fn build(
         |r| r.get(0),
     )?;
     let bytes = serde_json::to_vec(&(user, label, release, version, &snapshot))?;
-    let mut digest = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        write!(&mut digest, "{byte:02x}").expect("writing to a String cannot fail");
-    }
+    let digest = hash(&bytes);
     Ok(Preview {
         version,
         snapshot,
         digest,
     })
+}
+
+fn hash(bytes: &[u8]) -> String {
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(&mut digest, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    digest
 }
 
 pub fn save(
@@ -306,6 +315,8 @@ pub fn save(
     )?;
     tx.commit()?;
     Ok(Version {
+        id,
+        signatures: vec![],
         preview,
         author: user.into(),
         saved_at,
@@ -313,16 +324,28 @@ pub fn save(
 }
 
 pub fn history(c: &Catalogue, user: &str, label: &str, release: &str) -> Result<Vec<Version>> {
-    let tx = c.conn().unchecked_transaction()?;
+    let _tx = c.conn().unchecked_transaction()?;
+    versions(c, user, label, release, false)
+}
+fn versions(
+    c: &Catalogue,
+    user: &str,
+    label: &str,
+    release: &str,
+    latest: bool,
+) -> Result<Vec<Version>> {
     authorize(c, user, label, release)?;
-    let mut stmt = tx.prepare(
-        "SELECT version,snapshot,digest,author,updated_at FROM contract_drafts
+    let mut stmt = c.conn().prepare(
+        "SELECT version,snapshot,digest,author,updated_at,id FROM contract_drafts
         WHERE label_id=? AND release_id=? ORDER BY version DESC",
     )?;
     let mut rows = stmt.query(params![label, release])?;
     let mut versions = Vec::new();
     while let Some(row) = rows.next()? {
+        let id: String = row.get(5)?;
         versions.push(Version {
+            signatures: signing::trail(c, &id)?,
+            id,
             preview: Preview {
                 version: row.get(0)?,
                 snapshot: serde_json::from_str(&row.get::<_, String>(1)?)?,
@@ -331,6 +354,9 @@ pub fn history(c: &Catalogue, user: &str, label: &str, release: &str) -> Result<
             author: row.get(3)?,
             saved_at: row.get(4)?,
         });
+        if latest {
+            break;
+        }
     }
     Ok(versions)
 }
@@ -579,5 +605,161 @@ mod tests {
         c.conn().execute_batch("CREATE TRIGGER reject_log BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT,'test'); END;").unwrap();
         assert!(save(&c, "owner", &l, &r, input(), &p.digest).is_err());
         assert!(history(&c, "owner", &l, &r).unwrap().is_empty());
+    }
+
+    fn saved(c: &Catalogue, l: &str, r: &str, input: Input) -> String {
+        let p = preview(c, "owner", l, r, input.clone()).unwrap();
+        save(c, "owner", l, r, input, &p.digest).unwrap();
+        p.digest
+    }
+    #[test]
+    fn consent_is_single_use_and_bound_to_current_review() {
+        use signing::*;
+        let (c, l, r) = fixture();
+        let d = saved(&c, &l, &r, input());
+        let start = || review(&c, "owner", &l, &r, &d, "Fixture A", "device").unwrap();
+        let mut pending = Pending(Some(start()));
+        let token = pending.0.as_ref().unwrap().token.clone();
+        pending.cancel(&token);
+        assert!(pending.sign(&c, "owner", &token, true).is_err());
+        for (actor, consent) in [("owner", false), ("stranger", true)] {
+            let rev = start();
+            let token = rev.token.clone();
+            let mut pending = Pending(Some(rev));
+            assert!(pending.sign(&c, actor, &token, consent).is_err());
+            assert!(pending.sign(&c, "owner", &token, true).is_err());
+        }
+        let rev = start();
+        let token = rev.token.clone();
+        c.update_release(&r, "title", Some("Changed")).unwrap();
+        assert!(Pending(Some(rev)).sign(&c, "owner", &token, true).is_err());
+        assert!(review(&c, "owner", &l, &r, &d, "Fixture A", "device").is_err());
+        c.update_release(&r, "title", Some("Title A")).unwrap();
+        let rev = start();
+        let token = rev.token.clone();
+        saved(&c, &l, &r, input());
+        assert!(Pending(Some(rev)).sign(&c, "owner", &token, true).is_err());
+        assert!(
+            history(&c, "owner", &l, &r)
+                .unwrap()
+                .iter()
+                .all(|v| v.signatures.is_empty())
+        );
+    }
+
+    #[test]
+    fn signed_files_are_exact_historical_and_scoped() {
+        use signing::*;
+        let (c, l, r) = fixture();
+        let mut text = input();
+        text.template = format!(
+            "# Café  A\n{}\n{}End marker",
+            "W".repeat(220),
+            "test line\n".repeat(55)
+        );
+        let d = saved(&c, &l, &r, text);
+        let start = |name| review(&c, "owner", &l, &r, &d, name, "device-id").unwrap();
+        let a = start("Fixture A");
+        let b = start("Fixture B");
+        let token = a.token.clone();
+        let mut pending = Pending(Some(a));
+        let signed = pending.sign(&c, "owner", &token, true).unwrap();
+        assert!(pending.sign(&c, "owner", &token, true).is_err());
+        assert!(review(&c, "owner", &l, &r, &d, "Fixture A", "device-id").is_err());
+        let token = b.token.clone();
+        assert!(Pending(Some(b)).sign(&c, "owner", &token, true).is_err());
+        let s = &signed.signatures[0];
+        assert_eq!(s.content_digest, d);
+        let digest = &s.pdf_digest;
+        let mut pdf = export(&c, "owner", &l, &r, digest).unwrap();
+        let parsed = printpdf::PdfDocument::parse(&pdf, &Default::default(), &mut vec![]).unwrap();
+        let text = parsed.extract_text().concat().join("");
+        for field in [
+            "Café  A",
+            "End marker",
+            "12,3456%",
+            "9007199254.740993 EUR",
+            "Fixture A",
+            "device-id",
+            &d,
+            &s.signed_at,
+        ] {
+            assert!(text.contains(field), "{field} missing from {text}");
+        }
+        assert_eq!(text.matches('W').count(), 220);
+        let b = start("Fixture B");
+        let token = b.token.clone();
+        let second = Pending(Some(b)).sign(&c, "owner", &token, true).unwrap();
+        assert_eq!(second.signatures.len(), 2);
+        assert!(!verify(&c, "owner", &l, &r, &second.signatures[1].pdf_digest, &pdf).unwrap());
+        assert!(verify(&c, "owner", &l, &r, digest, &pdf).unwrap());
+        pdf.push(0);
+        assert!(!verify(&c, "owner", &l, &r, digest, &pdf).unwrap());
+        pdf.pop();
+        pdf[12] ^= 1;
+        assert!(!verify(&c, "owner", &l, &r, digest, &pdf).unwrap());
+        for sql in [
+            "UPDATE contract_signatures SET account='x'",
+            "DELETE FROM contract_signatures",
+            "INSERT OR REPLACE INTO contract_signatures SELECT * FROM contract_signatures",
+        ] {
+            assert!(c.conn().execute(sql, []).is_err());
+        }
+        let other = c.ensure_label("Other").unwrap();
+        c.conn()
+            .execute("INSERT INTO contract_owners VALUES (?, 'owner')", [&other])
+            .unwrap();
+        let other_r = c
+            .create_release(&other, "4006381333931", "Other", "single")
+            .unwrap();
+        assert!(review(&c, "owner", &other, &other_r, &d, "Fixture C", "device").is_err());
+        assert!(export(&c, "owner", &other, &other_r, digest).is_err());
+        assert!(verify(&c, "owner", &other, &other_r, digest, &pdf).is_err());
+        let rev = start("Fixture C");
+        let token = rev.token.clone();
+        c.conn()
+            .execute("DELETE FROM contract_owners WHERE label_id=?", [&l])
+            .unwrap();
+        assert!(Pending(Some(rev)).sign(&c, "owner", &token, true).is_err());
+        assert!(export(&c, "owner", &l, &r, digest).is_err());
+        assert!(verify(&c, "owner", &l, &r, digest, &pdf).is_err());
+        c.conn()
+            .execute("INSERT INTO contract_owners VALUES (?, 'owner')", [&l])
+            .unwrap();
+        saved(&c, &l, &r, input());
+        let versions = history(&c, "owner", &l, &r).unwrap();
+        assert!(versions[0].signatures.is_empty());
+        assert_eq!(versions[1].signatures, second.signatures);
+        pdf[12] ^= 1;
+        assert!(verify(&c, "owner", &l, &r, digest, &pdf).unwrap());
+        // Simulate file corruption outside application controls.
+        c.conn()
+            .execute_batch(
+                "DROP TRIGGER signature_no_edit;
+            UPDATE contract_signatures SET pdf=x'00';",
+            )
+            .unwrap();
+        assert!(export(&c, "owner", &l, &r, digest).is_err());
+        assert!(verify(&c, "owner", &l, &r, digest, &[0]).is_err());
+    }
+
+    #[test]
+    fn reject_lossy_pdf_and_rollback_on_audit_failure() {
+        use signing::*;
+        let (c, l, r) = fixture();
+        let mut bad = input();
+        bad.template = "Unsupported 🦀".into();
+        let d = saved(&c, &l, &r, bad);
+        assert!(review(&c, "owner", &l, &r, &d, "Fixture", "device").is_err());
+        let d = saved(&c, &l, &r, input());
+        let rev = review(&c, "owner", &l, &r, &d, "Fixture", "device").unwrap();
+        let token = rev.token.clone();
+        c.conn().execute_batch("CREATE TRIGGER reject_log BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT,'blocked'); END;").unwrap();
+        assert!(Pending(Some(rev)).sign(&c, "owner", &token, true).is_err());
+        assert!(
+            history(&c, "owner", &l, &r).unwrap()[0]
+                .signatures
+                .is_empty()
+        );
     }
 }
