@@ -1,6 +1,12 @@
 import { and, eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { brandForHost, cachedBrandIcon, clearBrandCache } from './branding';
+import {
+	brandForHost,
+	portalBrand,
+	DEFAULT_BRAND,
+	cachedBrandIcon,
+	clearBrandCache
+} from './branding';
 import { BrandingError, loadBranding, saveBranding } from './branding-settings';
 import { auditLog, memberships, orgs } from './db/schema';
 import { asUser } from './db/scoped';
@@ -32,6 +38,39 @@ describe('tenant branding settings (migration 0031)', () => {
 		]);
 		return id;
 	}
+
+	it('keeps A, B and anonymous host caches separate across switches and reset', async () => {
+		const a = await label('portal-a', 'portal.example.test');
+		const b = await label('portal-b');
+		const read = (id: string) => asUser(db, viewer, (tx) => portalBrand(tx, id, DEFAULT_BRAND));
+		await asUser(db, owner, (tx) =>
+			saveBranding(tx, a, { displayName: 'ERMS', accent: '#112233', icon: { png: PNG } })
+		);
+		const host = await brandForHost(db, 'portal.example.test');
+		expect(await read(a)).toMatchObject({
+			name: 'ERMS',
+			accent: '#112233',
+			logo: 'data:image/png;base64,' + PNG
+		});
+		expect(await read(b)).toEqual({ ...DEFAULT_BRAND, logo: null });
+		await asUser(db, owner, (tx) =>
+			saveBranding(tx, b, { displayName: 'B', accent: '#dddddd', icon: 'keep' })
+		);
+		expect(await read(b)).toMatchObject({ name: 'B', accent: '#dddddd', logo: null });
+		expect((await read(a)).name).toBe('ERMS');
+		expect(await brandForHost(db, 'labelkit.co')).toEqual(DEFAULT_BRAND);
+		expect(cachedBrandIcon('labelkit.co')).toBeNull();
+		await asUser(db, owner, (tx) =>
+			saveBranding(tx, a, { displayName: null, accent: null, icon: 'remove' })
+		);
+		expect(await read(a)).toEqual({ ...DEFAULT_BRAND, logo: null });
+		expect(await asUser(db, viewer, (tx) => portalBrand(tx, a, host))).toMatchObject({
+			name: 'portal-a',
+			logo: null,
+			accent: null
+		});
+		expect((await read(b)).name).toBe('B');
+	});
 
 	it('an owner sets name, accent and icon; the change is audited', async () => {
 		const id = await label('brand-set-a');

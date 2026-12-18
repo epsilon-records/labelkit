@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import type { SubmitFunction } from '$app/forms';
+	import { onAccent } from '#lib/brand-colour.js';
 	import { page } from '$app/state';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
 	import * as Field from '#lib/components/ui/field/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
-	import type { SubmitFunction } from '$app/forms';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -14,17 +15,15 @@
 	// Mark only the input the error is about; an error with no field (e.g. not an owner) marks none.
 	const invalid = (name: string) =>
 		field === name ? { 'aria-invalid': true, 'aria-describedby': 'branding-error' } : {};
-	const displayName = $derived(
-		form && 'displayName' in form ? form.displayName : (data.displayName ?? '')
+	let displayName = $derived(
+		(form && 'displayName' in form ? form.displayName : data.displayName) ?? ''
 	);
-	const accent = $derived(form && 'accent' in form ? form.accent : (data.accent ?? ''));
+	let accent = $derived((form && 'accent' in form ? form.accent : data.accent) ?? '');
 	const domainError = $derived(
 		form && 'domainError' in form ? form.domainError : data.domain.error
 	);
 	const domainInput = $derived(form && 'domainInput' in form ? form.domainInput : '');
-	const removeIcon = $derived(form && 'removeIcon' in form ? form.removeIcon === true : false);
-	// The icon chosen before a field error is gone (a file input cannot be refilled); say so,
-	// unless the error is about the icon itself.
+	let removeIcon = $derived(form && 'removeIcon' in form ? form.removeIcon === true : false);
 	// Saved without a page reload, so a failed save leaves the form as the owner filled it in,
 	// the chosen icon file included (a reload would empty the file input). A save redirects:
 	// clear the form, then the redirect reloads everything with the new branding. A conflict
@@ -33,13 +32,64 @@
 		() =>
 		async ({ formElement, result, update }) => {
 			if (result.type === 'redirect') formElement.reset();
+			if (result.type === 'failure' && result.status === 409) files = new DataTransfer().files;
 			await update({
 				reset: false,
 				refreshAll: result.type === 'failure' && result.status === 409
 			});
 		};
+	let files = $state<FileList>();
+	let upload = $state<string | null>(null);
+	let invalidLogo = $state(false);
+	$effect(() => {
+		const file = files?.[0];
+		upload = null;
+		invalidLogo = false;
+		if (!file) return;
+		if (file.size > 32768) {
+			invalidLogo = true;
+			return;
+		}
+		const reader = new FileReader();
+		reader.onload = () => {
+			const png = String(reader.result).split(',')[1];
+			const header = atob(png.slice(0, 32));
+			const dimension = (offset: number) =>
+				Array.from(header.slice(offset, offset + 4)).reduce((n, c) => n * 256 + c.charCodeAt(0), 0);
+			const size = dimension(16);
+			if (
+				size !== dimension(20) ||
+				size < data.iconMin ||
+				size > data.iconMax ||
+				!png?.startsWith('iVBORw0KGgo')
+			) {
+				invalidLogo = true;
+				return;
+			}
+			upload = 'data:image/png;base64,' + png;
+		};
+		reader.onerror = () => {
+			invalidLogo = true;
+		};
+		reader.readAsDataURL(file);
+		return () => reader.abort();
+	});
+	const logo = $derived(removeIcon ? null : (upload ?? data.icon));
+	const colour = $derived(
+		/^#?[0-9a-f]{6}$/i.test(accent.trim()) ? '#' + accent.trim().replace(/^#/, '') : null
+	);
+	const previewName = $derived(
+		displayName.trim() || (data.ownHost || colour || logo ? data.name : 'LabelKit')
+	);
+	function resetDraft() {
+		displayName = '';
+		accent = '';
+		removeIcon = !!data.icon;
+		files = new DataTransfer().files;
+	}
 	const reselectIcon = $derived(
-		!!form &&
+		!files?.length &&
+			!!form &&
 			'iconUploadWasSelected' in form &&
 			form.iconUploadWasSelected === true &&
 			field !== 'icon'
@@ -59,10 +109,10 @@
 		<div class="eyebrow"><span>{data.orgName}</span></div>
 		<h1 class="title">Branding</h1>
 		<p class="soft">
-			How your label looks on its own domain{data.domain.active ? `, ${data.domain.active}` : ''}:
-			the name in the header and the browser tab, the accent colour and the tab icon. An empty
-			display name shows the label's own name and an empty accent uses LabelKit's. Leaving the icon
-			upload empty keeps the current icon; to go back to LabelKit's, tick the box under it.
+			Customise the portal for members of {data.name}{data.domain.active
+				? ` and visitors to ${data.domain.active}`
+				: ''}. Preview your changes before saving. Reset clears the name, colour and logo when you
+			save. Your domain stays connected.
 		</p>
 	</section>
 
@@ -77,9 +127,25 @@
 		method="POST"
 		action="?/save"
 		enctype="multipart/form-data"
-		class="stack"
 		use:enhance={submit}
+		class="stack"
 	>
+		<input type="hidden" name="orgId" value={data.orgId} />
+		<section aria-label="Portal preview" class="preview row">
+			{#if logo}<img
+					src={logo}
+					alt=""
+					width="32"
+					height="32"
+					onerror={() => {
+						invalidLogo = true;
+					}}
+				/>{/if}
+			<strong>{previewName}</strong>
+			<span style:background={colour ?? '#c6f432'} style:color={onAccent(colour ?? '#c6f432')}>
+				Preview
+			</span>
+		</section>
 		<input type="hidden" name="seenDisplayName" value={seenDisplayName} />
 		<input type="hidden" name="seenAccent" value={seenAccent} />
 		<Field.Field class="max-w-[480px]">
@@ -89,7 +155,7 @@
 				name="displayName"
 				maxlength={60}
 				placeholder={data.name}
-				value={displayName}
+				bind:value={displayName}
 				{...invalid('displayName')}
 			/>
 			<Field.Description>Shown instead of “{data.name}”. At most 60 characters.</Field.Description>
@@ -103,50 +169,62 @@
 					name="accent"
 					maxlength={7}
 					placeholder="#c6f432"
-					value={accent}
+					bind:value={accent}
 					pattern={'#?[0-9a-fA-F]{6}'}
 					title="A hex colour such as #c6f432"
-					class="font-mono"
+					class="font-mono flex-1"
 					{...invalid('accent')}
 				/>
-				{#if data.accent}
-					<span class="swatch" style:background={data.accent} aria-hidden="true"></span>
+				{#if colour}
+					<span class="swatch" style:background={colour} aria-hidden="true"></span>
 				{/if}
 			</div>
 			<Field.Description>A hex colour, such as #c6f432.</Field.Description>
 		</Field.Field>
 
 		<Field.Field class="max-w-[480px]">
-			<Field.Label for="icon">Tab icon</Field.Label>
+			<Field.Label for="icon">Portal logo and tab icon</Field.Label>
 			{#if data.icon}
 				<div class="row">
 					<img src={data.icon} alt="Current tab icon" width="32" height="32" class="icon" />
 					<span class="soft">Current icon</span>
 				</div>
 			{/if}
-			<Input id="icon" name="icon" type="file" accept="image/png" {...invalid('icon')} />
+			<Input
+				id="icon"
+				name="icon"
+				type="file"
+				bind:files
+				onchange={() => {
+					removeIcon = false;
+				}}
+				accept="image/png"
+				{...invalid('icon')}
+			/>
+			{#if invalidLogo && !removeIcon}<p role="alert">
+					Choose a valid square PNG up to 32 KB.
+				</p>{/if}
 			{#if reselectIcon}
-				<!-- Only without JavaScript: the page then reloads after a failed save and the browser
-				     empties the file input. With JavaScript the chosen file stays selected. -->
-				<noscript>
-					<p class="alert" role="status">
-						Your icon was not saved because of the error above. Select it again before saving.
-					</p>
-				</noscript>
+				<p class="alert" role="status">
+					Your icon was not saved because of the error above. Select it again before saving.
+				</p>
 			{/if}
 			<Field.Description>
-				A square PNG, {data.iconMin} to {data.iconMax} px, up to 32 KB. It replaces LabelKit's icon in
-				the browser tab on your domain.
+				A square PNG, {data.iconMin} to {data.iconMax} px, up to 32 KB. Shown in the header and browser
+				tab.
 			</Field.Description>
 			{#if data.icon}
 				<Field.Field orientation="horizontal" class="w-fit">
-					<Checkbox id="remove-icon" name="removeIcon" checked={removeIcon} />
-					<Field.Label for="remove-icon">Use LabelKit's icon again</Field.Label>
+					<Checkbox id="remove-icon" name="removeIcon" bind:checked={removeIcon} />
+					<Field.Label for="remove-icon">Remove logo and tab icon</Field.Label>
 				</Field.Field>
 			{/if}
 		</Field.Field>
 
-		<div><Button type="submit" variant="primary">Save branding</Button></div>
+		<div class="row">
+			<Button type="submit" variant="primary">Save branding</Button>
+			<Button type="button" onclick={resetDraft}>Reset to defaults</Button>
+		</div>
 	</form>
 
 	<section class="stack" aria-labelledby="domain-title">
@@ -268,7 +346,21 @@
 </div>
 
 <style>
+	.preview {
+		border: var(--border-width) solid var(--line);
+		background: var(--surface);
+		padding: 1rem;
+		max-width: 480px;
+		overflow-wrap: anywhere;
+	}
+	.preview span {
+		margin-left: auto;
+		padding: 0.5rem;
+		border: var(--border-width) solid var(--line);
+		font-weight: 700;
+	}
 	.row {
+		flex-wrap: wrap;
 		display: flex;
 		align-items: center;
 		gap: 0.75rem;
