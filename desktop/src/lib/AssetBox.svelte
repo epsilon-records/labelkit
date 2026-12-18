@@ -21,7 +21,12 @@
 		const r = asset?.report;
 		if (!r) return [];
 		if (kind === 'artwork')
-			return [r.format, r.width && `${r.width} × ${r.height} px`, r.color].filter(Boolean);
+			// Size and format as the catalogue keeps them next to the file; colour from the check.
+			return [
+				asset?.format,
+				asset?.width && asset.height && `${asset.width} × ${asset.height} px`,
+				r.color
+			].filter(Boolean);
 		return [
 			r.sample_rate && `${(r.sample_rate / 1000).toFixed(1)} kHz`,
 			r.bit_depth && `${r.bit_depth}-bit`,

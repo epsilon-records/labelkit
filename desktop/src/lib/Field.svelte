@@ -5,7 +5,8 @@
 		value: string | null;
 		path: string;
 		kind?: 'text' | 'select' | 'date' | 'year' | 'clock';
-		options?: string[];
+		/** A select's choices: the stored value, or the value with the words shown for it. */
+		options?: (string | { value: string; label: string })[];
 		mono?: boolean;
 		disabled?: boolean;
 		placeholder?: string;
@@ -43,6 +44,8 @@
 	};
 
 	$effect(() => {
+		// The same component can move to another record's field: drop what was typed for the last one.
+		void path;
 		draft = shown(value);
 		error = '';
 	});
@@ -85,8 +88,9 @@
 			aria-invalid={!!error}
 		>
 			<option value="">—</option>
-			{#each options as option (option)}
-				<option value={option}>{option}</option>
+			{#each options as option (typeof option === 'string' ? option : option.value)}
+				{@const o = typeof option === 'string' ? { value: option, label: option } : option}
+				<option value={o.value}>{o.label}</option>
 			{/each}
 		</select>
 	{:else}
