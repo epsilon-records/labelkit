@@ -564,17 +564,8 @@ mod tests {
         let (c, l, r) = fixture();
         royalties::set_split(&c, &r, "Payee A", "25", None).unwrap();
         let payee = &royalties::splits(&c, &r).unwrap()[0].payee_id;
-        royalties::add_entry(
-            &c,
-            payee,
-            Some(&r),
-            "adjustment",
-            "42.01",
-            "EUR",
-            "2026-01-01",
-            None,
-        )
-        .unwrap();
+        // A pre-upgrade manual adjustment remains readable.
+        c.conn().execute("INSERT INTO ledger(id,payee_id,release_id,kind,amount_micros,currency,on_date,at,author) VALUES ('old',?,?,'adjustment',42010000,'EUR','2026-01-01','then','device')",params![payee,r]).unwrap();
         let before = royalties::balances(&c, payee).unwrap();
         assert_eq!(before["EUR"], 42_010_000);
         let first = preview(&c, "owner", &l, &r, input()).unwrap();
@@ -1016,21 +1007,187 @@ mod tests {
     }
 
     fn sale(c: &Catalogue, day: &str, value: &str) {
+        report(c, day, "036000291452", "NL", value, "EUR")
+    }
+
+    fn report(c: &Catalogue, day: &str, upc: &str, country: &str, value: &str, currency: &str) {
         let map = royalties::ReportMapping {
             upc: Some("UPC".into()),
             territory: Some("Country".into()),
             net: "Net".into(),
-            currency: Some("EUR".into()),
+            currency: None,
             decimal: '.',
             isrc: None,
             store: None,
             units: None,
             gross: None,
             fee_percent: None,
-            currency_column: None,
+            currency_column: Some("Currency".into()),
         };
-        let text = format!("UPC,Country,Net\n036000291452,NL,{value}\n");
+        let text = format!("UPC,Country,Net,Currency\n{upc},{country},{value},{currency}\n");
         royalties::import_report(c, "Report", "report.csv", &text, day, day, &map).unwrap();
+    }
+
+    #[test]
+    fn signed_advance_scopes_corrections_and_carries_once() {
+        use royalties as ro;
+        let (c, l, a) = fixture();
+        let other = c.ensure_label("Label B").unwrap();
+        let b = c
+            .create_release(&other, "4006381333931", "Title B", "single")
+            .unwrap();
+        let p = ro::ensure_payee(&c, "Selected").unwrap();
+        let issue =
+            |release| ro::add_entry(&c, &p, release, "advance", "80", "EUR", "2026-12-01", None);
+        assert!(issue(Some(&a)).is_err());
+        c.conn()
+            .execute("INSERT INTO recoupment_labels VALUES (?)", [&l])
+            .unwrap();
+        assert_eq!(ro::recoupment_releases(&c).unwrap(), [a.clone()]);
+        assert!(issue(Some(&b)).is_err());
+        assert!(issue(None).is_err());
+        assert!(
+            ro::add_entry(
+                &c,
+                &p,
+                Some(&a),
+                "adjustment",
+                "1",
+                "EUR",
+                "2026-12-01",
+                Some("verified")
+            )
+            .is_err()
+        );
+        let entry = issue(Some(&a)).unwrap();
+        let through = "2026-12-31";
+        ro::close_period(&c, "2026-12-01", through).unwrap();
+        let mut terms = input();
+        terms.rate = "50".into();
+        terms.advance = "80".into();
+        let first = sign_input(&c, &l, &a, terms.clone());
+        let evidence = approval::Evidence {
+            entry,
+            payment_ref: "synthetic".into(),
+            history_ref: "synthetic".into(),
+            paid: "80".into(),
+            recouped: "0".into(),
+            remaining: "80".into(),
+            through: through.into(),
+        };
+        let mut pending = approval::Pending::default();
+        let token = pending
+            .review_with_evidence(
+                &c,
+                "owner",
+                &l,
+                &a,
+                &first,
+                &p,
+                "2027-01-01",
+                Some(evidence),
+            )
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        sale(&c, "2027-01-02", "100.01");
+        report(&c, "2027-01-03", "036000291452", "BE", "20.01", "EUR");
+        let close = || ro::close_period(&c, "2027-01-01", "2027-01-31");
+        c.conn()
+            .execute("DELETE FROM recoupment_labels", [])
+            .unwrap();
+        assert!(close().is_err());
+        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], -80_000_000);
+        c.conn()
+            .execute("INSERT INTO recoupment_labels VALUES (?)", [&l])
+            .unwrap();
+        close().unwrap();
+        assert!(close().is_err());
+        let jan = ro::statements(&c, None).unwrap().remove(0);
+        assert_eq!(
+            (jan.earned_micros, jan.closing_micros),
+            (60_010_000, -19_990_000)
+        );
+        let pdf = pdf_text(&c, &jan.id);
+        sale(&c, "2027-01-02", "-2");
+        // A pre-upgrade manual adjustment cannot hitch a ride on a valid correction.
+        c.conn().execute("INSERT INTO ledger(id,payee_id,release_id,kind,amount_micros,currency,on_date,at,author) VALUES ('old',?,?,'adjustment',1000000,'EUR','2027-02-01','then','device')",params![p,a]).unwrap();
+        assert!(ro::close_period(&c, "2027-02-01", "2027-02-28").is_err());
+        ro::remove_entry(&c, "old").unwrap();
+        ro::close_period(&c, "2027-02-01", "2027-02-28").unwrap();
+        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], -20_990_000);
+        terms.advance = "0".into();
+        terms
+            .template
+            .push_str(&format!("\nSupersedes SHA-256 {first} from 2027-03-01"));
+        let amendment = sign_input(&c, &l, &a, terms);
+        let token = pending
+            .review(&c, "owner", &l, &a, &amendment, &p, "2027-03-01")
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        sale(&c, "2027-03-02", "2");
+        ro::close_period(&c, "2027-03-01", "2027-03-31").unwrap();
+        let mar = ro::statements(&c, None).unwrap().remove(0);
+        assert_eq!(
+            (mar.opening_micros, mar.charged_micros, mar.closing_micros),
+            (-20_990_000, 0, -19_990_000)
+        );
+        ro::set_split(&c, &b, "Selected", "50", None).unwrap();
+        report(&c, "2027-04-02", "4006381333931", "US", "40.01", "EUR");
+        assert!(ro::close_period(&c, "2027-04-01", "2027-04-30").is_err());
+        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], mar.closing_micros);
+        assert_eq!(pdf_text(&c, &jan.id), pdf);
+        // A valid new sale cannot legitimise mixed legacy history.
+        let open = ro::reports(&c)
+            .unwrap()
+            .into_iter()
+            .find(|r| !r.closed)
+            .unwrap();
+        ro::remove_report(&c, &open.id).unwrap();
+        c.conn()
+            .execute(
+                "UPDATE ledger SET release_id=? WHERE statement_id=? AND kind='royalty'",
+                params![b, mar.id],
+            )
+            .unwrap();
+        sale(&c, "2027-04-03", "3");
+        assert!(ro::close_period(&c, "2027-04-01", "2027-04-30").is_err());
+    }
+
+    #[test]
+    fn separate_currency_totals_carry_exact_micros_without_payment() {
+        use royalties as ro;
+        let (c, _, b) = fixture();
+        ro::set_split(&c, &b, "Selected", "50", None).unwrap();
+        for (currency, value) in [("EUR", "40.01"), ("USD", "30.03")] {
+            report(&c, "2027-01-01", "036000291452", "US", value, currency);
+        }
+        ro::close_period(&c, "2027-01-01", "2027-01-31").unwrap();
+        for st in ro::statements(&c, None).unwrap() {
+            let display = if st.currency == "EUR" {
+                "20,00 EUR"
+            } else {
+                "15,02 USD"
+            };
+            assert_eq!(st.totals[4], display);
+            assert!(pdf_text(&c, &st.id).contains(display));
+            report(&c, "2027-02-01", "036000291452", "US", "0.01", &st.currency);
+        }
+        ro::close_period(&c, "2027-02-01", "2027-02-28").unwrap();
+        let all = ro::statements(&c, None).unwrap();
+        assert_eq!(all.len(), 4);
+        for st in &all[..2] {
+            let exact = if st.currency == "EUR" {
+                20_005_000
+            } else {
+                15_015_000
+            };
+            assert_eq!(
+                (st.opening_micros, st.paid_micros, st.closing_micros),
+                (exact, 0, exact + 5000)
+            );
+        }
     }
 
     #[test]
@@ -1040,6 +1197,9 @@ mod tests {
         ro::set_split(&c, &r, "Selected", "50", None).unwrap();
         let p = ro::splits(&c, &r).unwrap()[0].payee_id.clone();
         let other = ro::ensure_payee(&c, "Other").unwrap();
+        c.conn()
+            .execute("INSERT INTO recoupment_labels VALUES (?)", [&l])
+            .unwrap();
         let paid = "1.000001";
         let d = signed_terms(&c, &l, &r, paid);
         let entry =
@@ -1048,7 +1208,7 @@ mod tests {
             ro::add_entry(&c, &p, Some(&r), "advance", paid, "USD", "2026-12-01", None).unwrap();
         let through = "2026-12-31";
         let start = "2027-01-01";
-        sale(&c, "2026-12-02", "1");
+
         ro::close_period(&c, "2026-12-01", through).unwrap();
         let old = ro::statements(&c, None).unwrap();
         let e = approval::Evidence {
@@ -1056,8 +1216,8 @@ mod tests {
             payment_ref: "payment-record".into(),
             history_ref: "statement-record".into(),
             paid: paid.into(),
-            recouped: "0.5".into(),
-            remaining: "0.500001".into(),
+            recouped: "0".into(),
+            remaining: paid.into(),
             through: through.into(),
         };
         let mut pending = approval::Pending::default();
@@ -1101,7 +1261,7 @@ mod tests {
             assert!(review(&p, bad).is_err());
         }
         let token = review(&p, e.clone()).unwrap();
-        let extra = ro::add_entry(&c, &p, None, "expense", "1", "EUR", start, None).unwrap();
+        let extra = ro::add_entry(&c, &p, Some(&r), "advance", "1", "EUR", start, None).unwrap();
         assert!(pending.approve(&c, "owner", &token, true).is_err());
         ro::remove_entry(&c, &extra).unwrap();
         let token = pending
@@ -1117,23 +1277,23 @@ mod tests {
                 .is_err()
         );
         assert_eq!(ro::statements(&c, None).unwrap(), old);
-        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], -500001);
+        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], -1000001);
         sale(&c, start, "1.000009");
         ro::close_period(&c, start, "2027-01-31").unwrap();
         let statement = ro::statements(&c, None).unwrap().remove(0);
         assert_eq!(
             (statement.charged_micros, statement.closing_micros),
-            (0, -376544)
+            (0, -876544)
         );
         let text = pdf_text(&c, &statement.id);
-        for value in ["1.000001", "0.500001", &d] {
+        for value in ["1.000001", &d] {
             assert!(text.contains(value), "{text}");
         }
         assert!(!text.contains("payment-record"));
         sale(&c, "2027-01-02", "-0.000001");
         ro::close_period(&c, "2027-02-01", "2027-02-28").unwrap();
         let balances = ro::balances(&c, &p).unwrap();
-        assert_eq!((balances["EUR"], balances["USD"]), (-376545, -1000001));
+        assert_eq!((balances["EUR"], balances["USD"]), (-876545, -1000001));
         assert!(ro::balances(&c, &other).unwrap().is_empty());
         assert_eq!(approval::history(&c, "owner", &l, &r).unwrap().len(), 1);
         // The live ledger and immutable owner record must still agree.

@@ -32,6 +32,7 @@
 			const o = await royalties.overview();
 			if (seq !== loadSeq) return;
 			payees = o.payees;
+			enabled = new Set(o.recoupment_releases);
 			reports = o.reports;
 			statements = o.statements;
 			payouts = o.payouts;
@@ -202,9 +203,10 @@
 	let newPayee = $state('');
 	let email = $state('');
 	let iban = $state('');
+	let enabled = $state(new Set<string>());
 	let releaseOptions = $state<ReleaseSummary[]>([]);
 	let advanceRelease = $state('');
-	let entry = $state({ kind: 'advance', amount: '', currency: 'EUR', date: '', note: '' });
+	let entry = $state({ amount: '', currency: 'EUR', date: '', note: '' });
 	const current = $derived(payees.find((p) => p.payee.id === selected));
 	// Entries shown always belong to `entriesFor`; a reply for an earlier pick is dropped.
 	let entriesFor = $state<string | null>(null);
@@ -370,12 +372,12 @@
 						<tr>
 							<td class="mono">{euDate(s.period_end)}</td>
 							<td>{s.payee}</td>
-							<td class="n mono">{money(s.opening_micros, s.currency)}</td>
-							<td class="n mono">{money(s.earned_micros, s.currency)}</td>
-							<td class="n mono">{money(s.charged_micros, s.currency)}</td>
-							<td class="n mono">{money(s.paid_micros, s.currency)}</td>
+							<td class="n mono">{s.totals[0]}</td>
+							<td class="n mono">{s.totals[1]}</td>
+							<td class="n mono">{s.totals[2]}</td>
+							<td class="n mono">{s.totals[3]}</td>
 							<td class="n mono" class:warn={s.closing_micros < 0}>
-								<strong>{money(s.closing_micros, s.currency)}</strong>
+								<strong>{s.totals[4]}</strong>
 							</td>
 							<td>
 								<button
@@ -504,51 +506,49 @@
 					</label>
 					<button class="btn" type="submit">Save</button>
 				</form>
-				<h4>Add an advance, expense or adjustment</h4>
-				<form
-					class="grid2"
-					onsubmit={(e) => {
-						e.preventDefault();
-						run(async () => {
-							await royalties.addEntry({
-								payeeId: current.payee.id,
-								releaseId: entry.kind === 'advance' && advanceRelease ? advanceRelease : null,
-								kind: entry.kind,
-								amount: entry.amount,
-								currency: entry.currency,
-								onDate: isoDate(entry.date),
-								note: entry.note || null
-							});
-							entry = { ...entry, amount: '', note: '' };
-						}, 'Entry added.')();
-					}}
-				>
-					<label>
-						Kind
-						<select bind:value={entry.kind}>
-							<option value="advance">Advance (recouped)</option>
-							<option value="expense">Expense (recouped)</option>
-							<option value="adjustment">Adjustment (+ or −)</option>
-						</select>
-					</label>
-					{#if entry.kind === 'advance'}
+				{#if enabled.size}
+					<h4>Record an issued advance</h4>
+					<p>Close the advance separately, then verify its signed terms before closing earnings.</p>
+					<form
+						class="grid2"
+						onsubmit={(e) => {
+							e.preventDefault();
+							run(async () => {
+								await royalties.addEntry({
+									payeeId: current.payee.id,
+									releaseId: advanceRelease,
+									kind: 'advance',
+									amount: entry.amount,
+									currency: entry.currency,
+									onDate: isoDate(entry.date),
+									note: entry.note || null
+								});
+								entry = { ...entry, amount: '', note: '' };
+							}, 'Entry added.')();
+						}}
+					>
 						<label>
-							Release<select bind:value={advanceRelease}>
-								<option value="">Unassigned</option>
-								{#each releaseOptions as r (r.id)}<option value={r.id}>
-										{r.title} · {r.upc}
-									</option>{/each}
+							Release<select required bind:value={advanceRelease}>
+								<option value="">Choose a release</option>
+								{#each releaseOptions.filter((r) => enabled.has(r.id)) as r (r.id)}
+									<option value={r.id}>{r.title} · {r.upc}</option>
+								{/each}
 							</select>
 						</label>
-					{/if}
-					<label>Amount <input bind:value={entry.amount} class="mono" required /></label>
-					<label>
-						Currency <input bind:value={entry.currency} class="mono" maxlength="3" required />
-					</label>
-					<label>Date <input bind:value={entry.date} placeholder="DD-MM-YYYY" required /></label>
-					<label class="wide">Note <input bind:value={entry.note} /></label>
-					<button class="btn" type="submit">Add</button>
-				</form>
+						<label>Amount <input bind:value={entry.amount} class="mono" required /></label>
+						<label>
+							Currency <input bind:value={entry.currency} class="mono" maxlength="3" required />
+						</label>
+						<label>Date <input bind:value={entry.date} placeholder="DD-MM-YYYY" required /></label>
+						<label class="wide">Note <input bind:value={entry.note} /></label>
+						<button class="btn" type="submit">Add</button>
+					</form>
+				{:else}
+					<p>
+						Recoupment is off. A local administrator can enable it separately for each validated
+						label.
+					</p>
+				{/if}
 				<h4>Ledger</h4>
 				<table>
 					<tbody>

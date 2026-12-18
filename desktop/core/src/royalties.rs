@@ -233,9 +233,17 @@ pub fn parse_typed_amount(raw: &str) -> std::result::Result<i64, String> {
     }
 }
 
-/// "1.234,56 EUR": two decimals, European separators, rounded half away from zero.
+/// "1.234,56 EUR": two decimals, European separators, rounded to nearest cent, ties to even.
 pub fn format_money(micros: i64, currency: &str) -> String {
-    let cents = (micros.unsigned_abs() + 5_000) / 10_000;
+    display_money(micros, currency, true)
+}
+
+fn display_money(micros: i64, currency: &str, ties_even: bool) -> String {
+    let magnitude = micros.unsigned_abs();
+    let cents = magnitude / 10_000;
+    let remainder = magnitude % 10_000;
+    let cents = cents
+        + u64::from(remainder > 5_000 || (remainder == 5_000 && (!ties_even || cents % 2 == 1)));
     let whole = cents / 100;
     let mut digits = whole.to_string();
     let mut grouped = String::new();
@@ -1036,8 +1044,80 @@ pub struct Entry {
     pub statement_id: Option<String>,
 }
 
-/// Record an advance or a recoupable expense charged to a payee, or a manual adjustment.
-/// `amount` is typed as a positive sum; advances and expenses are owed by the payee.
+/// Provisioned locally per label after validation, like contract owner grants.
+pub fn recoupment_releases(cat: &Catalogue) -> Result<Vec<String>> {
+    let mut stmt = cat
+        .conn()
+        .prepare("SELECT id FROM releases JOIN recoupment_labels USING(label_id) ORDER BY id")?;
+    Ok(stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn require_recoupment(cat: &Catalogue, release: &str) -> Result<()> {
+    if !cat.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM releases JOIN recoupment_labels USING(label_id) WHERE id=?)",
+        [release],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error::Invalid("Recoupment is off for this label.".into()));
+    }
+    Ok(())
+}
+
+// The ledger still has one balance per payee and currency. Never let that
+// balance act as authority to pool releases, manual shares or adjustments.
+fn check_scope(
+    cat: &Catalogue,
+    payee: &str,
+    currency: &str,
+    end: &str,
+    opening: i64,
+    attributed: &BTreeMap<String, String>,
+) -> Result<()> {
+    let bad = || {
+        Error::Invalid("Cannot close this balance without verified signed scope and attribution. Issue an advance separately before linking its signed terms.".into())
+    };
+    let mut stmt = cat.conn().prepare(
+        "SELECT id,release_id,kind,statement_id IS NULL FROM ledger
+         WHERE payee_id=? AND currency=? AND (statement_id IS NOT NULL OR on_date<=?)
+         AND (statement_id IS NULL OR kind IN ('advance','expense'))",
+    )?;
+    let mut rows = stmt.query(params![payee, currency, end])?;
+    let mut advance = None;
+    let mut earnings = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let release: Option<String> = row.get(1)?;
+        match row.get::<_, String>(2)?.as_str() {
+            "advance" => {
+                let release = release.ok_or_else(bad)?;
+                require_recoupment(cat, &release)?;
+                let pending: bool = row.get(3)?;
+                if advance.is_some() || (pending && opening != 0) {
+                    return Err(bad());
+                }
+                advance = Some((id, release, pending));
+            }
+            "royalty" => earnings.push((id, release)),
+            "payment" => (),
+            _ => return Err(bad()),
+        }
+    }
+    if let Some((entry, release, pending)) = advance {
+        if !pending {
+            approval::check_carry(cat, &release, payee, currency, &entry)?;
+        }
+        for (id, source) in earnings {
+            if pending || source.as_ref() != Some(&release) || attributed.get(&id) != Some(&entry) {
+                return Err(bad());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Issue an isolated release advance before reviewing its signed terms.
 #[allow(clippy::too_many_arguments)]
 pub fn add_entry(
     cat: &Catalogue,
@@ -1049,10 +1129,17 @@ pub fn add_entry(
     on_date: &str,
     note: Option<&str>,
 ) -> Result<String> {
+    let tx = cat.conn().unchecked_transaction()?;
     payee(cat, payee_id)?;
-    if let Some(r) = release_id {
-        cat.release(r)?;
+    if kind != "advance" {
+        return Err(Error::Invalid(
+            "Expenses and adjustments require verified attribution.".into(),
+        ));
     }
+    require_recoupment(
+        cat,
+        release_id.ok_or_else(|| Error::Invalid("Choose a release.".into()))?,
+    )?;
     let currency = currency.trim().to_uppercase();
     if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_alphabetic()) {
         return Err(Error::Invalid(
@@ -1061,22 +1148,10 @@ pub fn add_entry(
     }
     valid_date(on_date).ok_or_else(|| Error::Invalid("date: DD-MM-YYYY".into()))?;
     let value = parse_typed_amount(amount).map_err(|e| Error::Invalid(format!("amount: {e}")))?;
-    let signed = match kind {
-        "advance" | "expense" => {
-            if value <= 0 {
-                return Err(Error::Invalid(
-                    "enter the advance or expense as a positive amount".into(),
-                ));
-            }
-            -value
-        }
-        "adjustment" => value,
-        _ => {
-            return Err(Error::Invalid(
-                "entry: advance, expense or adjustment".into(),
-            ));
-        }
-    };
+    if value <= 0 {
+        return Err(Error::Invalid("Enter a positive advance.".into()));
+    }
+    let signed = -value;
     let id = new_id();
     cat.conn().execute(
         "INSERT INTO ledger (id, payee_id, release_id, kind, amount_micros, currency, note, on_date, at, author)
@@ -1084,6 +1159,7 @@ pub fn add_entry(
         params![id, payee_id, release_id, kind, signed, currency, note.map(str::trim).filter(|n| !n.is_empty()), on_date, now(), cat.author()],
     )?;
     cat.log("ledger", &id, "insert", Some(kind))?;
+    tx.commit()?;
     Ok(id)
 }
 
@@ -1140,6 +1216,8 @@ pub struct Statement {
     pub paid_micros: i64,
     pub closing_micros: i64,
     pub issued_at: String,
+    pub ties_even: bool,
+    pub totals: [String; 5],
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1258,6 +1336,7 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
             result.unmatched_micros.insert(currency, net);
         }
     }
+    let mut attributed = BTreeMap::new();
     let mut touched: BTreeSet<(String, String)> = BTreeSet::new();
     for ((release, currency), stores) in &income {
         fn total(mut values: impl Iterator<Item = i64>) -> Result<i64> {
@@ -1285,6 +1364,7 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
             .collect();
         for approval::Allocation {
             split: s,
+            advance_entry,
             terms,
             reports,
         } in allocations
@@ -1308,6 +1388,9 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
             }
             paid_out = total([paid_out, amount].into_iter())?;
             let ledger_id = new_id();
+            if let Some(entry) = advance_entry {
+                attributed.insert(ledger_id.clone(), entry);
+            }
             tx.execute(
                 "INSERT INTO ledger (id, payee_id, release_id, kind, amount_micros, currency, note, on_date, at, author, approved_terms)
                  VALUES (?1, ?2, ?3, 'royalty', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -1353,6 +1436,7 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
             )
             .optional()?
             .unwrap_or(0);
+        check_scope(cat, &payee_id, &currency, period_end, opening, &attributed)?;
         let sum = |kinds: &str| -> rusqlite::Result<i64> {
             tx.query_row(
                 &format!(
@@ -1373,8 +1457,8 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
         let id = new_id();
         tx.execute(
             "INSERT INTO statements (id, royalty_period_id, payee_id, currency, opening_micros, earned_micros,
-               charged_micros, paid_micros, closing_micros, issued_at, author)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+               charged_micros, paid_micros, closing_micros, issued_at, author,ties_even)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,1)",
             params![id, period_id, payee_id, currency, opening, earned, charged, paid, closing, at, cat.author()],
         )?;
         tx.execute(
@@ -1391,7 +1475,7 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
 pub fn statements(cat: &Catalogue, payee_id: Option<&str>) -> Result<Vec<Statement>> {
     let mut stmt = cat.conn().prepare(
         "SELECT s.id, p.period_start, p.period_end, s.payee_id, y.name, s.currency, s.opening_micros,
-                s.earned_micros, s.charged_micros, s.paid_micros, s.closing_micros, s.issued_at
+                s.earned_micros, s.charged_micros, s.paid_micros, s.closing_micros, s.issued_at,s.ties_even
          FROM statements s JOIN statement_periods p ON p.id = s.royalty_period_id JOIN payees y ON y.id = s.payee_id
          WHERE ?1 IS NULL OR s.payee_id = ?1
          ORDER BY p.period_end DESC, y.name",
@@ -1411,6 +1495,13 @@ pub fn statements(cat: &Catalogue, payee_id: Option<&str>) -> Result<Vec<Stateme
                 paid_micros: r.get(9)?,
                 closing_micros: r.get(10)?,
                 issued_at: r.get(11)?,
+                ties_even: r.get(12)?,
+                totals: {
+                    let currency: String = r.get(5)?;
+                    let even: bool = r.get(12)?;
+                    [r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?]
+                        .map(|n| display_money(n, &currency, even))
+                },
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -1557,7 +1648,7 @@ pub fn statement_pdf(cat: &Catalogue, statement_id: &str) -> Result<Vec<u8>> {
     );
     d.space(8.0);
     d.rule();
-    let money = |m: i64| format_money(m, &st.currency);
+    let money = |m: i64| display_money(m, &st.currency, st.ties_even);
     let cols = [(0.0, Align::Left), (483.0, Align::Right)];
     for (label, value) in [
         ("Opening balance", st.opening_micros),
@@ -1976,7 +2067,7 @@ mod tests {
         assert!(parse_typed_amount("1.234").is_err(), "ambiguous");
         assert_eq!(sniff_delimiter("Store,\"Net | EUR | paid\",UPC\n"), b',');
         assert_eq!(sniff_delimiter("a;b;c\n"), b';');
-        assert_eq!(format_money(1_234_565_000, "EUR"), "1.234,57 EUR");
+        assert_eq!(format_money(1_234_565_000, "EUR"), "1.234,56 EUR");
         assert_eq!(format_money(-4_322, "EUR"), "0,00 EUR");
         assert_eq!(format_money(-250_000_000, "USD"), "-250,00 USD");
         assert_eq!(share(1_000_001, 500_000), 500_000);

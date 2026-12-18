@@ -43,6 +43,7 @@ pub struct Overview {
     reports: Vec<r::ReportRow>,
     statements: Vec<r::Statement>,
     payouts: Vec<r::PayoutRun>,
+    recoupment_releases: Vec<String>,
 }
 
 #[tauri::command]
@@ -53,6 +54,7 @@ pub async fn royalty_overview(state: tauri::State<'_, AppState>) -> CmdResult<Ov
             reports: r::reports(c)?,
             statements: r::statements(c, None)?,
             payouts: r::payout_runs(c)?,
+            recoupment_releases: r::recoupment_releases(c)?,
         })
     })
 }

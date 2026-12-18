@@ -162,6 +162,15 @@ CREATE INDEX changes_row_idx ON changes(table_name, row_id);
 "#,
     crate::contracts::sheets::MIGRATION,
     crate::contracts::sheets::CONFIRMATION,
+    r#"
+CREATE TABLE recoupment_labels (
+    label_id TEXT PRIMARY KEY REFERENCES labels(id)
+) STRICT;
+ALTER TABLE statements ADD COLUMN ties_even INTEGER NOT NULL DEFAULT 0;
+-- Clients unaware of the scope checks cannot issue new statements.
+CREATE TRIGGER require_statement_policy BEFORE INSERT ON statements WHEN NEW.ties_even != 1
+BEGIN SELECT RAISE(ABORT, 'Update LabelKit before closing statements'); END;
+"#,
 ];
 
 /// Release fields the app may edit, with how each one is stored.
@@ -1398,12 +1407,12 @@ mod tests {
         ).unwrap();
         old.conn.execute_batch("INSERT INTO royalty_periods VALUES ('period','2026-01-01','2026-01-31','then','device')").unwrap();
         old.conn.execute(
-            "INSERT INTO statements VALUES ('existing','period',?,'EUR',0,0,123456,0,123456,'then','device')",
+            "INSERT INTO statements VALUES ('existing','period',?,'EUR',0,0,125000,0,125000,'then','device')",
             [&payee],
         ).unwrap();
         old.conn.execute(
             "INSERT INTO ledger (id,payee_id,statement_id,kind,amount_micros,currency,on_date,at,author)
-             VALUES ('entry',?,'existing','adjustment',123456,'EUR','2026-01-01','then','device')",
+             VALUES ('entry',?,'existing','adjustment',125000,'EUR','2026-01-01','then','device')",
             [&payee],
         ).unwrap();
         let splits = crate::royalties::splits(&old, &release).unwrap();
@@ -1416,10 +1425,16 @@ mod tests {
         let prior = crate::royalties::statements(&reopened, Some(&payee)).unwrap();
         assert_eq!(prior.len(), 1);
         assert_eq!(prior[0].period_end, "2026-01-31");
-        assert_eq!(prior[0].closing_micros, 123456);
+        assert_eq!(prior[0].closing_micros, 125000);
+        assert_eq!(prior[0].totals[4], "0,13 EUR");
+        assert!(
+            crate::royalties::recoupment_releases(&reopened)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             crate::royalties::balances(&reopened, &payee).unwrap()["EUR"],
-            123456
+            125000
         );
         assert!(
             reopened
