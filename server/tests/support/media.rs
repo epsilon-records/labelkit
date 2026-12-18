@@ -108,6 +108,20 @@ pub(super) fn exercise(
         q.submit(claim, &fake.partner, at(0)),
         Err(StorageError::Catalogue)
     ));
+    let claim = q.claim(at(10), LEASE).unwrap().unwrap();
+    let clock = || {
+        if fake.staged.borrow().is_empty() {
+            at(10)
+        } else {
+            at(20)
+        }
+    };
+    assert!(matches!(
+        q.submit_test_media(claim, &fake, clock),
+        Err(StorageError::Stale)
+    ));
+    assert!(fake.partner.sent.borrow().is_empty());
+    assert_eq!(q.job(id).unwrap().attempts, 0);
     for fault in [
         Fault::Missing,
         Fault::Truncated,
@@ -115,8 +129,8 @@ pub(super) fn exercise(
         Fault::Replace,
     ] {
         fake.fault.set(Some(fault));
-        let claim = q.claim(at(10), LEASE).unwrap().unwrap();
-        assert_eq!(q.submit_test_media(claim, &fake, at(10)).unwrap(), id);
+        let claim = q.claim(at(20), LEASE).unwrap().unwrap();
+        assert_eq!(q.submit_test_media(claim, &fake, || at(20)).unwrap(), id);
         assert!(matches!(q.job(id).unwrap().state, JobState::Rejected(_)));
         assert!(fake.partner.sent.borrow().is_empty());
         if matches!(fault, Fault::Replace) {
@@ -131,24 +145,24 @@ pub(super) fn exercise(
         id = enqueue(current, scoped(db, ORG)).unwrap();
     }
     fake.fault.set(Some(Fault::Temporary));
-    let claim = q.claim(at(10), LEASE).unwrap().unwrap();
-    q.submit_test_media(claim, &fake, at(10)).unwrap();
+    let claim = q.claim(at(20), LEASE).unwrap().unwrap();
+    q.submit_test_media(claim, &fake, || at(20)).unwrap();
     assert!(fake.partner.sent.borrow().is_empty());
-    assert!(q.claim(at(69), LEASE).unwrap().is_none());
+    assert!(q.claim(at(79), LEASE).unwrap().is_none());
     fake.fault.set(None);
     fake.partner
         .fail_next(PartnerError::Temporary("sensitive diagnostic".into()));
-    let claim = q.claim(at(70), LEASE).unwrap().unwrap();
-    assert_eq!(q.submit_test_media(claim, &fake, at(70)).unwrap(), id);
+    let claim = q.claim(at(80), LEASE).unwrap().unwrap();
+    assert_eq!(q.submit_test_media(claim, &fake, || at(80)).unwrap(), id);
     let stalled = q.job(id).unwrap();
     assert!(matches!(&stalled.state,JobState::Stalled(reason) if reason=="temporary test failure"));
     let payload = serde_json::to_string(&stalled).unwrap();
     assert!(!payload.contains("sensitive") && !payload.contains("orgs/"));
-    q.retry(id, at(71)).unwrap();
+    q.retry(id, at(81)).unwrap();
     fake.partner
         .fail_next(PartnerError::Unknown("reply lost".into()));
-    let claim = q.claim(at(71), LEASE).unwrap().unwrap();
-    q.submit_test_media(claim, &fake, at(71)).unwrap();
+    let claim = q.claim(at(81), LEASE).unwrap().unwrap();
+    q.submit_test_media(claim, &fake, || at(81)).unwrap();
     assert!(matches!(
         q.job(id).unwrap().state,
         JobState::Unconfirmed { .. }
@@ -157,7 +171,7 @@ pub(super) fn exercise(
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0], sent[1]);
     assert_eq!(sent[0].tenant_id, ORG);
-    assert_eq!(sent[0].version, 3);
+    assert_eq!(sent[0].version, 4);
     assert!(sent[0].ern_xml.contains("Edited"));
     assert!(q.retry(id, at(9999)).is_err());
     assert!(q.claim(at(9999), LEASE).unwrap().is_none());

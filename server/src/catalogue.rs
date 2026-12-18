@@ -61,6 +61,7 @@ impl DeliveryFacts {
 
 #[derive(PartialEq)]
 struct Approval {
+    actor: String,
     version: u32,
     source: Value,
     facts: DeliveryFacts,
@@ -110,13 +111,14 @@ impl CatalogueDraft {
         let release: String = row.try_get(2)?;
         let latest = tx
             .query_opt(
-                "SELECT version, source, facts FROM delivery.versions
+                "SELECT version, source, facts, approved_by::text FROM delivery.versions
              WHERE tenant=$1::text::uuid AND release=$2::text::uuid
              ORDER BY version DESC LIMIT 1",
                 &[&tenant, &release],
             )?
             .map(|r| -> Result<_, StorageError> {
                 Ok(Approval {
+                    actor: r.try_get(3)?,
                     version: u32::try_from(r.try_get::<_, i64>(0)?)
                         .map_err(|_| StorageError::Catalogue)?,
                     source: r.try_get::<_, Json<Value>>(1)?.0,
@@ -145,6 +147,7 @@ impl CatalogueDraft {
         }
         facts.complete(self.source.clone(), &self.tenant)?;
         if let Some(a) = &self.latest
+            && a.actor == self.actor
             && a.source == self.source
             && &a.facts == facts
         {

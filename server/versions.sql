@@ -35,8 +35,8 @@ CREATE TABLE test_media.selections (
     size_bytes bigint,
     sha256 text,
     UNIQUE NULLS NOT DISTINCT (tenant, release, recording),
-    FOREIGN KEY (tenant, release) REFERENCES public.releases (org_id, id),
-    FOREIGN KEY (tenant, recording) REFERENCES public.recordings (org_id, id),
+    FOREIGN KEY (tenant, release) REFERENCES public.releases (org_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant, recording) REFERENCES public.recordings (org_id, id) ON DELETE CASCADE,
     CHECK ((recording IS NOT NULL AND format='wav' AND size_bytes IS NULL AND sha256 IS NULL)
         OR (recording IS NULL AND format IN ('jpg','png') AND size_bytes IS NOT NULL
             AND size_bytes BETWEEN 1 AND 50000000 AND sha256 IS NOT NULL AND sha256 ~ '^[0-9a-f]{64}$'))

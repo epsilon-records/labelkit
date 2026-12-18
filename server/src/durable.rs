@@ -288,19 +288,20 @@ impl DurableQueue {
         partner: &impl PartnerClient,
         now: SystemTime,
     ) -> Result<JobId, StorageError> {
-        self.send_claim(claim, partner, now, None)
+        self.send_claim(claim, partner, || now, None)
     }
 
     /// Stage only immutable, verified bytes. A reclaimed lease can repeat
     /// staging but only the winning claim can cross the submit boundary.
+    /// Supply a trusted clock, sampled again after staging and lock waits.
     pub fn submit_test_media(
         &mut self,
         claim: Claim,
         fake: &impl TestStorage,
-        now: SystemTime,
+        clock: impl Fn() -> SystemTime,
     ) -> Result<JobId, StorageError> {
         let job = self.job(claim.id)?;
-        Self::check_claim(&job, &claim, now)?;
+        Self::check_claim(&job, &claim, clock())?;
         let submission = job.submission();
         if submission.assets.is_empty() {
             return Err(StorageError::Catalogue);
@@ -315,7 +316,7 @@ impl DurableQueue {
             Err(StorageError::Catalogue | StorageError::Metadata(_)) => Err(TransferError::Invalid),
             Err(error) => return Err(error),
         };
-        self.send_claim(claim, fake, now, Some((submission, staged)))
+        self.send_claim(claim, fake, clock, Some((submission, staged)))
     }
 
     fn check_claim(job: &Job, claim: &Claim, now: SystemTime) -> Result<(), StorageError> {
@@ -331,7 +332,7 @@ impl DurableQueue {
         &mut self,
         claim: Claim,
         partner: &impl PartnerClient,
-        now: SystemTime,
+        clock: impl Fn() -> SystemTime,
         prepared: Option<(&Submission, Result<(), TransferError>)>,
     ) -> Result<JobId, StorageError> {
         let Claim { id, token } = claim;
@@ -343,7 +344,7 @@ impl DurableQueue {
             Self::lock_release(&mut tx, &submission.tenant_id, &submission.release_id)?;
         }
         let mut job = locked_job(&mut tx, &tenant, id)?;
-        Self::check_claim(&job, &claim, now)?;
+        Self::check_claim(&job, &claim, clock())?;
         let submission = job.submission().clone();
         job.attempts += 1;
         if let Some((expected, staged)) = prepared {
@@ -366,7 +367,7 @@ impl DurableQueue {
                 },
             };
             if let Some(error) = failure {
-                job.finish(Err(error), now, policy, token);
+                job.finish(Err(error), clock(), policy, token);
                 save(&mut tx, &job)?;
                 tx.commit()?;
                 return Ok(id);
@@ -374,6 +375,7 @@ impl DurableQueue {
         } else if !submission.assets.is_empty() {
             return Err(StorageError::Catalogue);
         }
+        Self::check_claim(&job, &claim, clock())?;
         job.state = JobState::Unconfirmed { token };
         save(&mut tx, &job)?;
         tx.commit()?;
@@ -387,7 +389,7 @@ impl DurableQueue {
             if job.state != (JobState::Unconfirmed { token }) {
                 return Err(StorageError::Stale);
             }
-            job.finish(result, now, policy, token);
+            job.finish(result, clock(), policy, token);
             Ok(id)
         })
     }
