@@ -323,7 +323,8 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
         Err(StorageError::Catalogue)
     ));
     media::restore_cover(&mut admin);
-    let edited = CatalogueDraft::select(&mut second_owner(&mut db), RELEASE,&media::choices(true)).unwrap();
+    let edited =
+        CatalogueDraft::select(&mut second_owner(&mut db), RELEASE, &media::choices(true)).unwrap();
     assert_eq!(edited.approve(second_owner(&mut db), &facts).unwrap(), 3);
     // Identical facts, different authority. The worker must check the new
     // approval, even after the previous owner has lost access.

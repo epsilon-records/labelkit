@@ -81,7 +81,11 @@ impl TestStorage for Fake {
         match self.fault.get() {
             Some(Fault::Missing) => Err(TransferError::Invalid),
             Some(Fault::Truncated) => Ok(PNG[1..].into()),
-            Some(Fault::Corrupt) => Ok(vec![0; PNG.len()].into()),
+            Some(Fault::Corrupt) => {
+                let mut changed = PNG.to_vec();
+                changed[16] ^= 1;
+                Ok(changed.into())
+            }
             _ => Ok(PNG.into()),
         }
     }
