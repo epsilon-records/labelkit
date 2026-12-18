@@ -223,7 +223,11 @@ export type ReportMapping = {
 	decimal: '.' | ',';
 };
 export type Payee = { id: string; name: string; email: string | null; iban: string | null };
-export type SeparateBalance = { name: string; totals: [string, string, string] };
+export type SeparateBalance = {
+	original_draft: string;
+	name: string;
+	totals: [string, string, string];
+};
 export type PayeeSummary = {
 	separate: SeparateBalance[];
 	payee: Payee;

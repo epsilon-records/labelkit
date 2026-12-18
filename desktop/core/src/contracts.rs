@@ -1172,7 +1172,18 @@ mod tests {
             ),
             (20_005_000, -5_000, 20_000_000)
         );
+        assert_eq!(
+            mar.separate[0].original_draft,
+            feb.separate[0].original_draft
+        );
+        c.conn()
+            .execute("DELETE FROM recoupment_labels", [])
+            .unwrap();
         assert_eq!(pdf_text(&c, &feb.id), feb_pdf);
+        assert_eq!(ro::statements(&c, Some(&p)).unwrap()[1], feb);
+        c.conn()
+            .execute("INSERT INTO recoupment_labels VALUES (?)", [&l])
+            .unwrap();
         assert!(
             c.conn()
                 .execute(

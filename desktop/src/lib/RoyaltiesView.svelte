@@ -394,7 +394,7 @@
 								<button class="btn small" type="button" onclick={() => savePdf(s)}>PDF…</button>
 							</td>
 						</tr>
-						{#each s.separate as scope}
+						{#each s.separate as scope (scope.original_draft)}
 							<tr>
 								<td class="mono">{euDate(s.period_end)}</td>
 								<td>{s.payee} · {scope.name}</td>
@@ -495,7 +495,7 @@
 								{Object.entries(p.balances)
 									.map(([c, m]) => money(m, c))
 									.join(', ') || '—'}
-								{#each p.separate as scope}
+								{#each p.separate as scope (scope.original_draft)}
 									<br />{scope.name} · {scope.totals[2]}
 								{/each}
 							</span>

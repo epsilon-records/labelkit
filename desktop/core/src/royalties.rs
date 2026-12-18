@@ -1225,6 +1225,7 @@ pub fn entries(cat: &Catalogue, payee_id: &str) -> Result<Vec<Entry>> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeparateBalance {
+    pub original_draft: String,
     pub name: String,
     pub currency: String,
     pub opening_micros: i64,
@@ -1244,7 +1245,7 @@ fn separate_balances(
         "SELECT min(x.scope_name),l.currency,
          sum(CASE WHEN l.statement_id=?2 THEN 0 ELSE l.amount_micros END),
          sum(CASE WHEN l.statement_id=?2 THEN l.amount_micros ELSE 0 END),
-         sum(l.amount_micros)
+         sum(l.amount_micros),x.original_draft
          FROM separate_royalties x JOIN ledger l ON l.id=x.ledger_id
          JOIN statements s ON s.id=l.statement_id JOIN scoped_periods p ON p.id=s.royalty_period_id
          WHERE l.payee_id=?1 AND (?2 IS NULL OR EXISTS(
@@ -1261,6 +1262,7 @@ fn separate_balances(
             let totals =
                 [opening_micros, earned_micros, closing_micros].map(|v| format_money(v, &currency));
             Ok(SeparateBalance {
+                original_draft: row.get(5)?,
                 name: row.get(0)?,
                 currency,
                 opening_micros,
