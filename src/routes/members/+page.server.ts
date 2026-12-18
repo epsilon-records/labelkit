@@ -91,7 +91,7 @@ export const actions: Actions = {
 				});
 			}
 
-			// Bound the entire account scan and invite, including the Send Email hook.
+			// Bound the Auth invite, including the Send Email hook.
 			const signal = limits ? AbortSignal.timeout(10_000) : undefined;
 			const admin = authAdmin(signal);
 			if (!admin) {
@@ -103,9 +103,16 @@ export const actions: Actions = {
 				});
 			}
 
+			const lookup = locals.findInviteAccount;
+			if (!lookup) error(403, 'Only an owner of this label can invite members.');
 			let invited;
 			try {
-				invited = await admin.invite(parsed.data.email, m.orgName, m.orgId);
+				invited = await admin.invite(parsed.data.email, m.orgName, m.orgId, async (email) => {
+					signal?.throwIfAborted();
+					const id = await lookup(email);
+					signal?.throwIfAborted();
+					return id;
+				});
 			} catch (e) {
 				if (signal?.aborted) {
 					return fail(503, {
