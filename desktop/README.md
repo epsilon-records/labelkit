@@ -44,6 +44,41 @@ Migration grants nobody access. Remove the pair to revoke access on subsequent c
 The app never derives ownership from a name or from opening a release. Protect the SQLite
 file with OS permissions. Anyone with direct file access can bypass application controls.
 
+### Signing a split sheet on trusted Wi-Fi
+
+On the release, choose **Review split sheet** under royalty splits. Check the manual
+shares and label remainder (integer parts per million, totalling 100%). Select the
+Mac’s private Wi-Fi address and open one named invitation at a time. Only this last
+step starts a listener. Allow local network access if macOS asks. On the same subnet,
+scan the QR code, check all shares and the sheet digest against the Mac, type the
+invited name exactly, check agreement and choose **Sign split sheet**.
+
+The phone submission stops the listener and stays in memory. The owner must see the
+signer in person, compare the eight-character code and exact terms on both devices,
+tick the verification box and choose **Confirm and save signature**. Reject any
+mismatch. Check signature history on the Mac before inviting the next person.
+The phone cannot confirm the outcome after the listener closes.
+
+The invitation uses a random port and 256-bit bearer secret. Rejection, replacement,
+sheet or window close, five minutes from opening or 15 seconds without the owner
+view’s heartbeat discard a pending submission. Review, submission and confirmation
+recheck local owner access and current terms. Changes to manual shares require a
+fresh invitation, even after restoring the percentages. Receipts retain the exact
+sheet, consent, SHA-256, declared name, owner account, code and Mac submission and
+confirmation times in SQLite alongside a change log entry. These signatures never
+approve contract terms or change payouts.
+
+Use only a private network you trust. The app binds to the selected private IPv4
+address and accepts private peers on its subnet. This cannot prove a shared SSID or
+physical presence. Ethernet can also appear in the address list. Avoid forwarding,
+proxies and bridged networks. Guest isolation and firewalls may block access.
+The phone page has no external assets. HTTP is unencrypted and unauthenticated.
+Anyone who sees the QR can read the shares and submit a name. An interceptor could
+alter the phone display or relay a matching code. The comparison code identifies a
+submission and cannot prove identity or secure the channel. Names are self-declared,
+the Mac supplies the clock and local database integrity is trusted. Closing cannot
+erase copies already seen.
+
 ### Granting and revoking local access
 
 Only the trusted catalogue administrator should perform these steps. Confirm the

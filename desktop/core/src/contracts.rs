@@ -1,5 +1,6 @@
 //! Release drafts, in-person signing and independent owner approval of royalty terms.
 pub mod approval;
+pub mod sheets;
 pub mod signing;
 use crate::{Catalogue, Error, Result, db};
 use rusqlite::params;

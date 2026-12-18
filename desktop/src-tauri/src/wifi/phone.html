@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width,initial-scale=1" />
+	<title>Review split sheet · LabelKit</title>
+	<style>
+		body {
+			font: 17px/1.5 system-ui;
+			color: #172923;
+			background: #f8faf6;
+			margin: auto;
+			padding: 1.2rem;
+			max-width: 32rem;
+			overflow-wrap: anywhere;
+		}
+		h1 {
+			line-height: 1.15;
+			font-size: 1.7rem;
+			margin: 0.5rem 0;
+		}
+		small {
+			color: #425a52;
+		}
+		dl {
+			display: grid;
+			grid-template-columns: 1fr auto;
+			gap: 0.7rem;
+			border-block: 1px solid #becdc3;
+			padding-block: 1rem;
+		}
+		dd {
+			font-variant-numeric: tabular-nums;
+			margin-left: 1rem;
+		}
+		input,
+		button {
+			font: inherit;
+			padding: 0.7rem;
+		}
+		input[type='text'],
+		button {
+			width: 100%;
+			box-sizing: border-box;
+			border-radius: 0.4rem;
+			border: 1px solid #486459;
+		}
+		input[type='checkbox'] {
+			width: 1.25rem;
+			height: 1.25rem;
+			vertical-align: middle;
+		}
+		button {
+			background: #14593e;
+			color: white;
+			font-weight: 600;
+		}
+		button:disabled {
+			opacity: 0.55;
+		}
+	</style>
+	<small>LabelKit · Local split sheet</small>
+	<p role="status" id="status">Opening invitation…</p>
+	<main hidden>
+		<h1></h1>
+		<div id="release"></div>
+		<dl></dl>
+		<details>
+			<summary>Sheet SHA-256</summary>
+			<small id="digest"></small>
+		</details>
+		<p>
+			HTTP is unencrypted. Your name is self-declared. After signing, show your code and these terms
+			to the owner in person. Only the owner can save your signature on this Mac.
+		</p>
+		<form>
+			<label
+				>Type the invited name exactly<br /><strong id="payee"></strong>
+				<input required type="text" autocomplete="off" id="signer"
+			/></label>
+			<p>
+				<label><input required type="checkbox" id="consent" /> <span></span></label>
+			</p>
+			<button disabled>Sign split sheet</button>
+		</form>
+	</main>
+	<script>
+		const $ = (s) => document.querySelector(s);
+		const token = location.hash.slice(1);
+		history.replaceState(null, '', '/');
+		const message = (text) => ($('#status').textContent = text);
+		async function send(data) {
+			const response = await fetch('/', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ token, ...data })
+			});
+			if (!response.ok) throw Error();
+			return response.json();
+		}
+		function row(name, ppm) {
+			for (const [tag, text] of [
+				['dt', name],
+				['dd', String(ppm / 10000).replace('.', ',') + '%']
+			]) {
+				const el = document.createElement(tag);
+				el.textContent = text;
+				$('dl').append(el);
+			}
+		}
+		send({ action: 'Review' })
+			.then(({ sheet, digest, payee }) => {
+				$('h1').textContent = sheet.title;
+				$('#release').textContent = sheet.label + ' · UPC ' + sheet.upc;
+				for (const share of sheet.shares) row(share.payee, share.share_ppm);
+				row('Label remainder', sheet.remainder);
+				row('Total', 1000000);
+				$('#digest').textContent = digest;
+				$('#payee').textContent = payee;
+				$('span').textContent = sheet.consent;
+				message('Review all shares before signing.');
+				$('main').hidden = false;
+				$('form').oninput = () => {
+					$('button').disabled = !$('#consent').checked || $('#signer').value !== payee;
+				};
+				$('form').onsubmit = async (event) => {
+					event.preventDefault();
+					if ($('button').disabled) return;
+					$('form').hidden = true;
+					message('Submitting for owner confirmation…');
+					try {
+						const { code } = await send({
+							action: 'Sign',
+							digest,
+							name: $('#signer').value,
+							consent: $('#consent').checked
+						});
+						message(
+							'Pending owner confirmation · ' +
+								code +
+								' · Compare this code and the shares in person. Check the Mac for the final receipt.'
+						);
+					} catch {
+						message('Signature unconfirmed. Check with the owner before trying again.');
+					}
+					window.scrollTo(0, 0);
+				};
+			})
+			.catch(() => message('Invitation unavailable. Ask the owner for a new code.'));
+	</script>
+</html>

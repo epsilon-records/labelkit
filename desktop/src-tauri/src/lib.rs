@@ -16,6 +16,7 @@ mod contracts;
 mod promote;
 mod royalties_cmds;
 mod uploads;
+mod wifi;
 use royalties_cmds::*;
 
 pub(crate) struct AppState {
@@ -353,6 +354,15 @@ async fn export_ern(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(wifi::Invitations::default())
+        .on_window_event(|window, event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+            ) {
+                window.state::<wifi::Invitations>().clear();
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -411,6 +421,11 @@ pub fn run() {
             export_ern,
             royalty_overview,
             contracts::contract_history,
+            wifi::sheet_view,
+            wifi::sheet_open,
+            wifi::sheet_close,
+            wifi::sheet_confirm,
+            wifi::sheet_ping,
             contracts::contract_preview,
             contracts::contract_save,
             contracts::approval_history,
