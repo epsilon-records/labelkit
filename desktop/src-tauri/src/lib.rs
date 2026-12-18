@@ -12,6 +12,7 @@ use serde::Serialize;
 use tauri::Manager;
 
 mod auth;
+mod contracts;
 mod promote;
 mod royalties_cmds;
 mod uploads;
@@ -405,6 +406,9 @@ pub fn run() {
             import_cancel,
             export_ern,
             royalty_overview,
+            contracts::contract_history,
+            contracts::contract_preview,
+            contracts::contract_save,
             report_preview,
             report_import,
             report_remove,

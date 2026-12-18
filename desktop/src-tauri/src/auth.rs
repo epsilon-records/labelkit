@@ -337,6 +337,20 @@ pub(crate) async fn session() -> Result<Session, String> {
         .ok_or_else(|| "Sign in to LabelKit again.".to_string())
 }
 
+/// Serialize local owner operations with sign-out. Never refresh over the network here.
+pub(crate) async fn with_local_user<T>(f: impl FnOnce(&str) -> CmdResult<T>) -> CmdResult<T> {
+    let _guard = SESSION_LOCK.lock().await;
+    f(&local_user(&Keychain, now())?)
+}
+
+fn local_user(store: &impl Store, at: u64) -> CmdResult<String> {
+    store
+        .load()
+        .filter(|s| s.expires_at > at && !s.user_id.trim().is_empty())
+        .map(|s| s.user_id)
+        .ok_or_else(|| "Sign in again to open contract drafts.".to_string())
+}
+
 // ---- commands
 
 #[tauri::command]
@@ -416,6 +430,23 @@ mod tests {
             refresh_token: "r".into(),
             expires_at,
         }
+    }
+
+    #[test]
+    fn local_drafts_require_a_current_identified_session() {
+        let store = Mem::default();
+        assert!(local_user(&store, 100).is_err());
+        store.save(&session(101)).unwrap();
+        assert_eq!(local_user(&store, 100).unwrap(), "u1");
+        assert!(local_user(&store, 101).is_err());
+        assert!(local_user(&store, 102).is_err());
+        store
+            .save(&Session {
+                user_id: String::new(),
+                ..session(110)
+            })
+            .unwrap();
+        assert!(local_user(&store, 100).is_err());
     }
 
     #[test]
