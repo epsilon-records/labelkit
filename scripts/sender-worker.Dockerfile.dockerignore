@@ -1,0 +1,13 @@
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!scripts/sender-service.ts
+!scripts/sender-schedule.ts
+!scripts/sender-worker.ts
+!src/lib/server/audiokit-credentials.ts
+!src/lib/server/domain-provider.ts
+!src/lib/server/auth-email/sender-worker.ts
+!src/lib/server/auth-email/sender-settings.ts
+!src/lib/server/auth-email/sender.ts
+!src/lib/server/auth-email/branding.ts

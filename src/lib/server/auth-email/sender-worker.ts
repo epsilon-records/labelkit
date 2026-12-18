@@ -160,7 +160,7 @@ async function processClaim(db: postgres.ISql, job: Job, { provider, ring, txt }
 // a network call. The session lock serialises orphan recovery with issuance.
 export async function runSenderWorker(db: postgres.ISql, deps: Dependencies) {
 	const [lock] = await db`select pg_try_advisory_lock(526,1) as acquired`;
-	if (!lock.acquired) return;
+	if (!lock.acquired) return false;
 	let failures = 0;
 	try {
 		const cleanup = async () => {
@@ -196,6 +196,7 @@ export async function runSenderWorker(db: postgres.ISql, deps: Dependencies) {
 		}
 		if (jobs.length) await cleanup();
 		if (failures) throw new Error('Sender worker needs reconciliation');
+		return true;
 	} finally {
 		await db`select pg_advisory_unlock(526,1)`;
 	}
