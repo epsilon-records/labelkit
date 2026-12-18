@@ -1,5 +1,10 @@
 SET LOCAL lock_timeout = '5s';
 --> statement-breakpoint
+-- Drain old RLS statements before touching api_keys. Otherwise a legacy statement can
+-- load the old predicate, wait behind our ALTER and then use that predicate after commit.
+-- Block the protected relations before planning, including reads of existing receipts.
+LOCK TABLE api_create_requests, releases, release_tracks, recordings, parties IN ACCESS EXCLUSIVE MODE;
+--> statement-breakpoint
 ALTER TABLE "api_keys" DROP CONSTRAINT "api_keys_scopes_allowed";--> statement-breakpoint
 ALTER TABLE "api_keys" ADD CONSTRAINT "api_keys_scopes_allowed" CHECK ("api_keys"."scopes" <@ ARRAY['catalog:read','catalog:write','processing:request','integration:create']::text[] AND cardinality("api_keys"."scopes") > 0) NOT VALID;
 --> statement-breakpoint

@@ -22,7 +22,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 };
 
 export const actions: Actions = {
-	create: async ({ request, locals }) => {
+	create: async ({ request, locals, setHeaders }) => {
 		const m = requireScope(locals, 'roles:manage');
 		const form = await request.formData();
 		const name = String(form.get('name') ?? '');
@@ -36,6 +36,7 @@ export const actions: Actions = {
 				createApiKey(tx, m.orgId, { name, scopes, trustedIntegration })
 			);
 			// The only time the key is ever shown.
+			setHeaders({ 'cache-control': 'private, no-store' });
 			return { created: { key: created.key, prefix: created.prefix, name: name.trim() } };
 		} catch (e) {
 			if (e instanceof ApiKeyError) return fail(e.status, { error: e.message, name });
