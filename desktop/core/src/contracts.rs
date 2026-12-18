@@ -1,5 +1,6 @@
 //! Release drafts, in-person signing and independent owner approval of royalty terms.
 pub mod approval;
+mod evidence;
 pub mod sheets;
 pub mod signing;
 use crate::{Catalogue, Error, Result, db};
@@ -771,6 +772,10 @@ mod tests {
     fn signed_terms(c: &Catalogue, l: &str, r: &str, advance: &str) -> String {
         let mut t = input();
         t.advance = advance.into();
+        sign_input(c, l, r, t)
+    }
+
+    fn sign_input(c: &Catalogue, l: &str, r: &str, t: Input) -> String {
         let digest = preview(c, "owner", l, r, t.clone()).unwrap().digest;
         save(c, "owner", l, r, t, &digest).unwrap();
         let review = signing::review(
@@ -791,7 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn approval_requires_fresh_owner_review_and_verified_zero_advance() {
+    fn approval_requires_fresh_owner_review_and_blocks_unverified_advances() {
         let (c, l, r) = fixture();
         let p = royalties::ensure_payee(&c, "Selected").unwrap();
         let mut pending = approval::Pending::default();
@@ -801,7 +806,7 @@ mod tests {
         let err = pending
             .review(&c, "owner", &l, &r, &unsupported, &p, start)
             .unwrap_err();
-        assert!(err.to_string().contains("Only zero advances"));
+        assert!(err.to_string().contains("Verify advance"));
         assert_eq!(changes, c.change_count().unwrap());
         assert!(approval::history(&c, "owner", &l, &r).unwrap().is_empty());
         assert!(royalties::splits(&c, &r).unwrap().is_empty());
@@ -1026,6 +1031,204 @@ mod tests {
         };
         let text = format!("UPC,Country,Net\n036000291452,NL,{value}\n");
         royalties::import_report(c, "Report", "report.csv", &text, day, day, &map).unwrap();
+    }
+
+    #[test]
+    fn issued_advance_requires_exact_history_and_never_charges_twice() {
+        use royalties as ro;
+        let (c, l, r) = fixture();
+        ro::set_split(&c, &r, "Selected", "50", None).unwrap();
+        let p = ro::splits(&c, &r).unwrap()[0].payee_id.clone();
+        let other = ro::ensure_payee(&c, "Other").unwrap();
+        let paid = "1.000001";
+        let d = signed_terms(&c, &l, &r, paid);
+        let entry =
+            ro::add_entry(&c, &p, Some(&r), "advance", paid, "EUR", "2026-12-01", None).unwrap();
+        let usd =
+            ro::add_entry(&c, &p, Some(&r), "advance", paid, "USD", "2026-12-01", None).unwrap();
+        let through = "2026-12-31";
+        let start = "2027-01-01";
+        sale(&c, "2026-12-02", "1");
+        ro::close_period(&c, "2026-12-01", through).unwrap();
+        let old = ro::statements(&c, None).unwrap();
+        let e = approval::Evidence {
+            entry,
+            payment_ref: "payment-record".into(),
+            history_ref: "statement-record".into(),
+            paid: paid.into(),
+            recouped: "0.5".into(),
+            remaining: "0.500001".into(),
+            through: through.into(),
+        };
+        let mut pending = approval::Pending::default();
+        let mut review = |who: &str, ev: approval::Evidence| {
+            pending
+                .review_with_evidence(&c, "owner", &l, &r, &d, who, start, Some(ev))
+                .map(|r| r.0)
+        };
+        assert!(review(&other, e.clone()).is_err());
+        for bad in [
+            approval::Evidence {
+                entry: usd,
+                ..e.clone()
+            },
+            approval::Evidence {
+                payment_ref: String::new(),
+                ..e.clone()
+            },
+            approval::Evidence {
+                history_ref: String::new(),
+                ..e.clone()
+            },
+            approval::Evidence {
+                recouped: "".into(),
+                ..e.clone()
+            },
+            approval::Evidence {
+                recouped: "0.500001".into(),
+                remaining: "0.5".into(),
+                ..e.clone()
+            },
+            approval::Evidence {
+                through: "2026-12-30".into(),
+                ..e.clone()
+            },
+            approval::Evidence {
+                paid: "1".into(),
+                ..e.clone()
+            },
+        ] {
+            assert!(review(&p, bad).is_err());
+        }
+        let token = review(&p, e.clone()).unwrap();
+        let extra = ro::add_entry(&c, &p, None, "expense", "1", "EUR", start, None).unwrap();
+        assert!(pending.approve(&c, "owner", &token, true).is_err());
+        ro::remove_entry(&c, &extra).unwrap();
+        let token = pending
+            .review_with_evidence(&c, "owner", &l, &r, &d, &p, start, Some(e.clone()))
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        assert!(pending.approve(&c, "owner", &token, true).is_err());
+        let next = signed_terms(&c, &l, &r, paid);
+        assert!(
+            pending
+                .review_with_evidence(&c, "owner", &l, &r, &next, &p, "2028-01-01", Some(e))
+                .is_err()
+        );
+        assert_eq!(ro::statements(&c, None).unwrap(), old);
+        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], -500001);
+        sale(&c, start, "1.000009");
+        ro::close_period(&c, start, "2027-01-31").unwrap();
+        let statement = ro::statements(&c, None).unwrap().remove(0);
+        assert_eq!(
+            (statement.charged_micros, statement.closing_micros),
+            (0, -376544)
+        );
+        let text = pdf_text(&c, &statement.id);
+        for value in ["1.000001", "0.500001", &d] {
+            assert!(text.contains(value), "{text}");
+        }
+        assert!(!text.contains("payment-record"));
+        sale(&c, "2027-01-02", "-0.000001");
+        ro::close_period(&c, "2027-02-01", "2027-02-28").unwrap();
+        let balances = ro::balances(&c, &p).unwrap();
+        assert_eq!((balances["EUR"], balances["USD"]), (-376545, -1000001));
+        assert!(ro::balances(&c, &other).unwrap().is_empty());
+        assert_eq!(approval::history(&c, "owner", &l, &r).unwrap().len(), 1);
+        // The live ledger and immutable owner record must still agree.
+        c.conn()
+            .execute(
+                "UPDATE ledger SET note='changed' WHERE kind='advance' AND currency='EUR'",
+                [],
+            )
+            .unwrap();
+        assert!(approval::history(&c, "owner", &l, &r).is_err());
+        assert_eq!(pdf_text(&c, &statement.id), text);
+    }
+
+    #[test]
+    fn signed_amendment_only_replaces_the_named_payee_and_interval() {
+        use royalties as ro;
+        let (c, l, r) = fixture();
+        let p = ro::ensure_payee(&c, "Selected").unwrap();
+        let other = ro::ensure_payee(&c, "Other").unwrap();
+        let mut pending = approval::Pending::default();
+        let first = signed_terms(&c, &l, &r, "0");
+        let token = pending
+            .review(&c, "owner", &l, &r, &first, &p, "2027-01-01")
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        let mut t = input();
+        t.advance = "0".into();
+        t.rate = "50".into();
+        t.term_months = 2;
+        let start = "2027-03-01";
+        t.template
+            .push_str(&format!("\nSupersedes SHA-256 {first} from {start}"));
+        let mut outside = t.clone();
+        outside.territory = "Worldwide".into();
+        let mismatched = sign_input(&c, &l, &r, outside);
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &mismatched, &p, start)
+                .is_err()
+        );
+        let mut unknown = t.clone();
+        unknown.template = unknown.template.replace(&first, &"0".repeat(64));
+        let unknown = sign_input(&c, &l, &r, unknown);
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &unknown, &p, start)
+                .is_err()
+        );
+        let mut wrong = t.clone();
+        wrong.currency = "USD".into();
+        let invalid = sign_input(&c, &l, &r, wrong);
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &invalid, &p, start)
+                .is_err()
+        );
+        let d = sign_input(&c, &l, &r, t.clone());
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &d, &other, start)
+                .is_err()
+        );
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &d, &p, "2027-03-02")
+                .is_err()
+        );
+        let token = pending
+            .review(&c, "owner", &l, &r, &d, &p, start)
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        let ambiguous = sign_input(&c, &l, &r, t);
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &ambiguous, &p, start)
+                .is_err()
+        );
+        sale(&c, start, "1");
+        ro::close_period(&c, "2027-01-01", "2027-04-30").unwrap();
+        let issued = ro::statements(&c, None).unwrap().remove(0);
+        assert_eq!(issued.earned_micros, 500000);
+        let pdf = pdf_text(&c, &issued.id);
+        assert!(pdf.contains(&d) && pdf.contains(&first) && pdf.contains("Supersedes"));
+        sale(&c, "2027-02-28", "-1");
+        sale(&c, "2027-04-30", "-2");
+        sale(&c, "2027-05-01", "3");
+        ro::close_period(&c, "2027-05-01", "2027-05-31").unwrap();
+        assert_eq!(
+            ro::balances(&c, &p).unwrap()["EUR"],
+            500000 - 1000000 + 246912
+        );
+        assert_eq!(pdf_text(&c, &issued.id), pdf);
+        assert_eq!(approval::history(&c, "owner", &l, &r).unwrap().len(), 2);
     }
 
     #[test]

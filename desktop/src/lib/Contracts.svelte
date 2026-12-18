@@ -250,7 +250,11 @@
 		}}
 	>
 		<label>
-			Supplied Markdown template<textarea rows="6" bind:value={input.template}></textarea>
+			Supplied Markdown template
+			<small>
+				For an amendment include a separate line in the signed template using the prior content hash
+				and effective date. Use the format “Supersedes SHA-256 HASH from YYYY-MM-DD”.
+			</small><textarea rows="6" bind:value={input.template}></textarea>
 		</label>
 		<small>Use plain text and #, ## or ### headings. Available fields are {fields}.</small>
 		<div class="terms">
