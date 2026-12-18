@@ -1,10 +1,20 @@
-import { count, eq } from 'drizzle-orm';
+import { readFileSync } from 'node:fs';
+import { createClient } from '@supabase/supabase-js';
+import type { Cookies } from '@sveltejs/kit';
+import { DEFAULT_BRAND } from '#lib/server/branding.js';
+import { labelSessionUser } from '#lib/server/label-host.js';
+import { count, eq, sql } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { labelHandoffs, labelSessions, memberships, orgs } from '#lib/server/db/schema.js';
 import { landOnLabel } from '#lib/server/label-landing.js';
 import { scopedTo } from '#lib/server/db/scoped.js';
 import { createTestDb } from '#lib/server/test-db.js';
-import { resolveLabelSession, sha256 } from '#lib/server/label-session.js';
+import {
+	resolveLabelSession,
+	mintHandoff,
+	exchangeHandoff,
+	sha256
+} from '#lib/server/label-session.js';
 import { GET as go } from '../../go/[host]/+server';
 import { GET as handoff } from './+server';
 
@@ -12,9 +22,12 @@ import { GET as handoff } from './+server';
 // /auth/handoff on the label's host spends it once. Single use, the 60-second expiry, the host and
 // the person are enforced by the database in label-session.ts (label-session.db.test.ts covers the
 // module); these tests go through the routes, so a route that skipped a check would fail here.
-const holder = vi.hoisted(() => ({ db: undefined as unknown }));
+type TestDb = Awaited<ReturnType<typeof createTestDb>>['db'];
+const holder = vi.hoisted((): { db?: TestDb; enabled: boolean } => ({ enabled: true }));
 vi.mock('#lib/server/db/client.js', () => ({ db: () => holder.db }));
-vi.mock('#lib/server/label-sessions-env.js', () => ({ labelSessionsEnabled: () => true }));
+vi.mock('#lib/server/label-sessions-env.js', () => ({
+	labelSessionsEnabled: () => holder.enabled
+}));
 
 const MEMBER = '00000000-0000-7000-8000-0000000000c1';
 const OTHER = '00000000-0000-7000-8000-0000000000c2';
@@ -23,7 +36,7 @@ const HOST_B = 'other.example.test';
 const T0 = new Date('2026-11-26T08:00:00Z');
 
 describe('label handoff routes (database)', () => {
-	let db: Awaited<ReturnType<typeof createTestDb>>['db'];
+	let db: TestDb;
 	let orgA: string;
 	let orgB: string;
 
@@ -98,13 +111,96 @@ describe('label handoff routes (database)', () => {
 	const sessions = async () => (await db.select({ n: count() }).from(labelSessions))[0].n;
 	const tickets = async () => (await db.select({ n: count() }).from(labelHandoffs))[0].n;
 
+	it('upgrades existing sessions and tickets with routing off and on (0056)', async () => {
+		// Isolate the pre-upgrade state in a disposable copy. 0056 adds only these
+		// three triggers and their function, so undo just those objects before seeding.
+		const { db: prior, client } = await createTestDb();
+		await client`DROP TRIGGER end_removed_member_access ON public.memberships`;
+		await client`DROP TRIGGER end_changed_member_access ON public.memberships`;
+		await client`DROP TRIGGER end_changed_label_access ON public.orgs`;
+		await client`DROP FUNCTION app.end_label_access()`;
+		const [{ id: orgId }] = await prior
+			.insert(orgs)
+			.values({ name: 'Upgrade', slug: 'upgrade', customDomain: HOST_A, domainStatus: 'active' })
+			.returning();
+		await prior
+			.insert(memberships)
+			.values({ userId: MEMBER, orgId, role: 'viewer', onboardedAt: T0 });
+		const input = { userId: MEMBER, orgId, host: HOST_A };
+		const session = await exchangeHandoff(prior, {
+			ticket: await mintHandoff(prior, input),
+			host: HOST_A
+		});
+		if (!session) throw new Error('Expected pre-upgrade session');
+		const pending = await mintHandoff(prior, input);
+		const resolve = () =>
+			resolveLabelSession(prior, { sessionId: session.sessionId, host: HOST_A });
+		const migration = readFileSync('drizzle/0056_label_session_revocation.sql', 'utf8');
+		await prior.transaction(async (tx) => {
+			for (const statement of migration.split('--> statement-breakpoint'))
+				await tx.execute(sql.raw(statement));
+		});
+		holder.db = prior;
+		try {
+			holder.enabled = false;
+			expect(await open(HOST_A, pending)).toEqual({
+				location: '/login?link=invalid',
+				cookie: undefined
+			});
+			await prior.update(orgs).set({ displayName: 'Updated' }).where(eq(orgs.id, orgId));
+			expect(await resolve()).toMatchObject({ orgId });
+			holder.enabled = true;
+			const exchanged = await open(HOST_A, pending);
+			expect(exchanged.location).toBe('/?signed-in');
+			expect((await open(HOST_A, pending)).cookie).toBeUndefined();
+			expect(await resolve()).toMatchObject({ orgId });
+			// Old app writers must still trigger revocation when routing is disabled.
+			holder.enabled = false;
+			await prior
+				.update(orgs)
+				.set({ customDomain: null, domainStatus: null })
+				.where(eq(orgs.id, orgId));
+			await prior
+				.update(orgs)
+				.set({ customDomain: HOST_A, domainStatus: 'active' })
+				.where(eq(orgs.id, orgId));
+			holder.enabled = true;
+			expect(await resolve()).toBeNull();
+			if (!exchanged.cookie) throw new Error('Missing upgraded cookie');
+			expect(
+				await resolveLabelSession(prior, { sessionId: exchanged.cookie, host: HOST_A })
+			).toBeNull();
+		} finally {
+			holder.db = db;
+			holder.enabled = true;
+		}
+	});
+
 	it('lands via the RLS-visible provisioned host only, never the requested replacement', async () => {
 		const member = { ...asMember(MEMBER, [orgA]).memberships[0], role: 'viewer' as const };
-		const locals = {
-			user: { id: MEMBER, user_metadata: { last_org_id: orgA } },
-			db: scopedTo(db, MEMBER)
-		} as App.Locals;
-		const land = () => landOnLabel(locals, { set: vi.fn() } as never, member);
+		const locals: App.Locals = {
+			user: { ...labelSessionUser(MEMBER), user_metadata: { last_org_id: orgA } },
+			db: scopedTo(db, MEMBER),
+			brand: DEFAULT_BRAND,
+			membership: member,
+			memberships: [member],
+			hitRateLimit: vi.fn(async () => 0),
+			supabase: createClient('https://auth.example.test', 'test', {
+				auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+				global: {
+					fetch: vi.fn<typeof fetch>().mockRejectedValue(new Error('Unexpected auth request'))
+				}
+			})
+		};
+		const cookies: Cookies = {
+			parse: vi.fn<Cookies['parse']>(),
+			get: vi.fn(),
+			getAll: vi.fn(() => []),
+			set: vi.fn(),
+			delete: vi.fn(),
+			serialize: vi.fn(() => '')
+		};
+		const land = () => landOnLabel(locals, cookies, member);
 		await db
 			.update(orgs)
 			.set({ domainRequested: 'pending.example.test', domainStatus: 'awaiting_dns' })

@@ -396,7 +396,17 @@ describe('scoped sign-in landing', () => {
 		}
 	);
 	it('never reads Supabase on a retired or not yet branded host', async () => {
-		await run('https://retired.example.test/releases');
+		const { ev, res, locals } = await run('https://retired.example.test/releases', {
+			'sb-x-auth-token': 'legacy',
+			'__Host-lk_label': SESSION_ID,
+			erms_org: ORG_B
+		});
+		expect(res.headers.get('location')).toBe('/login');
+		expect(locals.user).toBeNull();
+		expect(locals.memberships).toEqual([]);
+		expect(ev.cookies.getAll).not.toHaveBeenCalled();
+		expect(state.resolve).not.toHaveBeenCalled();
+		expect(state.auth.getUser).not.toHaveBeenCalled();
 		expect(state.auth.getSession).not.toHaveBeenCalled();
 	});
 	it('uses the verified user preference over a browser cookie', async () => {
@@ -446,18 +456,28 @@ describe('scoped sign-in landing', () => {
 		});
 		expect(state.auth.updateUser).toHaveBeenCalledWith({ data: { last_org_id: ORG_B } });
 	});
-	it('revokes only the label session and clears its secure cookie', async () => {
-		const ev = event('https://' + LABEL_HOST + '/logout', { '__Host-lk_label': SESSION_ID });
-		ev.request = new Request(ev.url, { method: 'POST' });
-		await expect(handle({ event: ev, resolve: logout } as never)).rejects.toMatchObject({
-			location: '/login'
-		});
-		expect(state.revoke).toHaveBeenCalledWith('owner-db', SESSION_ID);
-		expect(ev.cookies.delete).toHaveBeenCalledWith('__Host-lk_label', {
-			path: '/',
-			secure: true,
-			httpOnly: true
-		});
-		expect(state.auth.signOut).not.toHaveBeenCalled();
-	});
+	it.each([false, true])(
+		'signs out only the active session type with LABEL_SESSIONS=%s',
+		async (enabled) => {
+			state.enabled = enabled;
+			const ev = event('https://' + LABEL_HOST + '/logout', { '__Host-lk_label': SESSION_ID });
+			ev.request = new Request(ev.url, { method: 'POST' });
+			await expect(handle({ event: ev, resolve: logout } as never)).rejects.toMatchObject({
+				location: '/login'
+			});
+			if (!enabled) {
+				expect(state.auth.signOut).toHaveBeenCalledOnce();
+				expect(state.revoke).not.toHaveBeenCalled();
+				expect(ev.cookies.delete).not.toHaveBeenCalled();
+				return;
+			}
+			expect(state.revoke).toHaveBeenCalledWith('owner-db', SESSION_ID);
+			expect(ev.cookies.delete).toHaveBeenCalledWith('__Host-lk_label', {
+				path: '/',
+				secure: true,
+				httpOnly: true
+			});
+			expect(state.auth.signOut).not.toHaveBeenCalled();
+		}
+	);
 });
