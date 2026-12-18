@@ -98,6 +98,7 @@ it('pages through only the active label even for a member of both labels', async
 			orgId: i === 501 ? b.id : a.id,
 			isrc: 'AA000' + String(i).padStart(7, '0'),
 			title: String(i),
+			versionTitle: i === 500 ? '\t-1+2' : null,
 			aiUse: [null, 'none', 'partly', 'all'][i % 4],
 			aiUseParts: i % 4 === 2 ? ['instruments'] : []
 		}))
@@ -106,11 +107,10 @@ it('pages through only the active label even for a member of both labels', async
 		{ membership: { role: 'viewer', orgId: a.id }, db: scopedTo(db, userId) },
 		'?orgId=' + a.id
 	);
-	const rows: { title: string; ai_use: string; ai_use_parts: string }[] = parse(
-		await response.text(),
-		{ columns: true }
-	);
+	const rows: { title: string; version_title: string; ai_use: string; ai_use_parts: string }[] =
+		parse(await response.text(), { columns: true });
 	expect(rows).toHaveLength(501);
+	expect(rows.find((row) => row.title === '500')?.version_title).toBe("'\t-1+2");
 	expect(rows.map((r) => Number(r.title)).sort((x, y) => x - y)).toEqual(
 		Array.from({ length: 501 }, (_, i) => i)
 	);
