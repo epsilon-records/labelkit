@@ -1,3 +1,4 @@
+import { luminance, onAccent } from '../brand-colour';
 import { crc32, deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
@@ -271,7 +272,7 @@ describe('parseAccent', () => {
 	});
 
 	it('refuses anything else', () => {
-		for (const bad of ['lime', '#fff', '#c6f43', '#c6f4322', 'rgb(1,2,3)']) {
+		for (const bad of ['#', 'lime', '#fff', '#c6f43', '#c6f4322', 'rgb(1,2,3)']) {
 			refused(() => parseAccent(bad), /hex colour/);
 		}
 	});
@@ -287,4 +288,24 @@ describe('parseDisplayName', () => {
 		expect(parseDisplayName('x'.repeat(60))).toBe('x'.repeat(60));
 		refused(() => parseDisplayName('x'.repeat(61)), /60 characters/);
 	});
+});
+
+it('refuses embedded control characters', () => {
+	expect(() => parseDisplayName('A\u202eB')).toThrow(BrandingError);
+});
+it('maintains AA contrast including near the black/white crossover', () => {
+	for (const hex of [
+		'#000000',
+		'#ffffff',
+		'#757575',
+		'#767676',
+		'#777777',
+		'#c6f432',
+		'#ff0000',
+		'#0000ff'
+	]) {
+		const a = luminance(hex) + 0.05,
+			b = luminance(onAccent(hex)) + 0.05;
+		expect(Math.max(a, b) / Math.min(a, b)).toBeGreaterThanOrEqual(4.5);
+	}
 });

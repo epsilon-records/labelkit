@@ -330,6 +330,34 @@
       "when": 1797146585845,
       "tag": "0046_request_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797151552525,
+      "tag": "0047_proposed_changes",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797180051934,
+      "tag": "0048_promote",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797196179817,
+      "tag": "0049_promote_followups",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797588951226,
+      "tag": "0050_limiter_clock",
+      "breakpoints": true
     }
   ]
 }

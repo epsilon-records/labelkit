@@ -1305,6 +1305,88 @@ RLS_CASES.push(
 	}
 );
 
+// Approval inbox, step 1 (labelkit#281, migration 0047): a label's members read its proposed changes,
+// writers propose as themselves and only as pending, and nothing can update or delete one yet. Each
+// case seeds on the owner connection, then acts as the case's role and claim.
+const PROP = {
+	inA: '1d000000-0000-4000-8000-0000000000a1',
+	inB: '1e000000-0000-4000-8000-0000000000b1'
+};
+/** @param {string} claim */
+const proposals = (claim) => [
+	"SELECT set_config('role', 'postgres', true)",
+	`INSERT INTO proposed_changes (id, org_id, entity, entity_id, before, after, risk, proposed_by, proposed_by_kind) VALUES
+		('${PROP.inA}', '${IDS.orgA}', 'release', 'r-a', '{"title":"A"}', '{"title":"A2"}', 'low', '${IDS.u1}', 'user'),
+		('${PROP.inB}', '${IDS.orgB}', 'release', 'r-b', '{"title":"B"}', '{"title":"B2"}', 'low', '${IDS.u2}', 'user')`,
+	`SELECT set_config('role', 'labelkit_app', true), set_config('request.jwt.claim.sub', '${claim}', true)`
+];
+/** @type {(name: string, claim: string, probe: string, expect: string, extra?: object) => unknown} */
+const prop = (name, claim, probe, expect, extra = {}) =>
+	RLS_CASES.push({
+		name: `proposals: ${name}`,
+		role: 'labelkit_app',
+		claim,
+		setup: proposals(claim),
+		probe,
+		expect,
+		...extra
+	});
+/** @param {string} org @param {string} by @param {string} [more] */
+const propose = (org, by, more = '') =>
+	`INSERT INTO proposed_changes (id, org_id, entity, entity_id, before, after, risk, proposed_by, proposed_by_kind${more ? ', ' + more.split('=')[0] : ''})
+		VALUES (gen_random_uuid(), '${org}', 'release', 'r-new', '{"title":"x"}', '{"title":"y"}', 'low', '${by}', 'user'${more ? ', ' + more.split('=')[1] : ''})`;
+
+prop('an owner reads their own label only', IDS.u1, countAs('proposed_changes'), '1');
+prop('a viewer reads their label', IDS.u4, countAs('proposed_changes'), '1');
+prop('another label sees only its own', IDS.u2, countAs('proposed_changes'), '1');
+prop('an account in no label sees nothing', IDS.u3, countAs('proposed_changes'), '0');
+prop(
+	'a session pinned to one label sees that label only',
+	IDS.u7,
+	`SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM proposed_changes`,
+	PROP.inA,
+	{
+		pin: IDS.orgA
+	}
+);
+prop(
+	'an owner proposes in their label as themselves',
+	IDS.u1,
+	`WITH ins AS (${propose(IDS.orgA, IDS.u1)} RETURNING 1) SELECT count(*) FROM ins`,
+	'1'
+);
+prop('a viewer cannot propose', IDS.u4, propose(IDS.orgA, IDS.u4), 'error', { errorCode: '42501' });
+prop('no one proposes in another label', IDS.u1, propose(IDS.orgB, IDS.u1), 'error', {
+	errorCode: '42501'
+});
+prop('no one proposes as someone else', IDS.u1, propose(IDS.orgA, IDS.u2), 'error', {
+	errorCode: '42501'
+});
+prop(
+	'a proposal cannot be inserted already decided',
+	IDS.u1,
+	propose(IDS.orgA, IDS.u1, "status='accepted'"),
+	'error',
+	{ errorCode: '42501' }
+);
+prop(
+	'an owner cannot update a proposal yet',
+	IDS.u1,
+	`UPDATE proposed_changes SET status = 'accepted', decided_at = now(), decided_by = '${IDS.u1}'`,
+	'error',
+	{ errorCode: '42501' }
+);
+prop('an owner cannot delete a proposal', IDS.u1, 'DELETE FROM proposed_changes', 'error', {
+	errorCode: '42501'
+});
+RLS_CASES.push({
+	name: 'proposals: proposed_changes has row-level security enabled',
+	role: 'postgres',
+	claim: null,
+	probe:
+		"SELECT relrowsecurity::text FROM pg_class WHERE oid = 'public.proposed_changes'::regclass",
+	expect: 'true'
+});
 // The request limiter and the invitation cap (labelkit#292, migration 0046). The cap is a trigger on
 // org_invitations, so it holds for any code that inserts invitations as an account. A refusal's retry
 // time is what is left of the 24-hour window, measured from the limiter's own clock reading.
@@ -1520,5 +1602,143 @@ RLS_CASES.push(
 		probe: "SELECT app.hit_rate_limit('probe', 0, interval '1 hour')",
 		expect: 'error',
 		errorCode: '22023'
+	}
+);
+
+// Promote (knowledge labelkit 0070, migration 0048). The Mac app reaches these tables through
+// Supabase's API as `authenticated`: members read their label's accounts and posts, every change
+// goes through a promote_* function that checks the caller's role, and tokens are out of reach.
+const PROMO = {
+	accA: 'aa000000-0000-4000-8000-0000000000a1',
+	accB: 'bb000000-0000-4000-8000-0000000000b1',
+	postA: 'ac000000-0000-4000-8000-0000000000a2',
+	// Media names are <org>/<uuid>.<ext>, the name the Mac app gives an upload.
+	file: '0f000000-0000-4000-8000-0000000000f1'
+};
+/** @param {string} claim */
+const promoteSeed = (claim) => [
+	"SELECT set_config('role', 'postgres', true)",
+	`INSERT INTO promote_accounts (id, org_id, platform, external_id, handle, connected_by) VALUES
+		('${PROMO.accA}', '${IDS.orgA}', 'instagram', 'ig-a', 'label_a', '${IDS.u1}'),
+		('${PROMO.accB}', '${IDS.orgB}', 'tiktok', 'tt-b', 'label_b', '${IDS.u2}')`,
+	`INSERT INTO promote_posts (id, org_id, account_id, kind, caption, media_path, scheduled_at, created_by)
+		VALUES ('${PROMO.postA}', '${IDS.orgA}', '${PROMO.accA}', 'reel', 'out now', '${IDS.orgA}/${PROMO.file}.mp4', now(), '${IDS.u1}')`,
+	`SELECT set_config('role', 'authenticated', true), set_config('request.jwt.claim.sub', '${claim}', true)`
+];
+/** @type {(name: string, claim: string, probe: string, expect: string, extra?: object) => unknown} */
+const promo = (name, claim, probe, expect, extra = {}) =>
+	RLS_CASES.push({
+		requiresSupabaseRoles: true,
+		name: `promote: ${name}`,
+		role: 'authenticated',
+		claim,
+		setup: promoteSeed(claim),
+		probe,
+		expect,
+		...extra
+	});
+/** @param {string} org @param {string} account @param {string} folder @param {string} [kind] @param {string} [file] */
+const savePost = (org, account, folder, kind = 'reel', file = `${PROMO.file}.mp4`) =>
+	`SELECT promote_save_post(NULL, '${org}', '${account}', '${kind}', 'x', '${folder}/${file}', now(), NULL) IS NOT NULL`;
+
+promo(
+	'an owner reads their label’s posts and accounts',
+	IDS.u1,
+	`SELECT (SELECT count(*) FROM promote_posts) || '/' || (SELECT count(*) FROM promote_accounts)`,
+	'1/1'
+);
+promo('a viewer reads their label’s posts', IDS.u4, countAs('promote_posts'), '1');
+promo(
+	'another label sees only its own',
+	IDS.u2,
+	`SELECT (SELECT count(*) FROM promote_posts) || '/' || (SELECT count(*) FROM promote_accounts)`,
+	'0/1'
+);
+promo('an account in no label sees nothing', IDS.u3, countAs('promote_accounts'), '0');
+promo(
+	'an owner saves a draft through the function',
+	IDS.u1,
+	savePost(IDS.orgA, PROMO.accA, IDS.orgA),
+	'true'
+);
+promo('a viewer cannot save a draft', IDS.u4, savePost(IDS.orgA, PROMO.accA, IDS.orgA), 'error', {
+	errorCode: '42501'
+});
+promo(
+	'no one saves into another label',
+	IDS.u1,
+	savePost(IDS.orgB, PROMO.accB, IDS.orgB),
+	'error',
+	{
+		errorCode: '42501'
+	}
+);
+promo(
+	'media outside the label’s folder is refused',
+	IDS.u1,
+	savePost(IDS.orgA, PROMO.accA, IDS.orgB),
+	'error',
+	{
+		errorCode: '22023'
+	}
+);
+promo(
+	'another label’s account cannot be used',
+	IDS.u1,
+	savePost(IDS.orgA, PROMO.accB, IDS.orgA, 'video'),
+	'error',
+	{
+		errorCode: '22023',
+		errorMatch: 'unknown account'
+	}
+);
+promo(
+	'a path that climbs out of the label’s folder is refused',
+	IDS.u1,
+	savePost(IDS.orgA, PROMO.accA, IDS.orgA, 'reel', `../${IDS.orgB}/${PROMO.file}.mp4`),
+	'error',
+	{
+		errorCode: '22023',
+		errorMatch: 'uploaded to the label'
+	}
+);
+promo(
+	'a direct insert is refused (no write policy)',
+	IDS.u1,
+	`INSERT INTO promote_posts (org_id, account_id, kind, media_path, scheduled_at, created_by)
+		VALUES ('${IDS.orgA}', '${PROMO.accA}', 'reel', '${IDS.orgA}/c.mp4', now(), '${IDS.u1}')`,
+	'error',
+	{
+		errorCode: '42501'
+	}
+);
+promo(
+	'a direct update changes nothing',
+	IDS.u1,
+	`WITH u AS (UPDATE promote_posts SET status = 'published' RETURNING 1) SELECT count(*) FROM u`,
+	'0'
+);
+promo(
+	'an owner approves a draft',
+	IDS.u1,
+	`SELECT status::text FROM promote_posts WHERE id = '${PROMO.postA}'`,
+	'approved',
+	{
+		setup: [...promoteSeed(IDS.u1), `SELECT promote_approve_post('${PROMO.postA}')`]
+	}
+);
+promo('a viewer cannot approve', IDS.u4, `SELECT promote_approve_post('${PROMO.postA}')`, 'error', {
+	errorCode: '42501'
+});
+promo('tokens are out of reach', IDS.u1, countAs('promote_tokens'), 'error', {
+	errorCode: '42501'
+});
+promo(
+	'the publisher’s functions are out of reach',
+	IDS.u1,
+	'SELECT count(*) FROM promote_claim_next()',
+	'error',
+	{
+		errorCode: '42501'
 	}
 );

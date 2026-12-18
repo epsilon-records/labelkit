@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { AudioProviderError, type AudioProvider } from './audio/provider';
+import { parseKeyRing, seal } from './audiokit-credentials';
 import { providerResolver } from './audiokit-clients';
 import {
 	dueQueuedJobs,
@@ -10,8 +11,17 @@ import {
 	queueJobForLatestMaster,
 	submitQueuedJob
 } from './audiokit-jobs';
-import { audiokitJobs, auditLog, masters, memberships, orgs, recordings } from './db/schema';
+import {
+	audiokitLabelClients,
+	audiokitJobs,
+	auditLog,
+	masters,
+	memberships,
+	orgs,
+	recordings
+} from './db/schema';
 import { asUser } from './db/scoped';
+import { createR2Storage } from './storage/r2';
 import { createTestDb } from './test-db';
 
 /**
@@ -32,6 +42,7 @@ describe('queueing analysis from the recording page', () => {
 	let older: string;
 	let newest: string;
 
+	const credentialsKey = 'test:' + randomBytes(32).toString('base64');
 	const ctx = (userId = manager, role: 'catalog_manager' | 'viewer' = 'catalog_manager') => ({
 		orgId,
 		role,
@@ -76,6 +87,16 @@ describe('queueing analysis from the recording page', () => {
 			{ orgId, userId: viewer, role: 'viewer' },
 			{ orgId: otherOrg, userId: outsider, role: 'owner' }
 		]);
+		const clientId = randomUUID();
+		const ring = parseKeyRing(credentialsKey);
+		await db.insert(audiokitLabelClients).values({
+			orgId,
+			clientId,
+			status: 'active',
+			syncState: 'synced',
+			apiKeySealed: seal(ring, 'test-key', { orgId, clientId, field: 'api_key' }),
+			webhookSecretSealed: seal(ring, 'test-secret', { orgId, clientId, field: 'webhook_secret' })
+		});
 		recordingId = await addRecording(orgId, 'Invented');
 		bare = await addRecording(orgId, 'No master yet');
 		older = await addMaster(recordingId, 'ready', new Date(Date.now() - 60_000));
@@ -173,8 +194,7 @@ describe('queueing analysis from the recording page', () => {
 			db,
 			{
 				baseUrl: 'https://api.example',
-				fallback: { apiKey: 'ak_fallback', webhookSecret: 'whsec_fallback', orgIds: [orgId] },
-				credentialsKey: undefined
+				credentialsKey
 			},
 			() => provider
 		);
@@ -191,6 +211,53 @@ describe('queueing analysis from the recording page', () => {
 		expect((await dueQueuedJobs(db, new Date(), 60_000, 100)).map((j) => j.id)).not.toContain(
 			jobId
 		);
+	});
+
+	// A-31: the output URL is signed with the create-once header, so storage refuses a PUT without
+	// it. The output target must carry every header the signature covers (other than `host`).
+	it('sends the headers each output URL is signed with', async () => {
+		const { jobId } = await asUser(db, manager, (tx) =>
+			queueJobForLatestMaster(tx, ctx(), recordingId, { operation: 'preview' })
+		);
+		const submitted: {
+			outputs?: Record<string, { url: string; headers?: Record<string, string> }>;
+		}[] = [];
+		const provider = {
+			submit: async (req: (typeof submitted)[number]) => {
+				submitted.push(req);
+				return { provider_job_id: randomUUID() };
+			}
+		} as unknown as AudioProvider;
+		const providers = providerResolver(
+			db,
+			{
+				baseUrl: 'https://api.example',
+				credentialsKey
+			},
+			() => provider
+		);
+		// Real presigning (no network): the signed header list comes from the real signer.
+		const real = createR2Storage({
+			accountId: 'acct',
+			accessKeyId: 'AKIATEST',
+			secretAccessKey: 'secret',
+			bucket: 'bucket'
+		});
+		await submitQueuedJob(db, real, providers, jobId, 'https://labelkit.example/x');
+
+		const outputs = Object.values(submitted[0].outputs ?? {});
+		expect(outputs.length).toBeGreaterThan(0);
+		for (const target of outputs) {
+			const signed = (new URL(target.url).searchParams.get('X-Amz-SignedHeaders') ?? '')
+				.split(';')
+				.filter((h) => h !== 'host');
+			expect(signed).toContain('if-none-match');
+			const sent = Object.fromEntries(
+				Object.entries(target.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])
+			);
+			for (const name of signed) expect(sent).toHaveProperty(name);
+			expect(sent['if-none-match']).toBe('*');
+		}
 	});
 
 	it('leaves a recently tried job for the next run', async () => {
@@ -221,8 +288,7 @@ describe('queueing analysis from the recording page', () => {
 			db,
 			{
 				baseUrl: 'https://api.example',
-				fallback: { apiKey: 'ak_fallback', webhookSecret: 'whsec_fallback', orgIds: [orgId] },
-				credentialsKey: undefined
+				credentialsKey
 			},
 			() => provider
 		);
@@ -270,13 +336,35 @@ describe('queueing analysis from the recording page', () => {
 		const { jobId } = await asUser(db, manager, (tx) =>
 			queueJobForLatestMaster(tx, ctx(), recordingId, { operation: 'probe' })
 		);
+		let now = Date.now();
 		for (const code of ['entitlement_unavailable', 'unavailable', 'constructor']) {
 			const { providers } = refusingProviders(new AudioProviderError(code));
 			await expect(
-				submitQueuedJob(db, storage as never, providers, jobId, 'https://labelkit.example/x')
+				submitQueuedJob(
+					db,
+					storage as never,
+					providers,
+					jobId,
+					'https://labelkit.example/x',
+					new Date(now)
+				)
 			).rejects.toMatchObject({ code });
+			now += 60_000;
 		}
 		const [job] = await db.select().from(audiokitJobs).where(eq(audiokitJobs.id, jobId));
 		expect(job.status).toBe('queued');
+	});
+
+	it('does not send a sixth attempt even when a worker has a stale queue snapshot', async () => {
+		const { jobId } = await asUser(db, manager, (tx) =>
+			queueJobForLatestMaster(tx, ctx(), recordingId, { operation: 'probe' })
+		);
+		await db.update(audiokitJobs).set({ attempts: 4 }).where(eq(audiokitJobs.id, jobId));
+		const { calls, providers } = refusingProviders(new AudioProviderError('rate_limited'));
+		const submit = (now: Date) =>
+			submitQueuedJob(db, storage as never, providers, jobId, 'https://labelkit.example/x', now);
+		await expect(submit(new Date())).rejects.toMatchObject({ code: 'rate_limited' });
+		expect(await submit(new Date(Date.now() + 60_000))).toEqual({ status: 'skipped' });
+		expect(calls).toEqual([jobId]);
 	});
 });

@@ -241,6 +241,54 @@ export const orgInvitations = pgTable(
 
 export type OrgInvitation = typeof orgInvitations.$inferSelect;
 
+export const proposalRiskEnum = pgEnum('proposal_risk', ['low', 'sensitive']);
+export const proposalStatusEnum = pgEnum('proposal_status', ['pending', 'accepted', 'rejected']);
+
+/**
+ * A change someone or something proposes to a catalogue record, held with its before and after until
+ * a member of the label decides (labelkit#281, knowledge labelkit 0055). Step 1: the table and who may
+ * read and propose. Nothing decides or applies a proposal yet, so rows stay `pending`.
+ *
+ * `before` and `after` are the changed fields only, as the manual edit path would receive them.
+ * `risk` is set by the server when the proposal is made: `sensitive` (rights, dates, delivery,
+ * money) always waits for a person; `low` may later be applied by a label's policy.
+ */
+export const proposedChanges = pgTable(
+	'proposed_changes',
+	{
+		id: uuid('id').primaryKey().$defaultFn(uuidv7),
+		orgId: uuid('org_id')
+			.notNull()
+			.references(() => orgs.id, { onDelete: 'cascade' }),
+		entity: text('entity').notNull(),
+		entityId: text('entity_id').notNull(),
+		before: jsonb('before').notNull(),
+		after: jsonb('after').notNull(),
+		risk: proposalRiskEnum('risk').notNull(),
+		status: proposalStatusEnum('status').notNull().default('pending'),
+		proposedBy: text('proposed_by').notNull(),
+		proposedByKind: actorKindEnum('proposed_by_kind').notNull(),
+		reason: text('reason'),
+		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+		decidedBy: uuid('decided_by'),
+		decidedAt: timestamp('decided_at', { withTimezone: true })
+	},
+	(t) => [
+		index('proposed_changes_org_status_idx').on(t.orgId, t.status, t.createdAt),
+		index('proposed_changes_entity_idx').on(t.orgId, t.entity, t.entityId),
+		check(
+			'proposed_changes_decided_consistent',
+			sql`(${t.status} = 'pending' AND ${t.decidedAt} IS NULL AND ${t.decidedBy} IS NULL) OR (${t.status} <> 'pending' AND ${t.decidedAt} IS NOT NULL AND ${t.decidedBy} IS NOT NULL)`
+		),
+		check(
+			'proposed_changes_snapshots_are_objects',
+			sql`jsonb_typeof(${t.before}) = 'object' AND jsonb_typeof(${t.after}) = 'object'`
+		)
+	]
+);
+
+export type ProposedChange = typeof proposedChanges.$inferSelect;
+
 /**
  * The request limiter's counters (migration 0046, labelkit#292): one row per bucket, a fixed window.
  * Nothing reads or writes it directly: only app.hit_rate_limit() does, as its owner (RLS on, no
@@ -1012,7 +1060,7 @@ export const audiokitJobs = pgTable(
 		providerJobId: uuid('provider_job_id'),
 		/**
 		 * The AudioKit client the job was (or is about to be) submitted under; its key polls the job
-		 * and its secret verifies the job's webhook. Null means the deployment-wide fallback key.
+		 * and its secret verifies the job's webhook. Null means unstamped or legacy.
 		 */
 		clientId: uuid('client_id').references(() => audiokitLabelClients.clientId),
 		status: audiokitJobStatusEnum('status').notNull().default('queued'),
@@ -1160,3 +1208,104 @@ export const apiCreateRequests = pgTable(
 	},
 	(t) => [primaryKey({ columns: [t.orgId, t.actorId, t.route, t.key] })]
 );
+
+/**
+ * Promote (knowledge labelkit 0070): content made from a release and posted to a label's own
+ * Instagram and TikTok accounts. The Mac app reads these tables through Supabase's API and changes
+ * them only through the `promote_*` functions in migration 0048. Platform tokens never sit in a
+ * table anyone can read: `promote_tokens` holds a Vault secret id and has no policies, so only the
+ * Supabase functions (service role) reach it.
+ */
+export const promotePlatformEnum = pgEnum('promote_platform', ['instagram', 'tiktok']);
+export const promoteKindEnum = pgEnum('promote_kind', ['reel', 'image', 'video']);
+export const promoteStatusEnum = pgEnum('promote_status', [
+	'draft',
+	'approved',
+	'publishing',
+	'published',
+	'failed',
+	'canceled'
+]);
+
+export const promoteAccounts = pgTable(
+	'promote_accounts',
+	{
+		id: uuid('id')
+			.primaryKey()
+			.default(sql`gen_random_uuid()`),
+		orgId: uuid('org_id')
+			.notNull()
+			.references(() => orgs.id, { onDelete: 'cascade' }),
+		platform: promotePlatformEnum('platform').notNull(),
+		externalId: text('external_id').notNull(),
+		handle: text('handle').notNull(),
+		connected: boolean('connected').notNull().default(true),
+		tokenExpiresAt: timestamp('token_expires_at', { withTimezone: true }),
+		connectedBy: uuid('connected_by').notNull(),
+		connectedAt: timestamp('connected_at', { withTimezone: true }).notNull().defaultNow()
+	},
+	(t) => [
+		uniqueIndex('promote_accounts_org_platform_external_idx').on(t.orgId, t.platform, t.externalId),
+		index('promote_accounts_org_idx').on(t.orgId)
+	]
+);
+
+export const promoteTokens = pgTable('promote_tokens', {
+	accountId: uuid('account_id')
+		.primaryKey()
+		.references(() => promoteAccounts.id, { onDelete: 'cascade' }),
+	secretId: uuid('secret_id').notNull(),
+	// Bumped on every reconnect, so a refresh that started before it cannot overwrite it.
+	revision: integer('revision').notNull().default(1),
+	updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
+});
+
+export const promotePosts = pgTable(
+	'promote_posts',
+	{
+		id: uuid('id')
+			.primaryKey()
+			.default(sql`gen_random_uuid()`),
+		orgId: uuid('org_id')
+			.notNull()
+			.references(() => orgs.id, { onDelete: 'cascade' }),
+		accountId: uuid('account_id')
+			.notNull()
+			.references(() => promoteAccounts.id, { onDelete: 'cascade' }),
+		kind: promoteKindEnum('kind').notNull(),
+		caption: text('caption').notNull().default(''),
+		mediaPath: text('media_path').notNull(),
+		releaseRef: text('release_ref'),
+		scheduledAt: timestamp('scheduled_at', { withTimezone: true }).notNull(),
+		status: promoteStatusEnum('status').notNull().default('draft'),
+		attempts: integer('attempts').notNull().default(0),
+		lastError: text('last_error'),
+		platformPostId: text('platform_post_id'),
+		permalink: text('permalink'),
+		createdBy: uuid('created_by').notNull(),
+		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+		updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+		approvedBy: uuid('approved_by'),
+		approvedAt: timestamp('approved_at', { withTimezone: true }),
+		claimedAt: timestamp('claimed_at', { withTimezone: true }),
+		// Set on every claim; a run's results count only while it still holds the claim.
+		claimToken: uuid('claim_token'),
+		// A platform still processing the media: the Instagram container or TikTok publish id, checked
+		// again on the next run, and since when (the run gives up after 30 minutes).
+		pendingRef: text('pending_ref'),
+		pendingSince: timestamp('pending_since', { withTimezone: true }),
+		publishedAt: timestamp('published_at', { withTimezone: true })
+	},
+	(t) => [
+		index('promote_posts_org_scheduled_idx').on(t.orgId, t.scheduledAt),
+		index('promote_posts_due_idx').on(t.status, t.scheduledAt),
+		check('promote_posts_caption_length', sql`char_length(${t.caption}) <= 2200`),
+		check(
+			'promote_posts_approved_consistent',
+			sql`(${t.status} = 'draft' AND ${t.approvedAt} IS NULL AND ${t.approvedBy} IS NULL) OR (${t.status} <> 'draft' AND ${t.status} <> 'canceled' AND ${t.approvedAt} IS NOT NULL AND ${t.approvedBy} IS NOT NULL) OR ${t.status} = 'canceled'`
+		)
+	]
+);
+
+export type PromoteAccount = typeof promoteAccounts.$inferSelect;
+export type PromotePost = typeof promotePosts.$inferSelect;

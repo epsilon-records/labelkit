@@ -6,7 +6,7 @@ import {
 	issueLabelClient,
 	rotateLabelClient
 } from '#lib/server/audiokit-clients.js';
-import { applyWebhook } from '#lib/server/audiokit-webhook.js';
+import { POST as legacy } from '../+server.js';
 import { open, parseKeyRing } from '#lib/server/audiokit-credentials.js';
 import { sign } from '#lib/server/audio/webhook.js';
 import {
@@ -333,26 +333,16 @@ describe('per-label webhook route', () => {
 		).toBe(404);
 	});
 
-	it('the original URL (deployment-wide secret) only applies to jobs with no label client', async () => {
+	it('rejects a signed legacy callback even for an unstamped job', async () => {
 		const orgId = await seedOrg('hook-legacy');
-		const { clientId } = await issueLabelClient(db, fakeBilling(), ring, {
-			orgId,
-			actor: { id: owner, kind: 'user' }
-		});
-		const label = await seedJob(orgId, clientId, 10);
 		const plain = await seedJob(orgId, null, 11);
-		const apply = (j: { job: { id: string }; providerJobId: string }) => {
-			const body = eventFor(j.job.id, j.providerJobId);
-			return applyWebhook(db, {
-				rawBody: body,
-				signature: sign('whsec_deployment_wide', body, Math.floor(Date.now() / 1000)),
-				secret: 'whsec_deployment_wide',
-				scope: { kind: 'fallback' }
-			});
-		};
-		expect(await apply(label)).toMatchObject({ status: 404 });
-		expect(await status(label.job.id)).toBe('submitted');
-		expect(await apply(plain)).toMatchObject({ status: 200 });
-		expect(await status(plain.job.id)).toBe('canceled');
+		const body = eventFor(plain.job.id, plain.providerJobId);
+		const request = new Request('https://erms.example/api/audiokit/webhook', {
+			method: 'POST',
+			body,
+			headers: { 'x-signature': sign('whsec_deployment_wide', body, Math.floor(Date.now() / 1000)) }
+		});
+		expect((await legacy({ request } as never)).status).toBe(404);
+		expect(await status(plain.job.id)).toBe('submitted');
 	});
 });

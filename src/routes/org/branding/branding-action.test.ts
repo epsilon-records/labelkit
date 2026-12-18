@@ -1,0 +1,43 @@
+import { expect, it, vi } from 'vitest';
+import { actions } from './+page.server';
+
+vi.mock('#lib/server/custom-domain-env.js', () => ({ domainProvisioner: vi.fn() }));
+
+function submit(role: string, orgId: string) {
+	const db = vi.fn();
+	const request = new Request('https://labelkit.co/org/branding?/save', {
+		method: 'POST',
+		body: new URLSearchParams({ orgId, displayName: 'ERMS' })
+	});
+	const locals = { membership: { role, orgId: 'active' }, db };
+	return { db, result: actions.save({ request, locals } as never) };
+}
+
+it('refuses a stale form after an owner switches labels', async () => {
+	const { db, result } = submit('owner', 'previous');
+	await expect(result).resolves.toMatchObject({ status: 409 });
+	expect(db).not.toHaveBeenCalled();
+});
+
+it('refuses a viewer before writing branding', async () => {
+	const { db, result } = submit('viewer', 'active');
+	await expect(result).rejects.toMatchObject({ status: 403 });
+	expect(db).not.toHaveBeenCalled();
+});
+
+it('rejects SVG disguised as an image/png upload before writing', async () => {
+	const db = vi.fn();
+	const form = new FormData();
+	form.set('orgId', 'active');
+	form.set('icon', new File(['<svg/>'], 'logo.png', { type: 'image/png' }));
+	const request = new Request('https://labelkit.co/org/branding?/save', {
+		method: 'POST',
+		body: form
+	});
+	const locals = { membership: { role: 'owner', orgId: 'active' }, db };
+	await expect(actions.save({ request, locals } as never)).resolves.toMatchObject({
+		status: 400,
+		data: { field: 'icon' }
+	});
+	expect(db).not.toHaveBeenCalled();
+});

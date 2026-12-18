@@ -43,6 +43,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const pending = b.domainRequested && b.domainToken ? b.domainRequested : null;
 	return {
 		orgName: m.orgName,
+		orgId: m.orgId,
+		ownHost: locals.brand.orgId === m.orgId,
 		name: b.name,
 		displayName: b.displayName,
 		accent: b.accent,
@@ -81,6 +83,11 @@ export const actions: Actions = {
 	save: async ({ request, locals }) => {
 		const m = requireScope(locals, 'roles:manage');
 		const form = await request.formData();
+		if (form.get('orgId') !== m.orgId)
+			return fail(409, {
+				error: 'The active label changed. Check the label before saving again.',
+				field: null
+			});
 		const displayNameIn = String(form.get('displayName') ?? '');
 		const accentIn = String(form.get('accent') ?? '');
 		// What the form showed when it was loaded, to refuse a save made over another owner's change.

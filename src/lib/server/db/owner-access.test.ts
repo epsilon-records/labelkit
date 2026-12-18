@@ -11,7 +11,6 @@ const ALLOWED = new Set([
 	'src/lib/server/db/client.ts',
 	'src/routes/api/audiokit/worker/+server.ts',
 	'src/routes/api/audiokit/reconcile/+server.ts',
-	'src/routes/api/audiokit/webhook/+server.ts',
 	'src/routes/api/audiokit/webhook/[client_id]/+server.ts',
 	// Deletes closed labels after their grace period (migration 0027); worker bearer secret.
 	'src/routes/api/internal/purge-orgs/+server.ts',

@@ -35,7 +35,7 @@ describe('AudioKit rate-limit responses', () => {
 			await expect(request).rejects.toBeInstanceOf(AudioProviderError);
 			await expect(request).rejects.toMatchObject({
 				code: 'rate_limited',
-				message: 'Too much traffic',
+				message: 'AudioKit returned 429',
 				retryAfterSeconds: 3
 			});
 			expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -68,4 +68,20 @@ describe('AudioKit rate-limit responses', () => {
 		const { client } = limitedClient('3', 503);
 		await expect(client.capabilities()).rejects.toMatchObject({ retryAfterSeconds: undefined });
 	});
+});
+
+it.each([
+	new Response('Bearer test-key', { status: 502 }),
+	Response.json({ error: { code: 'test-key', message: 'test-secret' } }, { status: 401 }),
+	Response.json({ error: { code: 'internal', message: 'test-key' } })
+])('does not expose echoed credentials in an AudioKit response', async (response) => {
+	const client = new AudioKitClient(
+		'https://api.example',
+		'test-key',
+		'test-secret',
+		async () => response
+	);
+	const failure = await client.status('job').catch((err: unknown) => err);
+	expect(failure).toBeInstanceOf(AudioProviderError);
+	expect(String(failure) + JSON.stringify(failure)).not.toMatch(/test-key|test-secret/);
 });

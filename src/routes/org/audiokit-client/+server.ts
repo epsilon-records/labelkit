@@ -45,8 +45,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		return json(await run(adminDb(), billing, ring, admin), { status: 201 });
 	} catch (err) {
 		if (err instanceof LabelClientError) error(err.status, err.message);
-		// Billing's code only; its body, and the credentials in it, are never passed on.
-		if (err instanceof BillingError) error(502, `Billing refused: ${err.code}`);
+		// Billing responses may include credentials, even in an error field.
+		if (err instanceof BillingError) error(502, 'AudioKit client request failed.');
 		throw err;
 	}
 };
