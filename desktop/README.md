@@ -150,9 +150,37 @@ later signature or draft does not change it.
 
 The term begins after the last closed period and ends **before** the same
 calendar day after the signed number of months. Missing anniversary dates,
-overlapping terms on the same release, zero rates and shares above 100% are
-rejected. Only zero advances are supported. The signed amount alone does not
-establish payment, recoupability or whether the ledger already includes it.
+zero rates and shares above 100% are rejected.
+
+**Owner decisions for EPSILON-272.** A nonzero advance requires verified
+payment and recoupment history plus explicit owner approval. For a new
+advance choose the release when recording it in Royalties. For an existing
+advance use the ledger ID on the issued entry. Never re-enter an advance
+to qualify for approval. Check the original payment and recoupment records,
+supply their references, and enter the paid, recouped and remaining amounts
+through the last close, including explicit zeros. Use up to six decimal places.
+
+The owner verifies external records. LabelKit checks the full signed amount,
+payee, release and currency against the issued debit and reconciles the
+declared amounts to the ledger. Only a zero opening balance with that debit
+and same-release royalties through the review date is supported. Unassigned,
+pooled, unissued or reused evidence stays blocked. Approval records a history
+digest and references in the local audit trail. Statements show the verified
+amounts as of the review date. The existing balance carries forward once.
+Approval never posts a charge, adjustment or payment. This uses the existing
+statement ledger covered by EPSILON-513.
+
+Overlapping earnings require a signed amendment. Include this standalone
+line in the template before signing, replacing HASH with the earlier approved
+content SHA-256 and YYYY-MM-DD with the effective date.
+
+`Supersedes SHA-256 HASH from YYYY-MM-DD`
+
+Exactly one earlier term may overlap. The new version must be for the same
+label, release, payee, territory and currency and start on or after the
+earlier start. Its rate applies only for its signed duration. The earlier
+rate still applies elsewhere within its term, even for later corrections.
+Existing approvals, signatures and issued statements remain intact.
 
 Manual shares continue outside the term. Within it the approved rate replaces
 only that payee’s manual share. Close checks the original report dates, including

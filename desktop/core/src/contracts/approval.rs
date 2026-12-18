@@ -1,5 +1,6 @@
 //! An approval overlays a manual net split for whole report periods only.
 //! The authenticated owner chooses the payee and dates. Signing never calls this module.
+pub use super::evidence::Evidence;
 use super::{Snapshot, amounts, authorize, hash, invalid, signing};
 use crate::{
     Catalogue, Result, db,
@@ -52,6 +53,9 @@ pub struct Review {
     before: Vec<Split>,
     after: Vec<Split>,
     closed: Option<String>,
+    evidence: Option<Evidence>,
+    history_digest: Option<String>,
+    supersedes: Option<String>,
 }
 
 fn until(start: &str, months: u32) -> Result<String> {
@@ -67,6 +71,30 @@ fn until(start: &str, months: u32) -> Result<String> {
 }
 
 impl Review {
+    fn validate_overlap(&self, history: &[Review]) -> Result<()> {
+        let overlaps: Vec<_> = history
+            .iter()
+            .filter(|r| self.start < r.until && self.until > r.start)
+            .collect();
+        match (overlaps.as_slice(), &self.supersedes) {
+            ([], None) => Ok(()),
+            ([prior], Some(target))
+                if target == &prior.digest
+                    && self.version > prior.version
+                    && self.start >= prior.start
+                    && self.payee_id == prior.payee_id
+                    && self.currency == prior.currency
+                    && self.territory == prior.territory
+                    && self.label == prior.label =>
+            {
+                Ok(())
+            }
+            _ => Err(invalid(
+                "Term overlaps or amendment scope is ambiguous. Sign an amendment identifying one earlier approval for this payee, currency and territory.",
+            )),
+        }
+    }
+
     fn apply(&self, splits: &mut Vec<Split>) -> Result<()> {
         splits.retain(|s| s.payee_id != self.payee_id);
         splits.push(Split {
@@ -91,11 +119,30 @@ impl Review {
     // or drafts. Historical approvals do not depend on the owner's current permissions.
     fn verify(&self, c: &Catalogue) -> Result<()> {
         let bad = || invalid("Contract or signature failed verification.");
+        let advance = match &self.evidence {
+            None if self.history_digest.is_none() => 0,
+            Some(e) if Some(&e.through) == self.closed.as_ref() => {
+                let paid = super::fixed(&e.paid, 6).ok_or_else(bad)?;
+                if Some(e.check(
+                    c,
+                    &self.release,
+                    &self.payee_id,
+                    &self.currency,
+                    paid,
+                    false,
+                )?) != self.history_digest
+                {
+                    return Err(bad());
+                }
+                paid
+            }
+            _ => return Err(bad()),
+        };
         let (raw,author):(String,String)=c.conn().query_row(
             "SELECT snapshot,author FROM contract_drafts WHERE id=? AND label_id=? AND release_id=?
-             AND version=? AND digest=? AND rate_ppm=? AND advance_micros=0 AND currency=? AND territory=?
+             AND version=? AND digest=? AND rate_ppm=? AND advance_micros=? AND currency=? AND territory=?
              AND term_months=json_extract(snapshot,'$.input.term_months')",
-            params![self.draft,self.label,self.release,self.version,self.digest,self.rate,self.currency,self.territory],
+            params![self.draft,self.label,self.release,self.version,self.digest,self.rate,advance,self.currency,self.territory],
             |r|Ok((r.get(0)?,r.get(1)?)))?;
         let snap: Snapshot = serde_json::from_str(&raw)?;
         let t = &snap.input;
@@ -106,12 +153,20 @@ impl Review {
             self.version,
             &snap,
         ))?) != self.digest
-            || amounts(t)? != (self.rate, 0)
+            || amounts(t)? != (self.rate, advance)
             || t.currency != self.currency
             || t.territory != self.territory
             || until(&self.start, t.term_months)? != self.until
         {
             return Err(bad());
+        }
+        if let Some(target) = &self.supersedes {
+            let clause = format!("Supersedes SHA-256 {target} from {}", self.start);
+            if !t.template.lines().any(|line| line == clause)
+                || !snap.lines.iter().any(|line| line.text == clause)
+            {
+                return Err(bad());
+            }
         }
         let trail = signing::trail(c, &self.draft)?;
         let reviewed = trail.get(..self.signatures).ok_or_else(bad)?;
@@ -132,8 +187,25 @@ impl Review {
     }
 
     pub(crate) fn provenance(&self) -> String {
+        let advance = self.evidence.as_ref().map_or_else(
+            || "zero advance".to_owned(),
+            |e| {
+                format!(
+                    "Advance paid {} {} · recouped {} · remaining {} as of {} (already in ledger)",
+                    e.paid,
+                    self.currency,
+                    e.recouped,
+                    e.remaining,
+                    royalties::eu(&e.through)
+                )
+            },
+        );
+        let amendment = self
+            .supersedes
+            .as_ref()
+            .map_or_else(String::new, |d| format!("\nSupersedes SHA-256 {d}"));
         format!(
-            "Contract v{} · {}% of net · {} · {} · zero advance\n{} to {} (exclusive)\nContent SHA-256 {}\nSigned PDF SHA-256 {}",
+            "Contract v{} · {}% of net · {} · {} · {advance}{amendment}\n{} to {} (exclusive)\nContent SHA-256 {}\nSigned PDF SHA-256 {}",
             self.version,
             royalties::format_percent(self.rate),
             self.currency,
@@ -158,7 +230,7 @@ pub(crate) fn load(c: &Catalogue, release: &str) -> Result<Vec<Review>> {
         EXISTS(SELECT 1 FROM changes WHERE table_name='royalty_approvals' AND row_id=a.draft
          AND detail=a.review AND at=a.approved_at AND author=json_extract(a.review,'$.owner'))
         FROM royalty_approvals a LEFT JOIN contract_drafts d ON d.id=a.draft
-        WHERE a.release_id=?1 OR d.release_id=?1 ORDER BY a.approved_at",
+        WHERE a.release_id=?1 OR d.release_id=?1 ORDER BY a.rowid",
     )?;
     let mut rows = stmt.query([release])?;
     let mut list = vec![];
@@ -172,11 +244,13 @@ pub(crate) fn load(c: &Catalogue, release: &str) -> Result<Vec<Review>> {
             return Err(invalid("Royalty approval failed verification."));
         }
         r.verify(c)?;
+        r.validate_overlap(&list)?;
         list.push(r);
     }
     Ok(list)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build(
     c: &Catalogue,
     user: &str,
@@ -185,6 +259,7 @@ fn build(
     digest: &str,
     payee: &str,
     start: &str,
+    evidence: Option<Evidence>,
 ) -> Result<Review> {
     let v = signing::current(c, user, label, release, digest)?;
     let pdf = v
@@ -193,11 +268,26 @@ fn build(
         .ok_or_else(|| invalid("A signed version is required."))?;
     let t = &v.preview.snapshot.input;
     let (rate, advance) = amounts(t)?;
-    if advance != 0 {
+    if (advance > 0) != evidence.is_some() {
         return Err(invalid(
-            "Advance payment and recoupment cannot be verified. Only zero advances are supported.",
+            "Verify advance payment and recoupment history for a nonzero advance only.",
         ));
     }
+    let mut clauses = t.template.lines().filter(|l| {
+        l.trim_start()
+            .to_ascii_lowercase()
+            .starts_with("supersedes sha-256")
+    });
+    let supersedes = clauses
+        .next()
+        .map(|line| {
+            line.strip_prefix("Supersedes SHA-256 ")
+                .and_then(|s| s.strip_suffix(&format!(" from {start}")))
+                .filter(|_| clauses.next().is_none())
+                .map(str::to_owned)
+                .ok_or_else(|| invalid("Check the signed supersession reference and start date."))
+        })
+        .transpose()?;
     let until = until(start, t.term_months)?;
     let closed: Option<String> =
         c.conn()
@@ -207,13 +297,20 @@ fn build(
     if closed.as_deref().is_some_and(|end| start <= end) {
         return Err(invalid("Start after the last closed period."));
     }
-    for prior in load(c, release)? {
-        if prior.draft == v.id || (start < prior.until.as_str() && until > prior.start) {
-            return Err(invalid(
-                "Version already approved or term overlaps an approval.",
-            ));
-        }
+    let history = load(c, release)?;
+    if history.iter().any(|r| r.draft == v.id) {
+        return Err(invalid("Version already approved."));
     }
+    let history_digest = if let Some(e) = &evidence {
+        if closed.as_ref()!=Some(&e.through) || c.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM royalty_approvals WHERE json_extract(review,'$.evidence.entry')=?
+             OR json_extract(review,'$.evidence.payment_ref')=?)",params![e.entry,e.payment_ref],|r|r.get::<_,bool>(0))? {
+            return Err(invalid("Stale or already linked advance evidence."));
+        }
+        Some(e.check(c, release, payee, &t.currency, advance, true)?)
+    } else {
+        None
+    };
     let before = royalties::splits(c, release)?;
     let mut after = before.clone();
     let mut r = Review {
@@ -236,7 +333,18 @@ fn build(
         before,
         after: vec![],
         closed,
+        evidence,
+        history_digest,
+        supersedes,
     };
+    r.validate_overlap(&history)?;
+    if let Some(target) = &r.supersedes {
+        history
+            .iter()
+            .find(|p| &p.digest == target)
+            .unwrap()
+            .apply(&mut r.before)?;
+    }
     r.apply(&mut after)?;
     r.after = after;
     r.verify(c)?;
@@ -257,9 +365,23 @@ impl Pending {
         payee: &str,
         start: &str,
     ) -> Result<(String, &Review)> {
+        self.review_with_evidence(c, user, label, release, digest, payee, start, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn review_with_evidence(
+        &mut self,
+        c: &Catalogue,
+        user: &str,
+        label: &str,
+        release: &str,
+        digest: &str,
+        payee: &str,
+        start: &str,
+        evidence: Option<Evidence>,
+    ) -> Result<(String, &Review)> {
         self.0 = None;
         let _tx = c.conn().unchecked_transaction()?;
-        let r = build(c, user, label, release, digest, payee, start)?;
+        let r = build(c, user, label, release, digest, payee, start, evidence)?;
         let (token, review) = self.0.insert((db::new_id(), r));
         Ok((token.clone(), review))
     }
@@ -282,6 +404,7 @@ impl Pending {
             &r.digest,
             &r.payee_id,
             &r.start,
+            r.evidence.clone(),
         )? != r
         {
             return Err(stale());
@@ -321,9 +444,17 @@ pub(crate) fn report_terms(
     if db::valid_date(&start).is_none() || db::valid_date(&end).is_none() || start > end {
         return Err(bad("Invalid report dates."));
     }
-    let mut matched = None;
+    let mut matched: Option<usize> = None;
     for (i, r) in history.iter().enumerate() {
         if end < r.start || start >= r.until {
+            continue;
+        }
+        // An amendment can outlast the original. Its own interval controls
+        // a report wholly inside it, even across the earlier expiry.
+        if history[i + 1..]
+            .iter()
+            .any(|a| a.supersedes.as_ref() == Some(&r.digest) && start >= a.start && end < a.until)
+        {
             continue;
         }
         if start < r.start || end >= r.until || matched.is_some() {

@@ -194,12 +194,13 @@ pub async fn approval_review(
     digest: String,
     payee: String,
     start: String,
+    evidence: Option<approval::Evidence>,
 ) -> CmdResult<serde_json::Value> {
     auth::with_local_user(|user| {
         let mut pending = state.approval.lock().map_err(err)?;
         with(&state, |c| {
-            Ok(serde_json::to_value(pending.review(
-                c, user, &label, &release, &digest, &payee, &start,
+            Ok(serde_json::to_value(pending.review_with_evidence(
+                c, user, &label, &release, &digest, &payee, &start, evidence,
             )?)?)
         })
     })

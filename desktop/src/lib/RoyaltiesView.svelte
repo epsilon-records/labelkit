@@ -3,6 +3,8 @@
 	import { ask, open, save } from '@tauri-apps/plugin-dialog';
 	import { onMount } from 'svelte';
 	import {
+		api,
+		type ReleaseSummary,
 		euDate,
 		isoDate,
 		money,
@@ -200,6 +202,8 @@
 	let newPayee = $state('');
 	let email = $state('');
 	let iban = $state('');
+	let releaseOptions = $state<ReleaseSummary[]>([]);
+	let advanceRelease = $state('');
 	let entry = $state({ kind: 'advance', amount: '', currency: 'EUR', date: '', note: '' });
 	const current = $derived(payees.find((p) => p.payee.id === selected));
 	// Entries shown always belong to `entriesFor`; a reply for an earlier pick is dropped.
@@ -219,12 +223,18 @@
 	}
 	async function openPayee(id: string) {
 		selected = id;
+		advanceRelease = '';
 		entries = [];
 		entriesFor = null;
 		const p = payees.find((x) => x.payee.id === id);
 		email = p?.payee.email ?? '';
 		iban = p?.payee.iban ?? '';
 		await loadEntries(id);
+		try {
+			releaseOptions = await api.listReleases('');
+		} catch (e) {
+			onerror(String(e));
+		}
 	}
 
 	// ---- payouts
@@ -502,7 +512,7 @@
 						run(async () => {
 							await royalties.addEntry({
 								payeeId: current.payee.id,
-								releaseId: null,
+								releaseId: entry.kind === 'advance' && advanceRelease ? advanceRelease : null,
 								kind: entry.kind,
 								amount: entry.amount,
 								currency: entry.currency,
@@ -521,6 +531,16 @@
 							<option value="adjustment">Adjustment (+ or −)</option>
 						</select>
 					</label>
+					{#if entry.kind === 'advance'}
+						<label>
+							Release<select bind:value={advanceRelease}>
+								<option value="">Unassigned</option>
+								{#each releaseOptions as r (r.id)}<option value={r.id}>
+										{r.title} · {r.upc}
+									</option>{/each}
+							</select>
+						</label>
+					{/if}
 					<label>Amount <input bind:value={entry.amount} class="mono" required /></label>
 					<label>
 						Currency <input bind:value={entry.currency} class="mono" maxlength="3" required />
@@ -535,7 +555,9 @@
 						{#each entriesFor === current.payee.id ? entries : [] as e (e.id)}
 							<tr>
 								<td class="mono">{euDate(e.on_date)}</td>
-								<td>{e.kind}</td>
+								<td>
+									{e.kind}{#if e.kind === 'advance' && e.statement_id}<br />Ledger ID · {e.id}{/if}
+								</td>
 								<td>{e.release ?? ''}{e.note ? ` · ${e.note}` : ''}</td>
 								<td class="n mono">{money(e.amount_micros, e.currency)}</td>
 								<td>
