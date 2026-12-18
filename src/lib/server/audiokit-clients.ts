@@ -1,5 +1,6 @@
 import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { open, parseKeyRing, seal, type KeyRing, type SealContext } from './audiokit-credentials';
+import { pendingWithdrawal } from './audiokit-withdrawal';
 import { AudioKitClient } from './audio/client';
 import type { AudioProvider } from './audio/provider';
 import type { LabelClientsBilling } from './audio/billing';
@@ -321,6 +322,7 @@ export async function advanceLabelClients(db: Database, billing: LabelClientsBil
 					.from(audiokitJobs)
 					.where(
 						and(
+							eq(audiokitJobs.orgId, row.orgId),
 							eq(audiokitJobs.clientId, row.clientId),
 							or(inArray(audiokitJobs.status, ['queued', 'submitted']), pendingWithdrawal)
 						)
@@ -355,9 +357,3 @@ export async function advanceLabelClients(db: Database, billing: LabelClientsBil
 	}
 	return summary;
 }
-
-// Keep the original label client available until cancellation is confirmed.
-export const pendingWithdrawal = and(
-	eq(audiokitJobs.status, 'canceled'),
-	sql`${audiokitJobs.error} @> '{"code":"consent_withdrawn","cancelPending":true}'::jsonb`
-);
