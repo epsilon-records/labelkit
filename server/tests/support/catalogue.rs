@@ -1,5 +1,8 @@
 #[path = "media.rs"]
 mod media;
+#[cfg(feature = "test-host")]
+#[path = "owner_page.rs"]
+mod owner_page;
 use super::*;
 
 const ORG: &str = "20000000-0000-7000-8000-000000000001";
@@ -423,6 +426,9 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
           AND nullif(current_setting('request.jwt.claim.sub',true),'') IS NULL AND current_user::text=$1", &[&worker]).unwrap().get::<_,bool>(0));
     };
     clean(host.worker);
+    #[cfg(feature = "test-host")]
+    let id = owner_page::exercise(&mut host, &mut admin, &cookie, &other_cookie, &facts);
+    #[cfg(not(feature = "test-host"))]
     let id = host
         .confirm_test_enqueue(&cookie, &review, version, at(0))
         .unwrap();

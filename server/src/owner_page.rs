@@ -1,0 +1,365 @@
+//! Server-held, single-use forms. Keep one current page per private session,
+//! replacing it on restart. Submit all form pairs (including duplicates) via
+//! an integrity-checked POST. On failure discard the page and start again.
+use super::*;
+use crate::test_host::{Review, TestHost};
+
+pub struct OwnerPage {
+    token: String,
+    stage: Stage,
+}
+
+enum Stage {
+    Choose(CatalogueDraft, DeliveryFacts, Vec<Value>),
+    Approve(CatalogueDraft, DeliveryFacts, u32),
+    Confirm(Review),
+    Queued(JobId, u32),
+}
+
+fn token(tx: &mut Transaction<'_>) -> Result<String, StorageError> {
+    Ok(tx
+        .query_one("SELECT gen_random_uuid()::text", &[])?
+        .try_get(0)?)
+}
+
+fn required(value: &Value) -> Result<&str, StorageError> {
+    value.as_str().ok_or(StorageError::Catalogue)
+}
+
+impl TestHost<'_> {
+    /// Supply trusted ERN facts for this release. No metadata is guessed.
+    pub fn choose_media(
+        &mut self,
+        cookie: &str,
+        release: &str,
+        facts: DeliveryFacts,
+    ) -> Result<OwnerPage, StorageError> {
+        self.authenticated(cookie, |mut tx| {
+            let draft = CatalogueDraft::load(&mut tx, release)?;
+            if draft.source["recordings"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+            {
+                return Err(StorageError::Catalogue);
+            }
+            tx.batch_execute("SET LOCAL ROLE labelkit_app")?;
+            let files = tx
+                .query(include_str!("candidates.sql"), &[&release])?
+                .into_iter()
+                .map(|row| {
+                    Ok(serde_json::json!({
+                        "id":row.try_get::<_,String>(0)?,
+                        "desktop":row.try_get::<_,Option<String>>(1)?,
+                        "owner":row.try_get::<_,Option<String>>(2)?,
+                        "recording":row.try_get::<_,Option<String>>(3)?,
+                        "format":row.try_get::<_,String>(4)?,
+                        "size":row.try_get::<_,i64>(5)?,
+                        "digest":row.try_get::<_,String>(6)?
+                    }))
+                })
+                .collect::<Result<Vec<_>, postgres::Error>>()?;
+            Ok(OwnerPage {
+                token: token(&mut tx)?,
+                stage: Stage::Choose(draft, facts, files),
+            })
+        })
+    }
+}
+
+fn take(fields: &mut BTreeMap<String, String>, name: &str) -> Result<String, StorageError> {
+    fields.remove(name).ok_or(StorageError::Catalogue)
+}
+
+fn select(
+    tx: &mut Transaction<'_>,
+    draft: CatalogueDraft,
+    facts: DeliveryFacts,
+    files: &[Value],
+    mut fields: BTreeMap<String, String>,
+) -> Result<Stage, StorageError> {
+    if CatalogueDraft::load(tx, &draft.release)? != draft {
+        return Err(StorageError::Catalogue);
+    }
+    let mut pick = |name: &str| {
+        let index = take(&mut fields, name)?
+            .parse::<usize>()
+            .map_err(|_| StorageError::Catalogue)?;
+        files.get(index).cloned().ok_or(StorageError::Catalogue)
+    };
+    let cover = pick("cover")?;
+    let mut choices = MediaSelection {
+        desktop_release: required(&cover["desktop"])?.into(),
+        cover: required(&cover["id"])?.into(),
+        masters: BTreeMap::new(),
+    };
+    let mut expected = Vec::new();
+    for row in draft.source["recordings"]
+        .as_array()
+        .ok_or(StorageError::Catalogue)?
+    {
+        let recording = required(&row["id"])?;
+        let mut file = pick(recording)?;
+        let id = required(&file["id"])?.to_owned();
+        let master = if file["desktop"].is_null() {
+            MasterSelection::Web { id }
+        } else {
+            file["recording"] = recording.into();
+            MasterSelection::Desktop {
+                id,
+                owner: required(&file["owner"])?.into(),
+            }
+        };
+        choices.masters.insert(recording.into(), master);
+        expected.push(file);
+    }
+    expected.push(cover);
+    if !fields.is_empty() {
+        return Err(StorageError::Catalogue);
+    }
+    let selected = CatalogueDraft::select(tx, &draft.release, &choices)?;
+    let mut original = draft.source;
+    original["media"] = Value::Array(expected);
+    original["selection"] = selected.source["selection"].clone();
+    if selected.source != original
+        || selected.latest != draft.latest
+        || selected.actor != draft.actor
+        || selected.tenant != draft.tenant
+    {
+        return Err(StorageError::Catalogue);
+    }
+    facts.complete(selected.source.clone(), &selected.tenant)?;
+    let version = selected.approval_version(&facts)?;
+    Ok(Stage::Approve(selected, facts, version))
+}
+
+impl OwnerPage {
+    pub fn job(&self) -> Option<&JobId> {
+        match &self.stage {
+            Stage::Queued(job, _) => Some(job),
+            _ => None,
+        }
+    }
+
+    pub fn submit(
+        self,
+        host: &mut TestHost<'_>,
+        cookie: &str,
+        pairs: Vec<(String, String)>,
+        now: SystemTime,
+    ) -> Result<Self, StorageError> {
+        let count = pairs.len();
+        let mut fields: BTreeMap<_, _> = pairs.into_iter().collect();
+        if fields.len() != count || take(&mut fields, "page")? != self.token {
+            return Err(StorageError::Catalogue);
+        }
+        match self.stage {
+            Stage::Choose(draft, facts, files) => host.authenticated(cookie, |mut tx| {
+                Ok(Self {
+                    token: token(&mut tx)?,
+                    stage: select(&mut tx, draft, facts, &files, fields)?,
+                })
+            }),
+            Stage::Approve(draft, facts, version)
+                if fields.len() == 1 && take(&mut fields, "approve")? == version.to_string() =>
+            {
+                let next = host.authenticated(cookie, |mut tx| {
+                    let next = token(&mut tx)?;
+                    draft.approve(tx, &facts)?;
+                    Ok(next)
+                })?;
+                let review = host.review(cookie, &draft.release)?;
+                let (approved, source, approved_facts) = review.inputs();
+                if review.0.actor != draft.actor
+                    || approved != version
+                    || source != &draft.source
+                    || approved_facts != &facts
+                {
+                    return Err(StorageError::Catalogue);
+                }
+                Ok(Self {
+                    token: next,
+                    stage: Stage::Confirm(review),
+                })
+            }
+            Stage::Confirm(review)
+                if fields.len() == 1
+                    && take(&mut fields, "confirm")? == review.inputs().0.to_string() =>
+            {
+                let version = review.inputs().0;
+                let id = host.confirm_test_enqueue(cookie, &review, version, now)?;
+                Ok(Self {
+                    token: String::new(),
+                    stage: Stage::Queued(id, version),
+                })
+            }
+            _ => Err(StorageError::Catalogue),
+        }
+    }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn text(v: &Value) -> String {
+    escape(v.as_str().unwrap_or_default())
+}
+
+fn files_html(files: &[Value], recording: Option<&str>, choosing: bool) -> String {
+    let mut html = String::new();
+    let name = recording.unwrap_or("cover");
+    for (i, file) in files.iter().enumerate() {
+        let web = file["recording"].as_str();
+        let show = if choosing {
+            if recording.is_none() {
+                file["format"] != "wav"
+            } else {
+                file["format"] == "wav" && (web.is_none() || web == recording)
+            }
+        } else {
+            web == recording
+        };
+        if !show {
+            continue;
+        }
+        let origin = if file["desktop"].is_null() {
+            "Web".to_string()
+        } else {
+            format!(
+                "Desktop release {}<br>Desktop owner {}",
+                text(&file["desktop"]),
+                text(&file["owner"])
+            )
+        };
+        let input = if choosing {
+            format!(
+                r#"<input type="radio" name="{}" value="{i}" required> "#,
+                escape(name)
+            )
+        } else {
+            String::new()
+        };
+        html += &format!(
+            "<label>{input}<b>Verified {} · {} bytes</b><br>{origin}<br>File {}<br><code>SHA-256 {}</code></label>",
+            text(&file["format"]).to_uppercase(),
+            file["size"].as_u64().unwrap_or_default(),
+            text(&file["id"]),
+            text(&file["digest"])
+        );
+    }
+    if html.is_empty() {
+        html.push_str(
+            "<strong>No verified file available. Finish verification and restart.</strong>",
+        )
+    }
+    html
+}
+
+impl OwnerPage {
+    pub fn html(&self) -> String {
+        include_str!("owner_page.html").replace("<!-- content -->", &self.content())
+    }
+
+    fn content(&self) -> String {
+        let mut html = String::new();
+        let (source, facts, version, action, files) = match &self.stage {
+            Stage::Queued(job, version) => {
+                return format!(
+                    "<h1>Test queued</h1><p>Version {version} · Job {}</p>",
+                    job.0
+                );
+            }
+            Stage::Choose(d, f, files) => (
+                &d.source,
+                f,
+                d.latest.as_ref().map_or(0, |a| a.version),
+                "choose",
+                files.as_slice(),
+            ),
+            Stage::Approve(d, f, v) => (
+                &d.source,
+                f,
+                *v,
+                "approve",
+                d.source["media"].as_array().unwrap().as_slice(),
+            ),
+            Stage::Confirm(r) => {
+                let (v, s, f) = r.inputs();
+                (
+                    s,
+                    f,
+                    v,
+                    "confirm",
+                    s["media"].as_array().unwrap().as_slice(),
+                )
+            }
+        };
+        let choosing = action == "choose";
+        let heading = match action {
+            "choose" if version == 0 => "Choose files · No previous approval".into(),
+            "choose" => format!("Choose files · Last approval v{version}"),
+            "approve" => format!("Review version {version}"),
+            _ => format!("Approved version {version}"),
+        };
+        let r = &source["release"];
+        html += &format!(
+            r#"<h1>{}</h1><p>{} · {} · UPC {}<br>Web release {}</p><h2>{heading}</h2><form method="post"><input type="hidden" name="page" value="{}">"#,
+            text(&r["title"]),
+            text(&r["versionTitle"]),
+            text(&source["label"]["name"]),
+            text(&r["upc"]),
+            text(&r["id"]),
+            self.token
+        );
+        if choosing {
+            html += "<p>Choose artwork and one master per recording. All desktop files must share the artwork’s desktop release ID. Check each desktop owner ID against your local catalogue.</p>"
+        }
+        html += &format!(
+            "<fieldset><legend>Artwork</legend>{}</fieldset>",
+            files_html(files, None, choosing)
+        );
+        for row in source["recordings"].as_array().unwrap() {
+            let id = row["id"].as_str().unwrap();
+            let tracks = source["tracks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|t| t["recordingId"] == id)
+                .map(|t| {
+                    format!(
+                        "Disc {} · Track {}",
+                        t["disc"].as_u64().unwrap_or_default(),
+                        t["position"].as_u64().unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            html += &format!(
+                "<fieldset><legend>{tracks} · {}</legend>{} · ISRC {}<br>Web recording {}<h3>Master</h3>{}</fieldset>",
+                text(&row["title"]),
+                text(&row["versionTitle"]),
+                text(&row["isrc"]),
+                escape(id),
+                files_html(files, Some(id), choosing)
+            );
+        }
+        if choosing {
+            html += "<button>Review selection</button>";
+        } else {
+            let verb = if action == "approve" {
+                "Approve these files and metadata for"
+            } else {
+                "Queue a fake test delivery for"
+            };
+            html += &format!(
+                r#"<details><summary>Delivery metadata</summary><pre>{}</pre></details><label><input type="checkbox" name="{action}" value="{version}" required> {verb} version {version}</label><button>{verb} version {version}</button>"#,
+                escape(&serde_json::to_string_pretty(facts).unwrap())
+            );
+        }
+        html + "</form>"
+    }
+}

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>LabelKit · DDEX test delivery</title>
+	<style>
+		body {
+			margin: 0;
+			background: #f5f6f8;
+			color: #172534;
+			font: 1rem/1.5 system-ui;
+			overflow-wrap: anywhere;
+		}
+		main {
+			max-width: 46rem;
+			margin: auto;
+			padding: 1.25rem;
+		}
+		header {
+			padding: 0.8rem;
+			background: #fff1ca;
+			color: #663b00;
+			border-left: 0.3rem solid #ce7800;
+		}
+		fieldset {
+			min-width: 0;
+			margin: 1rem 0;
+			padding: 1rem;
+			border: 1px solid #becad5;
+			background: white;
+		}
+		legend,
+		button {
+			font-weight: 700;
+		}
+		label {
+			display: block;
+			padding: 0.8rem;
+			border: 1px solid #ccd4dc;
+			margin: 0.75rem 0;
+			border-radius: 0.4rem;
+		}
+		label:has(input),
+		button,
+		summary {
+			cursor: pointer;
+		}
+		label:has(:checked) {
+			background: #e2f5ef;
+			border-color: #096553;
+		}
+		input {
+			accent-color: #096553;
+		}
+		pre {
+			white-space: pre-wrap;
+		}
+		button {
+			font: inherit;
+			background: #096553;
+			color: white;
+			padding: 0.85rem 1rem;
+			border: 0;
+			border-radius: 0.4rem;
+		}
+		form:invalid button {
+			background: #526371;
+		}
+		form:has(strong) button {
+			display: none;
+		}
+	</style>
+	<main>
+		<header><b>DDEX · Test only</b> · Fake partner · No store delivery</header>
+		<!-- content -->
+	</main>
+</html>

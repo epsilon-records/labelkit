@@ -26,7 +26,7 @@ pub struct TestHost<'a> {
 }
 
 /// Retained by the host, never decoded from a confirmation request.
-pub struct Review(CatalogueRelease);
+pub struct Review(pub(crate) CatalogueRelease);
 
 impl Review {
     pub fn inputs(&self) -> (u32, &serde_json::Value, &DeliveryFacts) {
@@ -38,7 +38,7 @@ impl TestHost<'_> {
     // Match resolveLabelSession's host, expiry and idle rules. This test
     // action does not extend the session. Hold the session and domain stable
     // for this operation only, never across the user's review interval.
-    fn authenticated<T>(
+    pub(crate) fn authenticated<T>(
         &mut self,
         cookie: &str,
         run: impl FnOnce(Transaction<'_>) -> Result<T, StorageError>,
@@ -116,3 +116,6 @@ impl TestHost<'_> {
         })
     }
 }
+
+#[cfg(feature = "test-host")]
+pub use crate::catalogue::owner_page::OwnerPage;
