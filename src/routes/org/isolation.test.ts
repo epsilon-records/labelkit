@@ -63,20 +63,18 @@ it('isolates recordings and signed exports across switches, pinned sessions and 
 			.returning();
 		const id = uuidv7();
 		const objectKey = masterKey(orgId, recording.id, id);
-		await db
-			.insert(masters)
-			.values({
-				id,
-				orgId,
-				recordingId: recording.id,
-				objectKey,
-				fileName: 'master.wav',
-				sizeBytes: 1024,
-				uploadedBy: userId,
-				status: 'ready',
-				completedAt: new Date(),
-				sha256: 'a'.repeat(64)
-			});
+		await db.insert(masters).values({
+			id,
+			orgId,
+			recordingId: recording.id,
+			objectKey,
+			fileName: 'master.wav',
+			sizeBytes: 1024,
+			uploadedBy: userId,
+			status: 'ready',
+			completedAt: new Date(),
+			sha256: 'a'.repeat(64)
+		});
 		return { orgId, recording, id, objectKey };
 	}
 	const a = await seed('label-a');
