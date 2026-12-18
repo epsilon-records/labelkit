@@ -80,3 +80,27 @@ export function cachedBrandIcon(host: string | null | undefined): Buffer | null 
 export function clearBrandCache() {
 	cache.clear();
 }
+
+/** Never cache a member's selection by host. A data URL keeps the shared portal's
+ * logo out of the public, host-keyed icon endpoint and its HTTP cache. */
+export async function portalBrand(tx: Database, orgId: string, host: Brand) {
+	const [row] = await tx
+		.select({
+			name: orgs.name,
+			displayName: orgs.displayName,
+			accent: orgs.accentColor,
+			png: orgs.faviconPng
+		})
+		.from(orgs)
+		.where(eq(orgs.id, orgId))
+		.limit(1);
+	if (!row || (host.orgId !== orgId && !row.displayName && !row.accent && !row.png))
+		return { ...DEFAULT_BRAND, logo: null };
+	return {
+		orgId,
+		name: row.displayName ?? row.name,
+		accent: row.accent,
+		favicon: null,
+		logo: row.png ? `data:image/png;base64,${row.png}` : null
+	};
+}

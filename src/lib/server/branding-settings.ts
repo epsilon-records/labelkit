@@ -186,6 +186,8 @@ export function checkIcon(bytes: Uint8Array): { size: number } {
 export function parseDisplayName(input: string): string | null {
 	const name = input.trim();
 	if (!name) return null;
+	if (/\p{Cc}|\p{Bidi_Control}/u.test(name))
+		throw new BrandingError(400, 'Remove control characters from the display name.', 'displayName');
 	if (name.length > 60)
 		throw new BrandingError(400, 'The display name can be at most 60 characters.', 'displayName');
 	return name;
@@ -194,7 +196,7 @@ export function parseDisplayName(input: string): string | null {
 /** "C6F432" or "#c6f432" → "#c6f432"; blank → null (the default accent). */
 export function parseAccent(input: string): string | null {
 	const hex = input.trim().replace(/^#/, '');
-	if (!hex) return null;
+	if (!input.trim()) return null;
 	if (!/^[0-9a-fA-F]{6}$/.test(hex)) {
 		throw new BrandingError(
 			400,
