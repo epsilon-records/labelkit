@@ -564,6 +564,7 @@ URLs, project IDs or configuration objects from the caller.
    Stage the matching service before enabling remote mode. Old path-based clients and new
    servers are incompatible. Drain callers before switching versions and roll both sides back
    together if needed. Run `pnpm test src/lib/server/domain-client.test.ts` with fake providers.
+
 3. After the service is ready, set the site's private `DOMAIN_SERVICE_ORIGIN` (HTTPS origin
    without trailing slash) and matching `DOMAIN_SERVICE_KEY` together. Remove both provider
    tokens and their target IDs from the site in the same rollout. Confirm by variable name
