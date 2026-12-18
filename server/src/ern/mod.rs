@@ -152,7 +152,7 @@ fn digits(s: &str) -> bool {
 const RELEASE_TYPES: &[(&str, &str)] = &[("single", "Single"), ("ep", "EP"), ("album", "Album")];
 const CONTRIBUTORS: &[(&str, &str)] = &[
     ("remixer", "Remixer"),
-    ("producer", "Producer"),
+    // AVS 12 has no generic Producer. Do not infer StudioProducer or InitialProducer.
     ("composer", "Composer"),
     ("mixer", "MixingEngineer"),
     ("mastering", "MasteringEngineer"),
@@ -272,13 +272,10 @@ impl Snapshot {
             }
             let display = matches!(c.role.as_str(), "main" | "featured");
             match (&c.release_id, &c.recording_id) {
-                (Some(id), None) if *id == r.id && display => (),
+                (Some(id), None) if *id == r.id && display => {}
                 (None, Some(id))
                     if used.contains(id)
-                        && (display || lookup(CONTRIBUTORS, &c.role).is_some()) =>
-                {
-                    ()
-                }
+                        && (display || lookup(CONTRIBUTORS, &c.role).is_some()) => {}
                 _ => return Err(Invalid("credits.target or role")),
             }
             if c.role == "main" {

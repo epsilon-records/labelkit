@@ -36,7 +36,7 @@ Use fresh output directories for each run. Generated XML and downloaded schemas 
 
 The server takes a trusted, single-tenant snapshot matching the metadata-only TypeScript fixture. Deserialize it as `labelkit_server::ern::Snapshot`. Supply the authenticated tenant separately to `Snapshot::generate`, or use `DurableQueue::enqueue_test_release` with a tenant-bound queue. Read approvals and identifiers from trusted catalogue data. The queue derives the release ID from the snapshot, generates once before enqueue and persists the resulting TestMessage with the version. Retries reuse that submission. An uncertain outcome still requires independent reconciliation.
 
-This path only covers new releases with fake partners. It rejects unsupported rights, writer shares, deal terms and unknown fields. It supplies no assets, partner transport or catalogue reader. The XML renderer adapts the desktop exporter without linking the desktop runtime. Contributor roles use the XSD-required nested `Value` as in the desktop exporter.
+This path only covers new releases with fake partners. It rejects unsupported rights, writer shares, deal terms and unknown fields. It supplies no assets, partner transport or catalogue reader. The XML renderer adapts the desktop exporter without linking the desktop runtime. Contributor roles use the XSD-required nested `Value` as in the desktop exporter. The pinned AVS 12 rejects the proposed generic `Producer` code. A recording credit of `producer` blocks server generation until its specific role is confirmed.
 
 The mapping test writes synthetic JSON alongside each successful XML fixture. Between the two commands above, run the following to include the server output in schema validation.
 

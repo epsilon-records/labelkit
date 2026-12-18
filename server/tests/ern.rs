@@ -97,10 +97,22 @@ fn escaped_text_and_contributor_role() {
     let mut credit = s["credits"][1].clone();
     credit["id"] = json!("00000000-0000-7000-8000-000000000009");
     credit["role"] = json!("producer");
-    s["credits"].as_array_mut().unwrap().push(credit);
+    s["credits"].as_array_mut().unwrap().push(credit.clone());
+    assert!(generate(s.clone()).is_err());
+    s["credits"].as_array_mut().unwrap().pop();
+    for (n, role) in ["remixer", "composer", "mixer", "mastering"]
+        .iter()
+        .enumerate()
+    {
+        credit["id"] = json!(format!("00000000-0000-7000-8000-00000000001{n}"));
+        credit["role"] = json!(role);
+        s["credits"].as_array_mut().unwrap().push(credit.clone());
+    }
     let xml = generate(s).unwrap();
     assert!(xml.contains("&amp;amp; &lt;tag&gt; &quot;quoted&quot;&#13;"));
-    assert!(xml.contains("<Value>Producer</Value>"));
+    for value in ["Remixer", "Composer", "MixingEngineer", "MasteringEngineer"] {
+        assert!(xml.contains(&format!("<Value>{value}</Value>")));
+    }
     if let Some(dir) = std::env::var_os("ERN_FIXTURE_DIR") {
         fs::write(
             std::path::Path::new(&dir).join("server-contributor.xml"),
