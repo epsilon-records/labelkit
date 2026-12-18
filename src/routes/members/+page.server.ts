@@ -119,7 +119,8 @@ export const actions: Actions = {
 				addMember(tx, ctx, {
 					userId: invited.userId,
 					role: parsed.data.role,
-					emailed: invited.emailed
+					emailed: invited.emailed,
+					seatLimit: limits?.seats
 				})
 			);
 			return { outcome, email: parsed.data.email };

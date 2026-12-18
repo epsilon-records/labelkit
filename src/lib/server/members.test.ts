@@ -5,6 +5,7 @@ import { EditError } from './catalog-edit';
 import { auditLog, memberships, orgs } from './db/schema';
 import { asUser } from './db/scoped';
 import { addMember, canManageMembers, changeRole, listMembers, removeMember } from './members';
+import { LIMIT_MESSAGES } from './plans';
 import { createTestDb } from './test-db';
 
 // Invented labels and people. ownerA owns A; viewerA is a viewer there. ownerB owns B.
@@ -104,6 +105,29 @@ describe('member management (EPSILON-87)', () => {
 	}
 
 	describe('coordinated concurrent changes', () => {
+		it('awards the last seat once and leaves the other label independent', async () => {
+			const invite = (tx: Database, orgId: string, owner: string, userId: string) =>
+				asUser(tx, owner, (scoped) =>
+					addMember(
+						scoped,
+						{ orgId, actor: actor(owner) },
+						{ userId, role: 'viewer', emailed: false, seatLimit: 3 }
+					)
+				);
+			const results = await interleave(
+				(tx) => invite(tx, orgA, ownerA, invitee),
+				(tx) => invite(tx, orgA, ownerA, ownerB)
+			);
+			expect(results).toMatchObject([
+				{ status: 'fulfilled', value: 'added' },
+				{ status: 'rejected', reason: { fields: { form: LIMIT_MESSAGES.seats(3) } } }
+			]);
+			expect(await membersOf(orgA)).toHaveLength(3);
+			expect(await auditOf(orgA)).toHaveLength(1);
+			await expect(invite(db, orgB, ownerB, invitee)).resolves.toBe('added');
+			expect(await membersOf(orgB)).toHaveLength(2);
+		});
+
 		it.each(['rights_admin', 'catalog_manager', 'remove'] as const)(
 			'locks the audit role before a concurrent %s',
 			async (next) => {
