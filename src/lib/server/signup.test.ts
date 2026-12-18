@@ -140,7 +140,7 @@ describe('self-serve label creation (EPSILON-130)', () => {
 		// Hold the winning write uncommitted until PostgreSQL confirms the other
 		// request is waiting on this transaction. Distinct slugs avoid a unique-key wait.
 		const { competing } = await asUser(db, user, async (tx) => {
-			const [winner] = await tx.execute(sql`select pg_backend_pid() as pid`);
+			const [winner] = (await tx.execute(sql`select pg_backend_pid() as pid`)) as { pid: number }[];
 			expect(await createLabel(tx, { name: 'Third', slug: 'third' })).toMatchObject({ ok: true });
 			const competing = Promise.allSettled([create('fourth')]);
 			await expect
