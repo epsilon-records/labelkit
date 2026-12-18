@@ -170,7 +170,7 @@ impl Snapshot {
     pub(crate) fn release_id(&self) -> &str {
         &self.release.id
     }
-    fn validate(&self, tenant: &str) -> Result<(), Invalid> {
+    pub(crate) fn validate(&self, tenant: &str) -> Result<(), Invalid> {
         let r = &self.release;
         let entity = |org: &str, id: &str| org == tenant && UUID.is_match(id);
         if tenant.trim().is_empty()
