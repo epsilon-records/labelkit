@@ -1,7 +1,7 @@
 # LabelKit for desktop
 
 The catalogue on your computer (labelkit 0062). Works offline. One SQLite file holds the
-catalogue; nothing leaves the machine.
+catalogue. Uploading attachments requires an explicit destination.
 
 ## What it does
 
@@ -26,8 +26,8 @@ catalogue; nothing leaves the machine.
 
 ## Not in this version
 
-Sync between computers (Turso), delivery to stores through the distribution partner, uploads, and
-signing in all come later. The Mac app is not signed with an Apple Developer ID yet, so macOS asks
+Sync between computers (Turso), delivery to stores through the distribution partner and
+licence management come later. The Mac app is not signed with an Apple Developer ID yet, so macOS asks
 before opening it the first time: Control-click the app, choose **Open**, then **Open** again.
 
 ## Where things are
@@ -61,3 +61,30 @@ against the official XSDs.
 
 To seed a catalogue from ERN files without the interface:
 `cargo run -p labelkit-core --example import -- catalogue.db release.xml`.
+
+## Uploading release files
+
+Drop a WAV and a JPEG or PNG onto an open release, or choose them individually.
+Select **Upload masters and cover…**, choose the destination label, and confirm.
+The selection applies to this release only. Local release and recording UUIDs are
+references within that label, independent of the retired web catalogue.
+
+Leave the app open to transfer in the background. Restarting resumes the signed-in
+account's queue from `transfers.db` beside the catalogue. It stores paths, hashes and
+part receipts. Each 8 MiB part gets a fresh 15-minute PUT URL. Cancel a changed
+file and attach it again. A cancellation during a request takes effect after the
+request returns. Only the server can mark files verified.
+
+### Server prerequisites
+
+Migration 0053 and the private Supabase function `desktop-upload` must be available
+before enabling uploads. The function checks the caller with Auth and needs
+`UPLOAD_DATABASE_URL` (a restricted login allowed to assume `labelkit_app`, no
+owner rights) and the existing server-side R2 settings. Scope all R2 access to
+the private bucket. Never bundle those settings into the desktop app.
+The function reads back the assembled object as a stream on a separate verification
+request. Validate Edge runtime limits with large WAVs before rollout. Interrupted
+reads restart verification without re-uploading parts. Starts sweep stale desktop
+transfers after 24 hours of inactivity. Web and desktop share ten open slots per
+label. Keep an R2 lifecycle rule for orphaned multipart allocations when a start
+fails between storage allocation and database commit.

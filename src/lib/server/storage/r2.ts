@@ -18,7 +18,7 @@ export interface MasterStorage {
 	/** Presigned GET for downloading an object. */
 	presignGet(key: string, expiresIn: number): Promise<string>;
 	/** Starts a multipart upload and returns its upload id. */
-	createMultipart(key: string): Promise<string>;
+	createMultipart(key: string, contentType?: string): Promise<string>;
 	/** Presigned PUT for one part of a multipart upload. */
 	presignPart(
 		key: string,
@@ -123,10 +123,10 @@ export function createR2Storage(config: R2Config, fetchImpl: typeof fetch = fetc
 
 		presignGet: (key, expiresIn) => presign(objectUrl(key), 'GET', expiresIn),
 
-		async createMultipart(key) {
+		async createMultipart(key, contentType = 'audio/wav') {
 			const res = await call(
 				objectUrl(key, { uploads: '' }),
-				{ method: 'POST', headers: { 'Content-Type': 'audio/wav' } },
+				{ method: 'POST', headers: { 'Content-Type': contentType } },
 				'create multipart upload'
 			);
 			const id = /<UploadId>([^<]+)<\/UploadId>/.exec(await res.text())?.[1];
