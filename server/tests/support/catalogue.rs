@@ -421,7 +421,10 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
     ] {
         admin.batch_execute(deny).unwrap();
         #[cfg(feature = "test-host")]
-        assert_eq!(host.test_status(&cookie, RELEASE).is_ok(), _can_view_history);
+        assert_eq!(
+            host.test_status(&cookie, RELEASE).is_ok(),
+            _can_view_history
+        );
         assert!(matches!(
             host.confirm_test_enqueue(&cookie, &review, 4, at(0)),
             Err(StorageError::Catalogue)
