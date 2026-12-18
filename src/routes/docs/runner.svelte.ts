@@ -1,13 +1,24 @@
 type Member = { userId: string; orgId: string; orgName: string };
 
-async function current(signal: AbortSignal): Promise<Member | null> {
+async function current(signal: AbortSignal): Promise<Member | null | 'unavailable'> {
 	const res = await fetch('/docs/run', { cache: 'no-store', redirect: 'error', signal });
-	return res.status === 200 ? res.json() : null;
+	if (res.status === 403) return 'unavailable';
+	if (res.status === 204) return null;
+	if (res.status !== 200) throw new Error('Session check failed');
+	const member = await res.json();
+	if (
+		typeof member?.userId !== 'string' ||
+		typeof member.orgId !== 'string' ||
+		typeof member.orgName !== 'string'
+	)
+		throw new Error('Invalid session');
+	return member;
 }
 
 // One result across the entire page. Discard forms and data on every session boundary.
 export class Runner {
 	member = $state<Member | null>(null);
+	sessionState = $state<'checking' | 'anonymous' | 'failed' | 'unavailable' | 'ready'>('checking');
 	operation = $state('');
 	pending = $state(false);
 	output = $state('');
@@ -17,6 +28,7 @@ export class Runner {
 		this.controller.abort();
 		this.controller = new AbortController();
 		this.member = null;
+		this.sessionState = 'checking';
 		this.operation = '';
 		this.output = '';
 		this.pending = false;
@@ -25,17 +37,21 @@ export class Runner {
 	refresh = async () => {
 		this.clear();
 		if (document.hidden) return;
-		const { signal } = this.controller;
-		const member = await current(signal).catch(() => null);
-		if (!signal.aborted) this.member = member;
+		await this.verify(this.controller.signal);
 	};
 
 	async verify(signal: AbortSignal) {
-		const latest = await current(signal).catch(() => null);
+		const latest = await current(signal).catch(() => undefined);
 		if (signal.aborted) return false;
+		if (latest === 'unavailable') {
+			this.clear();
+			this.sessionState = 'unavailable';
+			return false;
+		}
 		if (!latest || latest.userId !== this.member?.userId || latest.orgId !== this.member.orgId) {
 			this.clear();
-			this.member = latest;
+			this.member = latest ?? null;
+			this.sessionState = latest === undefined ? 'failed' : latest === null ? 'anonymous' : 'ready';
 			return false;
 		}
 		return true;

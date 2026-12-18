@@ -130,7 +130,12 @@
 												runner.output
 											)}{/if}
 									</form>
-								{:else}
+								{:else if runner.sessionState === 'unavailable'}
+									<p>Choose an active label in LabelKit to run this read.</p>
+								{:else if runner.sessionState === 'failed'}
+									<p>Could not check your session.</p>
+									<Button type="button" onclick={runner.refresh}>Retry session check</Button>
+								{:else if runner.sessionState === 'anonymous'}
 									<p><a href="/login">Log in</a> to run this read with your active label.</p>
 								{/if}
 							{/key}

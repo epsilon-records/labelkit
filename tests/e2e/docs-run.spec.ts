@@ -39,3 +39,32 @@ test('Run discards stale results and fields across label and account changes', a
 	await expect(page.locator('#operation-listArtists button')).toBeEnabled();
 	await expect(page.getByText(/"marker"/)).toHaveCount(0);
 });
+
+test('session failures hide private data and offer retry without a login prompt', async ({
+	page
+}) => {
+	let fail = true;
+	await page.route('**/docs/run', async (route) => {
+		if (route.request().method() === 'POST') {
+			fail = true;
+			return route.fulfill({ json: { marker: 'private' } });
+		}
+		if (fail) return route.fulfill({ status: 503 });
+		await route.fulfill({ json: { userId: 'member', orgId: 'active', orgName: 'Active' } });
+	});
+	await page.goto('/docs');
+	const list = page.locator('#operation-listReleases');
+	const retry = list.getByRole('button', { name: 'Retry session check' });
+	const run = list.getByRole('button', { name: /^Run / });
+	await expect(retry).toBeVisible();
+	await expect(list.getByText('Log in')).toHaveCount(0);
+	fail = false;
+	await retry.click();
+	await run.click();
+	await expect(retry).toBeVisible();
+	await expect(list.getByText(/private/)).toHaveCount(0);
+	await expect(list.getByText('Log in')).toHaveCount(0);
+	fail = false;
+	await retry.click();
+	await expect(run).toBeVisible();
+});

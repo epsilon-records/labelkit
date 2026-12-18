@@ -306,6 +306,11 @@ describe('/v1 reads (database)', () => {
 			} as never);
 		}
 		const first = await run(orgA);
+		const lower = await run(orgA, { operation: 'getRelease', id: releaseA });
+		const upper = await run(orgA, { operation: 'getRelease', id: releaseA.toUpperCase() });
+		const { release } = await lower.json();
+		expect(release.artists).toMatchObject([{ name: 'Alpha Artist' }]);
+		expect((await upper.json()).release.artists).toEqual(release.artists);
 		expect(first.headers.get('cache-control')).toContain('no-store');
 		expect((await first.json()).data).toMatchObject([{ id: releaseA }]);
 		expect((await run(orgB, undefined, orgB, orgA)).status).toBe(409);

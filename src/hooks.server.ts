@@ -303,7 +303,7 @@ const appHandle: Handle = async ({ event, resolve }) => {
 		const m = event.locals.membership;
 		if (!signedIn || !m?.onboardedAt || m.closedAt || m.role === 'agent')
 			return new Response(null, {
-				status: event.request.method === 'GET' ? 204 : 401,
+				status: signedIn ? 403 : event.request.method === 'GET' ? 204 : 401,
 				headers: { 'Cache-Control': 'private, no-store' }
 			});
 		event.locals.db = requestScope(signedIn.user.id, m.orgId);
