@@ -150,7 +150,7 @@ describe('member management (EPSILON-87)', () => {
 				>[0])
 			);
 
-			const invite = (tx: Database, email: string, orgId = orgA, owner = ownerA) =>
+			const invite = async (tx: Database, email: string, orgId = orgA, owner = ownerA) =>
 				actions.invite({
 					locals: {
 						user: { id: owner },
