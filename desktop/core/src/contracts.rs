@@ -1112,6 +1112,20 @@ mod tests {
             (60_010_000, -19_990_000)
         );
         let pdf = pdf_text(&c, &jan.id);
+        c.conn()
+            .execute("INSERT INTO contract_owners VALUES (?, 'owner')", [&other])
+            .unwrap();
+        let mut us = terms.clone();
+        us.advance = "0".into();
+        us.territory = "US".into();
+        us.term_months = 2;
+        let independent = sign_input(&c, &other, &b, us);
+        let token = pending
+            .review(&c, "owner", &other, &b, &independent, &p, "2027-02-01")
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        report(&c, "2027-02-02", "4006381333931", "US", "40.01", "EUR");
         sale(&c, "2027-01-02", "-2");
         // A pre-upgrade manual adjustment cannot hitch a ride on a valid correction.
         c.conn().execute("INSERT INTO ledger(id,payee_id,release_id,kind,amount_micros,currency,on_date,at,author) VALUES ('old',?,?,'adjustment',1000000,'EUR','2027-02-01','then','device')",params![p,a]).unwrap();
@@ -1119,6 +1133,19 @@ mod tests {
         ro::remove_entry(&c, "old").unwrap();
         ro::close_period(&c, "2027-02-01", "2027-02-28").unwrap();
         assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], -20_990_000);
+        let feb = ro::statements(&c, Some(&p)).unwrap().remove(0);
+        assert_eq!(
+            (feb.earned_micros, feb.closing_micros),
+            (-1_000_000, -20_990_000)
+        );
+        assert_eq!(feb.separate.len(), 1);
+        assert_eq!(feb.separate[0].closing_micros, 20_005_000);
+        assert_eq!(feb.separate[0].totals[2], "20,00 EUR");
+        let feb_pdf = pdf_text(&c, &feb.id);
+        for value in ["-20,99 EUR", "20,00 EUR", "4006381333931"] {
+            assert!(feb_pdf.contains(value), "{feb_pdf}");
+        }
+        assert!(ro::prepare_payout(&c, "EUR", "0").is_err());
         terms.advance = "0".into();
         terms
             .template
@@ -1129,6 +1156,7 @@ mod tests {
             .unwrap()
             .0;
         pending.approve(&c, "owner", &token, true).unwrap();
+        report(&c, "2027-02-02", "4006381333931", "US", "-0.01", "EUR");
         sale(&c, "2027-03-02", "2");
         ro::close_period(&c, "2027-03-01", "2027-03-31").unwrap();
         let mar = ro::statements(&c, None).unwrap().remove(0);
@@ -1136,8 +1164,29 @@ mod tests {
             (mar.opening_micros, mar.charged_micros, mar.closing_micros),
             (-20_990_000, 0, -19_990_000)
         );
+        assert_eq!(
+            (
+                mar.separate[0].opening_micros,
+                mar.separate[0].earned_micros,
+                mar.separate[0].closing_micros
+            ),
+            (20_005_000, -5_000, 20_000_000)
+        );
+        assert_eq!(pdf_text(&c, &feb.id), feb_pdf);
+        assert!(
+            c.conn()
+                .execute(
+                    "UPDATE ledger SET amount_micros=0 WHERE statement_id=? AND release_id=?",
+                    params![feb.id, b]
+                )
+                .is_err()
+        );
+        assert_eq!(
+            ro::payees(&c).unwrap()[0].separate[0].closing_micros,
+            20_000_000
+        );
         ro::set_split(&c, &b, "Selected", "50", None).unwrap();
-        report(&c, "2027-04-02", "4006381333931", "US", "40.01", "EUR");
+        report(&c, "2027-04-02", "4006381333931", "US", "40.03", "EUR");
         assert!(ro::close_period(&c, "2027-04-01", "2027-04-30").is_err());
         assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], mar.closing_micros);
         assert_eq!(pdf_text(&c, &jan.id), pdf);
@@ -1150,8 +1199,8 @@ mod tests {
         ro::remove_report(&c, &open.id).unwrap();
         c.conn()
             .execute(
-                "UPDATE ledger SET release_id=? WHERE statement_id=? AND kind='royalty'",
-                params![b, mar.id],
+                "UPDATE ledger SET release_id=? WHERE statement_id=? AND kind='royalty' AND release_id=?",
+                params![b, mar.id,a],
             )
             .unwrap();
         sale(&c, "2027-04-03", "3");

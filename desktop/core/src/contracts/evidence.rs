@@ -50,7 +50,7 @@ impl Evidence {
             .conn()
             .query_row(
                 "SELECT p.period_end FROM ledger l JOIN statements s ON s.id=l.statement_id
-             JOIN statement_periods p ON p.id=s.royalty_period_id
+             JOIN scoped_periods p ON p.id=s.royalty_period_id
              WHERE l.id=? AND l.release_id=? AND l.payee_id=? AND l.currency=? AND l.kind='advance'
              AND l.amount_micros=? AND s.payee_id=l.payee_id AND s.currency=l.currency
              AND s.opening_micros=0 AND p.period_end<=?",
@@ -64,7 +64,7 @@ impl Evidence {
         let mut stmt=c.conn().prepare(
             "SELECT l.id,l.kind,l.amount_micros,l.on_date,l.release_id,l.note,s.id,s.closing_micros,p.period_end
              FROM ledger l LEFT JOIN statements s ON s.id=l.statement_id AND s.payee_id=l.payee_id AND s.currency=l.currency
-             LEFT JOIN statement_periods p ON p.id=s.royalty_period_id
+             LEFT JOIN scoped_periods p ON p.id=s.royalty_period_id
              WHERE l.payee_id=? AND l.currency=? AND (p.period_end BETWEEN ? AND ? OR (? AND p.period_end IS NULL))
              ORDER BY p.period_end,l.id")?;
         let mut rows = stmt.query(params![payee, currency, first, self.through, pending])?;

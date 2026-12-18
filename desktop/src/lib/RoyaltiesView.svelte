@@ -371,7 +371,10 @@
 					{#each statements as s (s.id)}
 						<tr>
 							<td class="mono">{euDate(s.period_end)}</td>
-							<td>{s.payee}</td>
+							<td>
+								{s.payee}{#if s.separate.length}
+									· Advance balance{/if}
+							</td>
 							<td class="n mono">{s.totals[0]}</td>
 							<td class="n mono">{s.totals[1]}</td>
 							<td class="n mono">{s.totals[2]}</td>
@@ -391,6 +394,17 @@
 								<button class="btn small" type="button" onclick={() => savePdf(s)}>PDF…</button>
 							</td>
 						</tr>
+						{#each s.separate as scope}
+							<tr>
+								<td class="mono">{euDate(s.period_end)}</td>
+								<td>{s.payee} · {scope.name}</td>
+								<td class="n mono">{scope.totals[0]}</td>
+								<td class="n mono">{scope.totals[1]}</td>
+								<td class="n">—</td><td class="n">—</td>
+								<td class="n mono"><strong>{scope.totals[2]}</strong></td>
+								<td>Separate</td>
+							</tr>
+						{/each}
 						{#if expanded === s.id}
 							<tr>
 								<td colspan="8">
@@ -476,9 +490,14 @@
 						>
 							<span>{p.payee.name}</span>
 							<span class="mono">
+								{#if p.separate.length}Advance balance ·
+								{/if}
 								{Object.entries(p.balances)
 									.map(([c, m]) => money(m, c))
 									.join(', ') || '—'}
+								{#each p.separate as scope}
+									<br />{scope.name} · {scope.totals[2]}
+								{/each}
 							</span>
 						</button>
 					</li>

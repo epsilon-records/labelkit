@@ -276,8 +276,20 @@ of net, €100.01 and €20.01 give €50.005 and €10.005, leaving €19.99.
 A verified NL report correction of −€2 reduces earnings by €1. A signed
 amendment identifying the original approval carries €20.99 once with zero
 new charge. Manual adjustments lack verified attribution. Pooling requires
-explicit signed authority. Until these can be verified, refuse such closes,
-including release B in the same payee and currency balance.
+explicit signed authority. No structured pool or manual attribution proof
+is available yet, so both operations remain blocked.
+
+Alongside one verified advance, a separately signed zero-advance agreement
+for the same payee and currency has its own opening, earnings and closing
+balance. A correction follows the original report interval. A superseding
+agreement retains the original scope. The statement and PDF show each
+balance separately and the primary balance excludes independent earnings.
+Unsigned or ambiguous entries roll back the whole close. Payment files
+cannot attribute payments across independent balances, so a run involving
+those balances is blocked. Existing single-balance history stays intact.
+This does not support multiple advances in the same payee and currency,
+or concurrent terms on one release. Use the upgraded client to read the
+catalogue after migration.
 
 Separately, B's US net of €40.01 and $30.03 gives €20.005 and $15.015.
 Show €20.00 and $15.02. Aggregate exact micros per currency before rounding

@@ -171,6 +171,33 @@ ALTER TABLE statements ADD COLUMN ties_even INTEGER NOT NULL DEFAULT 0;
 CREATE TRIGGER require_statement_policy BEFORE INSERT ON statements WHEN NEW.ties_even != 1
 BEGIN SELECT RAISE(ABORT, 'Update LabelKit before closing statements'); END;
 "#,
+    // Older builds must not close, render or pay a statement as one net balance.
+    r#"
+ALTER TABLE statement_periods RENAME TO scoped_periods;
+CREATE TABLE separate_royalties (
+    ledger_id TEXT PRIMARY KEY REFERENCES ledger(id),
+    original_draft TEXT NOT NULL REFERENCES royalty_approvals(draft),
+    scope_name TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER separate_issued BEFORE INSERT ON separate_royalties
+WHEN NOT EXISTS (
+    SELECT 1 FROM ledger l JOIN royalty_approvals a ON a.draft=NEW.original_draft
+    WHERE l.id=NEW.ledger_id AND l.statement_id IS NULL AND l.kind='royalty'
+      AND l.release_id=a.release_id AND l.payee_id=a.payee_id AND l.approved_terms IS NOT NULL
+      AND l.currency=json_extract(a.review,'$.currency')
+      AND json_extract(a.review,'$.evidence') IS NULL
+)
+BEGIN SELECT RAISE(ABORT,'Independent earnings require signed scope'); END;
+CREATE TRIGGER freeze_separate_ledger BEFORE UPDATE ON ledger
+WHEN OLD.statement_id IS NOT NULL AND EXISTS(
+    SELECT 1 FROM separate_royalties WHERE ledger_id=OLD.id
+)
+BEGIN SELECT RAISE(ABORT,'Immutable issued independent earnings'); END;
+CREATE TRIGGER separate_no_edit BEFORE UPDATE ON separate_royalties
+BEGIN SELECT RAISE(ABORT,'Immutable royalty scope'); END;
+CREATE TRIGGER separate_no_delete BEFORE DELETE ON separate_royalties
+BEGIN SELECT RAISE(ABORT,'Immutable royalty scope'); END;
+"#,
 ];
 
 /// Release fields the app may edit, with how each one is stored.
