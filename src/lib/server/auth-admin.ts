@@ -6,11 +6,11 @@ import { SUPABASE_SECRET_KEY } from '$app/env/private';
  * The one place ERMS holds Supabase's secret (service-role) key: the Auth admin API, for member
  * invites (EPSILON-87). It is deliberately narrow.
  *
- * - Auth only. This client never queries tables: every database read and write still goes
+ * - Auth only. This client never queries tables: every catalogue read and write still goes
  *   through `locals.db` as `labelkit_app` under RLS. The key bypasses RLS, so it must not grow into a
  *   second database path.
- * - Three calls: invite an address, find the account behind an address, and read the email and
- *   last sign-in of an org's members for the members page.
+ * - Two calls: invite an address and read the email and
+ *   last sign-in of an org's members for the members page. The hook supplies the private ID lookup.
  * - Server only. `$app/env/private` cannot reach the browser, and `auth-admin-access.test.ts`
  *   fails if any file other than the members route imports this module.
  *
@@ -30,34 +30,23 @@ export type InviteResult = {
 export type MemberAccount = { email: string | null; lastSignInAt: string | null };
 
 export interface AuthAdmin {
-	invite(email: string, orgName: string, orgId: string): Promise<InviteResult>;
+	invite(
+		email: string,
+		orgName: string,
+		orgId: string,
+		findByEmail: NonNullable<App.Locals['findInviteAccount']>
+	): Promise<InviteResult>;
 	accounts(userIds: string[]): Promise<Map<string, MemberAccount>>;
 }
 
 /** A refusal from Supabase Auth that the owner can act on (bad address, rate limit). */
 export class InviteRefused extends Error {}
 
-/** How many pages of accounts to scan for an existing address (1000 per page). */
-const MAX_PAGES = 20;
-
 export function supabaseAuthAdmin(client: SupabaseClient): AuthAdmin {
 	const admin = client.auth.admin;
 
-	async function findByEmail(email: string): Promise<string | null> {
-		// The admin API has no lookup by address. ERMS has a handful of accounts per label, so a
-		// read-only scan is cheap; it has no side effects, unlike generating a sign-in link would.
-		for (let page = 1; page <= MAX_PAGES; page++) {
-			const { data, error } = await admin.listUsers({ page, perPage: 1000 });
-			if (error) throw error;
-			const hit = data.users.find((u) => u.email?.toLowerCase() === email);
-			if (hit) return hit.id;
-			if (data.users.length < 1000) return null;
-		}
-		throw new Error('Auth account scan exceeded its limit; no invitation was sent.');
-	}
-
 	return {
-		async invite(rawEmail, orgName, orgId) {
+		async invite(rawEmail, orgName, orgId, findByEmail) {
 			const email = rawEmail.trim().toLowerCase();
 			// Supabase resends to pending users with their STORED metadata, ignoring new
 			// invite data. Reuse every existing account before invoking the email endpoint,

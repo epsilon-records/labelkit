@@ -140,10 +140,10 @@ describe('member management (EPSILON-87)', () => {
 				users.push(user);
 				return { data: { user }, error: null };
 			});
-			const admin = {
-				listUsers: async () => ({ data: { users }, error: null }),
-				inviteUserByEmail
-			};
+			const admin = { inviteUserByEmail };
+			const findInviteAccount = vi.fn(
+				async (email: string) => users.find((user) => user.email === email)?.id ?? null
+			);
 			vi.spyOn(auth, 'authAdmin').mockReturnValue(
 				auth.supabaseAuthAdmin({ auth: { admin } } as unknown as Parameters<
 					typeof auth.supabaseAuthAdmin
@@ -155,6 +155,7 @@ describe('member management (EPSILON-87)', () => {
 					locals: {
 						user: { id: owner },
 						membership: { role: 'owner', orgId, orgName: orgId },
+						findInviteAccount,
 						db: scopedTo(tx, owner)
 					},
 					request: new Request('https://labelkit.co/members?/invite', {
@@ -164,6 +165,10 @@ describe('member management (EPSILON-87)', () => {
 				} as Parameters<typeof actions.invite>[0]);
 			const first = 'first@example.test';
 			const second = 'second@example.test';
+			// A stale owner claim or a different label must fail before account discovery.
+			await expect(invite(db, first, orgA, viewerA)).rejects.toMatchObject({ status: 403 });
+			await expect(invite(db, first, orgB, ownerA)).rejects.toMatchObject({ status: 403 });
+			expect(findInviteAccount).not.toHaveBeenCalled();
 			const results = await interleave(
 				(tx) => invite(tx, first),
 				(tx) => invite(tx, second)
@@ -176,6 +181,7 @@ describe('member management (EPSILON-87)', () => {
 			await expect(invite(db, second)).resolves.toMatchObject({ status: 402 });
 			expect(await membersOf(orgA)).toHaveLength(3);
 			expect(await auditOf(orgA)).toHaveLength(1);
+			expect(findInviteAccount).toHaveBeenCalledExactlyOnceWith(first);
 			// A second label can reuse the pending account without resending the first invitation.
 			await expect(invite(db, first, orgB, ownerB)).resolves.toMatchObject({
 				ok: true,

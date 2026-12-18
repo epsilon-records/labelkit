@@ -39,6 +39,7 @@ vi.mock('#lib/server/db/client.js', () => ({
 	db: () => 'owner-db',
 	metricsRunner: vi.fn(),
 	authEmailRunner: vi.fn(),
+	findInviteAccount: vi.fn(),
 	hitRateLimit: vi.fn()
 }));
 vi.mock('#lib/server/branding.js', async (importOriginal) => ({
@@ -325,4 +326,20 @@ describe('flag on, a host that cannot be told apart', () => {
 		const { page } = await run('https://music.example.test/login');
 		expect(page).toHaveBeenCalled();
 	});
+});
+
+it.each([
+	['owner', 'POST', '/members', true],
+	['viewer', 'POST', '/members', false],
+	['owner', 'GET', '/members', false],
+	['owner', 'POST', '/login', false]
+] as const)('scopes the invitation lookup for %s %s %s', async (role, method, id, allowed) => {
+	state.rows = [{ ...row(ORG_A, 'Music'), role }];
+	const ev = event('https://labelkit.co' + id);
+	ev.request = new Request(ev.url, { method });
+	await handle({
+		event: { ...ev, route: { id } },
+		resolve: async () => new Response('page')
+	} as never);
+	expect('findInviteAccount' in ev.locals).toBe(allowed);
 });
