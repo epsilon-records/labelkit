@@ -21,6 +21,7 @@ use royalties_cmds::*;
 pub(crate) struct AppState {
     catalogue: Mutex<Catalogue>,
     path: PathBuf,
+    approval: Mutex<labelkit_core::contracts::approval::Pending>,
     signing: Mutex<labelkit_core::contracts::signing::Pending>,
     pending_import: Mutex<Option<ImportPlan>>,
 }
@@ -366,6 +367,7 @@ pub fn run() {
             app.manage(AppState {
                 catalogue: Mutex::new(catalogue),
                 path,
+                approval: Mutex::default(),
                 signing: Mutex::default(),
                 pending_import: Mutex::new(None),
             });
@@ -411,6 +413,11 @@ pub fn run() {
             contracts::contract_history,
             contracts::contract_preview,
             contracts::contract_save,
+            contracts::approval_history,
+            contracts::approval_payees,
+            contracts::approval_review,
+            contracts::approval_confirm,
+            contracts::approval_cancel,
             contracts::contract_review,
             contracts::contract_cancel,
             contracts::contract_sign,

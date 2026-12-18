@@ -13,6 +13,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use crate::contracts::approval;
 use crate::db::{Catalogue, new_id, now, valid_date};
 use crate::{Error, Result};
 
@@ -661,30 +662,66 @@ fn match_sale(
 
 /// Match rows imported before their release was in the catalogue.
 pub fn rematch(cat: &Catalogue) -> Result<usize> {
-    let rows: Vec<(i64, Option<String>, Option<String>)> = {
-        let mut stmt = cat.conn().prepare(
-            "SELECT s.id, s.isrc, s.upc FROM sales s JOIN sales_reports r ON r.id = s.report_id
-             WHERE s.release_id IS NULL AND s.royalty_period_id IS NULL",
-        )?;
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?
-    };
-    let mut fixed = 0;
-    for (id, isrc, upc) in rows {
-        let (release, recording) = match_sale(cat, isrc.as_deref(), upc.as_deref())?;
-        if release.is_some() {
-            cat.conn().execute(
-                "UPDATE sales SET release_id = ?2, recording_id = ?3 WHERE id = ?1",
-                params![id, release, recording],
-            )?;
-            fixed += 1;
+    Ok(rematch_summary(cat)?.matched)
+}
+
+#[derive(Default, Serialize)]
+pub struct MatchSummary {
+    pub matched: usize,
+    pub blocked: usize,
+    pub first_conflict: Option<String>,
+}
+
+pub fn rematch_summary(cat: &Catalogue) -> Result<MatchSummary> {
+    let tx = cat.conn().unchecked_transaction()?;
+    let mut result = MatchSummary::default();
+    let mut approvals = BTreeMap::new();
+    let mut matches = Vec::new();
+    {
+        let mut stmt=tx.prepare(
+            "SELECT r.period_start,r.period_end,s.territory,r.file_name,s.currency,s.id,s.isrc,s.upc
+             FROM sales s JOIN sales_reports r ON r.id=s.report_id
+             WHERE s.release_id IS NULL AND s.royalty_period_id IS NULL ORDER BY s.id")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(5)?;
+            let isrc: Option<String> = row.get(6)?;
+            let upc: Option<String> = row.get(7)?;
+            let (release, recording) = match_sale(cat, isrc.as_deref(), upc.as_deref())?;
+            let Some(release) = release else { continue };
+            let history = match approvals.entry(release.clone()) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(approval::load(cat, &release)?)
+                }
+                std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+            };
+            // Never strand a closed report with an incompatible, unremovable link.
+            // Keep the row unmatched so correcting the catalogue and retrying is safe.
+            if !history.is_empty() {
+                match approval::report_terms(history, &release, row) {
+                    Err(Error::Invalid(message)) => {
+                        result.blocked += 1;
+                        result.first_conflict.get_or_insert(message);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                    Ok(_) => {}
+                }
+            }
+            matches.push((id, release, recording));
         }
+    }
+    for (id, release, recording) in matches {
+        result.matched+=tx.execute(
+            "UPDATE sales SET release_id=?2,recording_id=?3 WHERE id=?1 AND release_id IS NULL AND royalty_period_id IS NULL",
+            params![id,release,recording])?;
     }
     cat.conn().execute(
         "UPDATE sales_reports SET unmatched = (SELECT count(*) FROM sales s WHERE s.report_id = sales_reports.id AND s.release_id IS NULL)",
         [],
     )?;
-    Ok(fixed)
+    tx.commit()?;
+    Ok(result)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -965,6 +1002,7 @@ pub fn set_split(
            updated_at = excluded.updated_at, author = excluded.author",
         params![release_id, payee_id, ppm, contract_id, now(), cat.author()],
     )?;
+    approval::validate_manual(cat, release_id)?;
     cat.log("royalty_splits", release_id, "upsert", Some(&payee_id))?;
     tx.commit()?;
     Ok(())
@@ -1128,9 +1166,10 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
     if end < start {
         return Err(Error::Invalid("the period ends before it starts".into()));
     }
+    let tx = cat.conn().unchecked_transaction()?;
     let last: Option<String> =
         cat.conn()
-            .query_row("SELECT max(period_end) FROM royalty_periods", [], |r| {
+            .query_row("SELECT max(period_end) FROM statement_periods", [], |r| {
                 r.get(0)
             })?;
     if let Some(last) = last
@@ -1140,11 +1179,10 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
             "statements already run up to {last}; the next period must end later"
         )));
     }
-    let tx = cat.conn().unchecked_transaction()?;
     let period_id = new_id();
     let at = now();
     tx.execute(
-        "INSERT INTO royalty_periods (id, period_start, period_end, closed_at, author) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO statement_periods (id, period_start, period_end, closed_at, author) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![period_id, period_start, period_end, at, cat.author()],
     )?;
     let reports = tx.execute(
@@ -1168,15 +1206,25 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
         derived: i64,
         count: i64,
     }
-    let mut income: BTreeMap<(String, String), Vec<Store>> = BTreeMap::new();
-    {
-        let mut stmt = tx.prepare(
+    fn income_for(
+        cat: &Catalogue,
+        period: &str,
+        subset: Option<(&str, &str, &[String])>,
+    ) -> Result<BTreeMap<(String, String), Vec<Store>>> {
+        let mut income: BTreeMap<(String, String), Vec<Store>> = BTreeMap::new();
+        let (release, currency, reports) = match subset {
+            Some((r, c, ids)) => (Some(r), Some(c), Some(serde_json::to_string(ids)?)),
+            None => (None, None, None),
+        };
+        let mut stmt = cat.conn().prepare(
             "SELECT release_id, currency, store, sum(units), sum(net_micros),
                     CASE WHEN count(gross_micros) = count(*) THEN sum(gross_micros) END,
                     count(fee_ppm), count(*) FROM sales
-             WHERE royalty_period_id = ?1 GROUP BY release_id, currency, store ORDER BY release_id, currency, store",
+             WHERE royalty_period_id = ?1 AND (?2 IS NULL OR
+              (release_id=?2 AND currency=?3 AND report_id IN (SELECT value FROM json_each(?4))))
+             GROUP BY release_id, currency, store ORDER BY release_id, currency, store",
         )?;
-        for row in stmt.query_map([&period_id], |r| {
+        for row in stmt.query_map(params![period, release, currency, reports], |r| {
             Ok((
                 (r.get(0)?, r.get(1)?),
                 Store {
@@ -1192,7 +1240,9 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
             let (key, store) = row?;
             income.entry(key).or_default().push(store);
         }
+        Ok(income)
     }
+    let income = income_for(cat, &period_id, None)?;
     let mut result = PeriodResult {
         period_id: period_id.clone(),
         reports,
@@ -1215,29 +1265,55 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
                 .try_fold(0i64, i64::checked_add)
                 .ok_or_else(|| Error::Invalid("Release total is too large.".into()))
         }
-        let net = total(stores.iter().map(|s| s.net))?;
-        if stores.iter().all(|s| s.gross.is_some()) {
-            let gross = total(stores.iter().filter_map(|s| s.gross))?;
-            gross
-                .checked_sub(net)
-                .ok_or_else(|| Error::Invalid("Distributor fee is too large.".into()))?;
+        fn checked_net(stores: &[Store]) -> Result<i64> {
+            let net = total(stores.iter().map(|s| s.net))?;
+            if stores.iter().all(|s| s.gross.is_some()) {
+                let gross = total(stores.iter().filter_map(|s| s.gross))?;
+                gross
+                    .checked_sub(net)
+                    .ok_or_else(|| Error::Invalid("Distributor fee is too large.".into()))?;
+            }
+            Ok(net)
         }
+        let net = checked_net(stores)?;
         let mut paid_out = 0i64;
-        for s in splits(cat, release)? {
+        let allocations = approval::applicable(cat, release, currency, &period_id)?;
+        let approved_payees: BTreeSet<_> = allocations
+            .iter()
+            .filter(|a| a.terms.is_some())
+            .map(|a| a.split.payee_id.clone())
+            .collect();
+        for approval::Allocation {
+            split: s,
+            terms,
+            reports,
+        } in allocations
+        {
+            let subset;
+            let stores = if let Some(ids) = reports {
+                subset = income_for(cat, &period_id, Some((release, currency, &ids)))?;
+                subset
+                    .values()
+                    .next()
+                    .ok_or_else(|| Error::Invalid("Missing report group.".into()))?
+            } else {
+                stores
+            };
+            let net = checked_net(stores)?;
             // Each store's share is floored on its own; the entry is their sum, so the
             // statement's detail always adds up to its total.
             let amount = total(stores.iter().map(|store| share(store.net, s.share_ppm)))?;
-            if amount == 0 {
+            if amount == 0 && !approved_payees.contains(&s.payee_id) {
                 continue;
             }
             paid_out = total([paid_out, amount].into_iter())?;
             let ledger_id = new_id();
             tx.execute(
-                "INSERT INTO ledger (id, payee_id, release_id, kind, amount_micros, currency, note, on_date, at, author)
-                 VALUES (?1, ?2, ?3, 'royalty', ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO ledger (id, payee_id, release_id, kind, amount_micros, currency, note, on_date, at, author, approved_terms)
+                 VALUES (?1, ?2, ?3, 'royalty', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![ledger_id, s.payee_id, release, amount, currency,
                     format!("{}% of {}", format_percent(s.share_ppm), format_money(net, currency)),
-                    period_end, at, cat.author()],
+                    period_end, at, cat.author(), terms],
             )?;
             for store in stores {
                 tx.execute(
@@ -1270,7 +1346,7 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
     for (payee_id, currency) in touched {
         let opening: i64 = tx
             .query_row(
-                "SELECT closing_micros FROM statements s JOIN royalty_periods p ON p.id = s.royalty_period_id
+                "SELECT closing_micros FROM statements s JOIN statement_periods p ON p.id = s.royalty_period_id
                  WHERE s.payee_id = ?1 AND s.currency = ?2 ORDER BY p.period_end DESC LIMIT 1",
                 params![payee_id, currency],
                 |r| r.get(0),
@@ -1316,7 +1392,7 @@ pub fn statements(cat: &Catalogue, payee_id: Option<&str>) -> Result<Vec<Stateme
     let mut stmt = cat.conn().prepare(
         "SELECT s.id, p.period_start, p.period_end, s.payee_id, y.name, s.currency, s.opening_micros,
                 s.earned_micros, s.charged_micros, s.paid_micros, s.closing_micros, s.issued_at
-         FROM statements s JOIN royalty_periods p ON p.id = s.royalty_period_id JOIN payees y ON y.id = s.payee_id
+         FROM statements s JOIN statement_periods p ON p.id = s.royalty_period_id JOIN payees y ON y.id = s.payee_id
          WHERE ?1 IS NULL OR s.payee_id = ?1
          ORDER BY p.period_end DESC, y.name",
     )?;
@@ -1340,7 +1416,7 @@ pub fn statements(cat: &Catalogue, payee_id: Option<&str>) -> Result<Vec<Stateme
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn eu(iso: &str) -> String {
+pub(crate) fn eu(iso: &str) -> String {
     let p: Vec<&str> = iso.get(..10).unwrap_or(iso).split('-').collect();
     if p.len() == 3 {
         format!("{}-{}-{}", p[2], p[1], p[0])
@@ -1394,6 +1470,7 @@ pub struct ReleaseBreakdown {
     pub net: String,
     pub percent: String,
     pub artist: String,
+    pub terms: Option<String>,
 }
 
 fn detail_money(micros: i64, currency: &str) -> String {
@@ -1410,13 +1487,13 @@ fn detail_money(micros: i64, currency: &str) -> String {
 }
 
 pub fn statement_breakdown(cat: &Catalogue, id: &str) -> Result<Vec<ReleaseBreakdown>> {
-    // One royalty ledger entry per release and payee in this statement. Never show a
+    // One royalty ledger entry per release, payee and applicable agreement. Never show a
     // partial gross as a total, or consult today's report profiles or splits.
     let mut stmt = cat.conn().prepare(
         "SELECT coalesce(l.release_title, r.title), coalesce(l.release_upc, r.upc),
                 CASE WHEN count(l.gross_micros) = count(*) THEN sum(l.gross_micros) END,
                 sum(l.derived_rows), sum(l.sale_count), sum(l.net_micros),
-                l.share_ppm, g.amount_micros, g.currency
+                l.share_ppm, g.amount_micros, g.currency,g.approved_terms
          FROM ledger g JOIN royalty_lines l ON l.ledger_id = g.id JOIN releases r ON r.id = g.release_id
          WHERE g.statement_id = ?1 AND g.kind = 'royalty'
          GROUP BY g.id ORDER BY 1, 2, g.id",
@@ -1448,6 +1525,7 @@ pub fn statement_breakdown(cat: &Catalogue, id: &str) -> Result<Vec<ReleaseBreak
             net: money(net),
             percent: format_percent(row.get(6)?),
             artist: money(row.get(7)?),
+            terms: row.get(9)?,
         });
     }
     Ok(result)
@@ -1531,6 +1609,9 @@ pub fn statement_pdf(cat: &Catalogue, statement_id: &str) -> Result<Vec<u8>> {
                     line.artist
                 ),
             );
+            if let Some(terms) = line.terms {
+                d.paragraph(Face::Regular, 9., &terms);
+            }
             d.space(5.0);
         }
         d.heading("Store detail", 12.0);
@@ -1613,7 +1694,7 @@ pub struct PayoutRun {
 fn due(conn: &Connection, payee_id: &str, currency: &str) -> Result<i64> {
     let closing: Option<i64> = conn
         .query_row(
-            "SELECT s.closing_micros FROM statements s JOIN royalty_periods p ON p.id = s.royalty_period_id
+            "SELECT s.closing_micros FROM statements s JOIN statement_periods p ON p.id = s.royalty_period_id
              WHERE s.payee_id = ?1 AND s.currency = ?2 ORDER BY p.period_end DESC LIMIT 1",
             params![payee_id, currency],
             |r| r.get(0),

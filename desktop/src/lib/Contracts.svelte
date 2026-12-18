@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import Approval from './Approval.svelte';
 	import { invoke } from '@tauri-apps/api/core';
 	let { label, release }: { label: string; release: string } = $props();
 	type Input = {
@@ -238,7 +239,7 @@
 		</button>
 	</fieldset>
 {:else}
-	<p>Contracts stay on this computer. They have no effect on statements or payouts.</p>
+	<p>Contracts stay on this computer. Only separately approved terms affect future statements.</p>
 	<fieldset
 		disabled={busy}
 		oninput={() => {
@@ -290,6 +291,11 @@
 		</fieldset>
 	{:else if dirty}
 		<p>Preview and save your changes before signing.</p>
+	{/if}
+	{#if versions.length && !dirty}
+		{#key versions[0]}<Approval {label} {release} version={versions[0]} disabled={busy}>
+				{@render documentView(versions[0].preview)}
+			</Approval>{/key}
 	{/if}
 	{#each versions as v (v.preview.version)}
 		<details>

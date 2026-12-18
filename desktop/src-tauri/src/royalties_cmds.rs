@@ -103,8 +103,8 @@ pub async fn report_remove(state: tauri::State<'_, AppState>, id: String) -> Cmd
 }
 
 #[tauri::command]
-pub async fn sales_rematch(state: tauri::State<'_, AppState>) -> CmdResult<usize> {
-    with(&state, r::rematch)
+pub async fn sales_rematch(state: tauri::State<'_, AppState>) -> CmdResult<r::MatchSummary> {
+    with(&state, r::rematch_summary)
 }
 
 #[tauri::command]

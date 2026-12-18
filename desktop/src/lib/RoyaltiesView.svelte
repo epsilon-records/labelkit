@@ -275,7 +275,14 @@
 			<button
 				class="btn"
 				type="button"
-				onclick={run(async () => onok(`${await royalties.rematch()} row(s) matched.`))}
+				onclick={run(async () => {
+					const { matched, blocked, first_conflict } = await royalties.rematch();
+					if (blocked)
+						onerror(
+							`${matched} matched. ${blocked} left unmatched. ${first_conflict} Check the catalogue before matching again.`
+						);
+					else onok(`${matched} row(s) matched.`);
+				})}
 			>
 				Match again
 			</button>
@@ -388,9 +395,15 @@
 													</tr>
 												</thead>
 												<tbody>
-													{#each rows as row (row.upc)}
+													{#each rows as row, index (index)}
 														<tr>
-															<td>{row.release} ({row.upc})</td>
+															<td>
+																{row.release} ({row.upc}){#if row.terms}<p
+																		style="overflow-wrap:anywhere;white-space:pre-line"
+																	>
+																		{row.terms}
+																	</p>{/if}
+															</td>
 															<td class="n">
 																{row.gross ?? 'Unknown'}{#if row.gross}<br />{row.basis}{/if}
 															</td>

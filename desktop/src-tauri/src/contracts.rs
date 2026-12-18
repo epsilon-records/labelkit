@@ -173,3 +173,64 @@ pub async fn contract_verify(
     })
     .await
 }
+
+use labelkit_core::contracts::approval;
+
+#[tauri::command]
+pub async fn approval_history(
+    state: tauri::State<'_, AppState>,
+    label: String,
+    release: String,
+) -> CmdResult<Vec<approval::Review>> {
+    auth::with_local_user(|user| with(&state, |c| approval::history(c, user, &label, &release)))
+        .await
+}
+
+#[tauri::command]
+pub async fn approval_review(
+    state: tauri::State<'_, AppState>,
+    label: String,
+    release: String,
+    digest: String,
+    payee: String,
+    start: String,
+) -> CmdResult<serde_json::Value> {
+    auth::with_local_user(|user| {
+        let mut pending = state.approval.lock().map_err(err)?;
+        with(&state, |c| {
+            Ok(serde_json::to_value(pending.review(
+                c, user, &label, &release, &digest, &payee, &start,
+            )?)?)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn approval_confirm(
+    state: tauri::State<'_, AppState>,
+    token: String,
+    consent: bool,
+) -> CmdResult<()> {
+    auth::with_local_user(|user| {
+        let mut pending = state.approval.lock().map_err(err)?;
+        with(&state, |c| pending.approve(c, user, &token, consent))
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn approval_cancel(state: tauri::State<'_, AppState>, token: String) -> CmdResult<()> {
+    state.approval.lock().map_err(err)?.cancel(&token);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn approval_payees(
+    state: tauri::State<'_, AppState>,
+    label: String,
+    release: String,
+) -> CmdResult<Vec<(String, String)>> {
+    auth::with_local_user(|user| with(&state, |c| approval::payees(c, user, &label, &release)))
+        .await
+}
