@@ -16,9 +16,9 @@
 	const invalid = (name: string) =>
 		field === name ? { 'aria-invalid': true, 'aria-describedby': 'branding-error' } : {};
 	let displayName = $derived(
-		form && 'displayName' in form ? form.displayName : (data.displayName ?? '')
+		(form && 'displayName' in form ? form.displayName : data.displayName) ?? ''
 	);
-	let accent = $derived(form && 'accent' in form ? form.accent : (data.accent ?? ''));
+	let accent = $derived((form && 'accent' in form ? form.accent : data.accent) ?? '');
 	const domainError = $derived(
 		form && 'domainError' in form ? form.domainError : data.domain.error
 	);

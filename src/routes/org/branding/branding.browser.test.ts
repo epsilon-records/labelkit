@@ -23,6 +23,15 @@ it.each([320, 1280])('previews edits and stages a reset at %i px', async (width)
 		form: null
 	} as unknown as PageProps);
 	const preview = screen.getByRole('region', { name: 'Portal preview' });
+	const input = screen.getByLabelText('Portal logo and tab icon') as HTMLInputElement;
+	const canvas = document.createElement('canvas');
+	canvas.width = canvas.height = 32;
+	const png = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!)));
+	const upload = new DataTransfer();
+	upload.items.add(new File([png], 'logo.png', { type: 'image/png' }));
+	input.files = upload.files;
+	await fireEvent.change(input);
+	await expect.poll(() => preview.querySelector('img')?.naturalWidth).toBe(32);
 	const name = screen.getByLabelText('Display name');
 	await fireEvent.input(name, { target: { value: 'ERMS' } });
 	await fireEvent.input(screen.getByLabelText('Accent colour'), { target: { value: '#112233' } });
@@ -31,6 +40,8 @@ it.each([320, 1280])('previews edits and stages a reset at %i px', async (width)
 	await fireEvent.input(name, { target: { value: 'W'.repeat(60) } });
 	expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
 	await fireEvent.click(screen.getByText('Reset to defaults'));
+	expect(input.files?.length).toBe(0);
+	expect(preview.querySelector('img')).toBeNull();
 	expect(preview.textContent).toContain('LabelKit');
 	expect(new FormData((name as HTMLInputElement).form!).get('displayName')).toBe('');
 });

@@ -24,3 +24,20 @@ it('refuses a viewer before writing branding', async () => {
 	await expect(result).rejects.toMatchObject({ status: 403 });
 	expect(db).not.toHaveBeenCalled();
 });
+
+it('rejects SVG disguised as an image/png upload before writing', async () => {
+	const db = vi.fn();
+	const form = new FormData();
+	form.set('orgId', 'active');
+	form.set('icon', new File(['<svg/>'], 'logo.png', { type: 'image/png' }));
+	const request = new Request('https://labelkit.co/org/branding?/save', {
+		method: 'POST',
+		body: form
+	});
+	const locals = { membership: { role: 'owner', orgId: 'active' }, db };
+	await expect(actions.save({ request, locals } as never)).resolves.toMatchObject({
+		status: 400,
+		data: { field: 'icon' }
+	});
+	expect(db).not.toHaveBeenCalled();
+});
