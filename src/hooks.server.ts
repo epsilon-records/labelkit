@@ -35,9 +35,12 @@ import {
 	LABEL_SESSION_COOKIE,
 	labelCookieClearOptions,
 	labelSessionUser,
+	noStoreRedirect,
 	NO_SUPABASE_COOKIES
 } from '#lib/server/label-host.js';
-import { resolveLabelSession } from '#lib/server/label-session.js';
+import { landOnLabel } from '#lib/server/label-landing.js';
+import { isLabelKitReturnAddress } from '#lib/server/auth-email/branding.js';
+import { resolveLabelSession, revokeLabelSession } from '#lib/server/label-session.js';
 import { labelSessionsEnabled } from '#lib/server/label-sessions-env.js';
 import { ORG_COOKIE, pickMembership, needsOnboarding } from '#lib/server/org.js';
 import { verifiedUser } from '#lib/server/session-user.js';
@@ -114,10 +117,12 @@ type HostKind =
 	| { kind: 'label'; orgId: string; brand: Brand }
 	| { kind: 'unknown' };
 
-async function hostKind(host: string): Promise<HostKind> {
+async function hostKind(url: URL): Promise<HostKind> {
 	if (!labelSessionsEnabled()) return { kind: 'standard' };
 	try {
-		const brand = await brandForHost(db(), host);
+		const brand = await brandForHost(db(), url.host);
+		// A stale negative branding cache or a retired host must never enable Supabase.
+		if (!brand.orgId && !isLabelKitReturnAddress(url.origin)) return { kind: 'unknown' };
 		return brand.orgId ? { kind: 'label', orgId: brand.orgId, brand } : { kind: 'standard', brand };
 	} catch {
 		return { kind: 'unknown' };
@@ -147,11 +152,13 @@ async function labelSignedIn(event: Parameters<Handle>[0]['event'], host: string
 				error: String(err)
 			})
 		);
+		if (event.request.method === 'POST' && event.url.pathname === '/logout')
+			error(503, 'Could not confirm sign-out. Please try again.');
 		return null;
 	}
 	const rows = session
 		? (await loadMemberships(session.userId, session.orgId)).filter(
-				(m) => m.orgId === session.orgId && m.orgId === orgId
+				(m) => m.orgId === session.orgId && m.orgId === orgId && m.onboardedAt && !m.closedAt
 			)
 		: [];
 	if (!session) {
@@ -171,8 +178,29 @@ const appHandle: Handle = async ({ event, resolve }) => {
 	// Label-only sessions (flag LABEL_SESSIONS, off by default): on a label's own domain the session
 	// is the host-only label cookie, and no Supabase cookie is ever read or written. Off, or on any
 	// other host, everything below runs exactly as it always did.
-	const host = await hostKind(event.url.host);
+	const host = await hostKind(event.url);
 	const onLabelHost = host.kind !== 'standard';
+	const path = event.route?.id ?? event.url.pathname;
+	if (host.kind === 'unknown' && path === '/logout' && event.request.method === 'POST')
+		error(503, 'Could not confirm sign-out. Please try again.');
+	if (onLabelHost && !isLabelKitReturnAddress(event.url.origin)) {
+		// Start PKCE on the same origin that will receive the code. Never forward a token.
+		if (['/login', '/signup', '/auth/callback', '/auth/confirm'].includes(path)) {
+			const target =
+				path === '/signup'
+					? '/signup?start'
+					: path === '/login' && !event.url.searchParams.has('link')
+						? '/login?start'
+						: '/login?link=invalid';
+			const location = 'https://labelkit.co' + target;
+			if (event.request.method === 'POST')
+				redirect(303, location, { external: ['https://labelkit.co'] });
+			return noStoreRedirect(location);
+		}
+	}
+	if (onLabelHost && (path === '/org' || path === '/go/[host]')) {
+		error(404, 'Not found.');
+	}
 
 	event.locals.supabase = createServerClient(PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_PUBLISHABLE_KEY, {
 		cookies: onLabelHost
@@ -226,11 +254,41 @@ const appHandle: Handle = async ({ event, resolve }) => {
 		event.locals.db = requestScope(signedIn.user.id, signedIn.pinOrgId);
 		const rows = signedIn.loaded;
 		event.locals.memberships = rows;
-		// On a customer's own domain, act in that label when the user belongs to it.
+		// An existing central session skips the login form but still needs a handoff.
+		if (
+			!onLabelHost &&
+			labelSessionsEnabled() &&
+			event.request.method === 'GET' &&
+			path === '/login' &&
+			event.url.searchParams.has('start')
+		)
+			return noStoreRedirect('/?signed-in');
+		const landing =
+			!onLabelHost &&
+			labelSessionsEnabled() &&
+			event.request.method === 'GET' &&
+			event.url.pathname === '/' &&
+			event.url.search === '?signed-in';
+		const last = landing ? signedIn.user.user_metadata?.last_org_id : undefined;
 		event.locals.membership = pickMembership(
 			rows,
-			event.locals.brand.orgId ?? event.cookies.get(ORG_COOKIE)
+			event.locals.brand.orgId ?? (typeof last === 'string' ? last : event.cookies.get(ORG_COOKIE))
 		);
+		if (landing && event.locals.membership) {
+			const next = await landOnLabel(event.locals, event.cookies, event.locals.membership);
+			if (next) return noStoreRedirect(next);
+		}
+		if (signedIn.pinOrgId && path === '/logout' && event.request.method === 'POST') {
+			const id = event.cookies.get(LABEL_SESSION_COOKIE)!;
+			event.locals.endLabelSession = async () => {
+				try {
+					await revokeLabelSession(db(), id);
+				} catch {
+					error(503, 'Could not confirm sign-out. Please try again.');
+				}
+				event.cookies.delete(LABEL_SESSION_COOKIE, labelCookieClearOptions);
+			};
+		}
 		if (
 			event.locals.membership?.role === 'owner' &&
 			event.request.method === 'POST' &&

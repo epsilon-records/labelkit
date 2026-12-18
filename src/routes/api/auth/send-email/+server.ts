@@ -1,3 +1,4 @@
+import { labelSessionsEnabled } from '#lib/server/label-sessions-env.js';
 import { sql } from 'drizzle-orm';
 import { PUBLIC_SUPABASE_URL } from '$app/env/public';
 import {
@@ -32,6 +33,7 @@ type BrandRow = {
 };
 export const POST: RequestHandler = ({ request, locals }) =>
 	handleSendEmailHook(request, {
+		labelSessions: labelSessionsEnabled(),
 		config: {
 			hookSecret: SEND_EMAIL_HOOK_SECRET,
 			keys: { epsilon: RESEND_KEY_EPSILON, labelkit: RESEND_KEY_LABELKIT },

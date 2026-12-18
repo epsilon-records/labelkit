@@ -311,7 +311,19 @@ Decision 0027 (EPSILON-147): Epsilon's staff get sign-in and invite email from
 switched on in Supabase, every auth email still goes over SMTP from `auth.labelkit.co`, and the
 route is unused.
 
-**Return address.** A sign-in link carries its return address (`redirect_to`) only when that is on
+**Label-only sessions (0051, 0052, 0054).** With `LABEL_SESSIONS` enabled, custom hosts
+send sign-in to labelkit.co and the email hook strips custom return addresses. After sign-in
+the verified user's `last_org_id` metadata selects among current memberships. Without a saved
+preference the existing switch cookie applies. An unavailable choice falls back to the oldest
+membership. Only an opened membership of an open label with a provisioned `custom_domain`
+can use the one-time handoff. Signing out there ends only that host session.
+
+Before rollout, apply migrations through 0056, stop provisioning Supabase redirects for label
+domains in both provisioning paths, remove existing label redirects from Auth, and verify
+the central callback, handoff, isolation and logout on a controlled preview. Keep the flag
+off until those changes are coordinated with the operator.
+
+**Return address with the flag off.** A sign-in link carries its return address (`redirect_to`) only when that is on
 LabelKit itself, or a label's own domain and the recipient is a member of that label. Otherwise the
 link is sent without it and lands on labelkit.co. Any lookup failure does the same; the email still
 goes out.

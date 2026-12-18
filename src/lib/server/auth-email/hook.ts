@@ -98,6 +98,7 @@ export type HookConfig = {
 };
 
 export type HookDeps = {
+	labelSessions?: boolean;
 	config: HookConfig;
 	/** Every org id the account belongs to. Used for the sender choice. */
 	memberOrgIds: (userId: string) => Promise<string[]>;
@@ -339,6 +340,7 @@ async function checkReturnAddress(
 	};
 	if (!url || url.username || url.password) return drop('not_a_label_host');
 	if (isLabelKitReturnAddress(redirectTo)) return { redirectTo, brand: null };
+	if (deps.labelSessions) return drop('label_sessions');
 	const host = redirectHost(redirectTo);
 	if (!host) return drop('not_a_label_host');
 	if (!deps.orgBrand) return drop('no_lookup');

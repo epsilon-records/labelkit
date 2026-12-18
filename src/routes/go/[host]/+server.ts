@@ -1,7 +1,7 @@
 import { error } from '@sveltejs/kit';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, isNotNull } from 'drizzle-orm';
 import { db } from '#lib/server/db/client.js';
-import { orgs } from '#lib/server/db/schema.js';
+import { memberships, orgs } from '#lib/server/db/schema.js';
 import { handoffUrl, labelHostFrom, noStoreRedirect } from '#lib/server/label-host.js';
 import { mintHandoff } from '#lib/server/label-session.js';
 import { labelSessionsEnabled } from '#lib/server/label-sessions-env.js';
@@ -21,18 +21,38 @@ import type { RequestHandler } from './$types';
  * Reads `orgs` on the owner connection to resolve a host to a label, like the hook's branding read.
  * Off unless LABEL_SESSIONS is on.
  */
-export const GET: RequestHandler = async ({ params, locals }) => {
+export const GET: RequestHandler = async ({ params, locals, url }) => {
 	const host = labelHostFrom(params.host);
 	if (!labelSessionsEnabled() || !locals.user || !host) error(404, 'Not found.');
 
-	const [label] = await db()
-		.select({ id: orgs.id })
-		.from(orgs)
-		.where(and(eq(orgs.customDomain, host), isNull(orgs.closedAt)))
-		.limit(1);
-	if (!label || !locals.memberships.some((m) => m.orgId === label.id && m.onboardedAt))
-		error(404, 'Not found.');
-
-	const ticket = await mintHandoff(db(), { userId: locals.user.id, orgId: label.id, host });
+	// A selected label must still own its host, even for members of both labels.
+	// Direct host-only links continue to check current membership.
+	const selected = url.searchParams.get('org');
+	const userId = locals.user.id;
+	// Serialize minting with membership removal, closure and domain changes.
+	// A stale hook read must not mint a ticket after the revocation trigger ran.
+	const ticket = await db().transaction(async (tx) => {
+		const [label] = await tx
+			.select({ id: orgs.id })
+			.from(orgs)
+			.innerJoin(memberships, eq(memberships.orgId, orgs.id))
+			.where(
+				and(
+					eq(orgs.customDomain, host),
+					isNull(orgs.closedAt),
+					eq(memberships.userId, userId),
+					isNotNull(memberships.onboardedAt)
+				)
+			)
+			.limit(1)
+			.for('share');
+		if (
+			!label ||
+			(selected !== null && selected !== label.id) ||
+			!locals.memberships.some((m) => m.orgId === label.id && m.onboardedAt)
+		)
+			error(404, 'Not found.');
+		return mintHandoff(tx, { userId, orgId: label.id, host });
+	});
 	return noStoreRedirect(handoffUrl(host, ticket));
 };

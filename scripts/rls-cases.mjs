@@ -693,7 +693,7 @@ RLS_CASES.push({
 });
 
 // label_sessions and label_handoffs back a person's session on a label's own domain (migration 0039,
-// knowledge labelkit 0051). Only label-session.ts reads or writes them, on the owner connection:
+// knowledge labelkit 0051). label-session.ts and the 0056 revocation trigger use owner privileges:
 // no member, no Data API role and not the Send Email hook's role may touch either table.
 for (const table of ['label_sessions', 'label_handoffs']) {
 	for (const [role, claim] of /** @type {[string, string | null][]} */ ([
@@ -736,6 +736,18 @@ for (const table of ['label_sessions', 'label_handoffs']) {
 		expect: 'true'
 	});
 }
+
+// A role with EXECUTE could attach this SECURITY DEFINER function to another table.
+// Only the migration owner should be able to install the revocation triggers.
+RLS_CASES.push({
+	name: 'label session revocation is unavailable to application and API roles',
+	role: 'postgres',
+	claim: null,
+	probe: `SELECT count(*) FROM pg_roles
+		WHERE rolname IN ('anon', 'authenticated', 'service_role', 'labelkit_app', 'labelkit_auth_email')
+		AND has_function_privilege(oid, 'app.end_label_access()', 'EXECUTE')`,
+	expect: '0'
+});
 
 // Label sessions, step 2 (knowledge labelkit 0051, labelkit#258): a transaction pinned to one label
 // sees that label only. app.is_member and app.has_role are false for every other org while
@@ -1275,6 +1287,9 @@ RLS_CASES.push(
 // functions below do; no policy does. A new one fails here until it is read, and either made to honour
 // app.pinned_org or listed with the reason it need not. accept_org_invitation honours it;
 // is_member_of_org_as answers owners of the org only, through has_role (which honours the pin).
+// end_label_access (0056) names memberships to identify the triggering table. It never
+// queries memberships or grants access. It only revokes credentials for the OLD row
+// of an already authorised mutation, including owner operations without an app pin.
 RLS_CASES.push(
 	{
 		name: 'audit: no policy reads memberships directly',
@@ -1301,7 +1316,7 @@ RLS_CASES.push(
 			FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 			WHERE n.nspname = 'app' AND p.prokind = 'f' AND p.prosrc ILIKE '%memberships%'`,
 		expect:
-			'accept_org_invitation,authorize,complete_onboarding,create_api_key,create_org,has_role,is_member,is_member_of_org_as,keep_one_owner,purge_org,revoke_api_key'
+			'accept_org_invitation,authorize,complete_onboarding,create_api_key,create_org,end_label_access,has_role,is_member,is_member_of_org_as,keep_one_owner,purge_org,revoke_api_key'
 	}
 );
 

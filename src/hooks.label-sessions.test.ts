@@ -16,12 +16,16 @@ const state = vi.hoisted(() => ({
 	labelHosts: {} as Record<string, string>,
 	brandFails: false,
 	resolve: vi.fn(),
+	revoke: vi.fn(),
+	domain: null as string | null,
 	/** What the membership read returns, whatever the pin: the hook must not rely on it alone. */
 	rows: [] as unknown[],
 	scopedTo: vi.fn(),
 	brandForHost: vi.fn(),
 	createServerClient: vi.fn(),
 	auth: {
+		updateUser: vi.fn(),
+		signOut: vi.fn(),
 		getSession: vi.fn(),
 		getUser: vi.fn()
 	}
@@ -49,6 +53,7 @@ vi.mock('#lib/server/branding.js', async (importOriginal) => ({
 }));
 vi.mock('#lib/server/label-session.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/server/label-session.js')>()),
+	revokeLabelSession: state.revoke,
 	resolveLabelSession: state.resolve
 }));
 vi.mock('#lib/server/db/scoped.js', () => ({ scopedTo: state.scopedTo }));
@@ -56,6 +61,8 @@ vi.mock('#lib/server/api-keys.js', async (original) => ({
 	...(await original<typeof import('#lib/server/api-keys.js')>()),
 	resolveApiKey: state.resolveKey
 }));
+import { POST as logout } from './routes/logout/+server';
+import { POST as switchOrg } from './routes/org/+server';
 import { handle } from './hooks.server';
 
 const row = (orgId: string, orgName: string) => ({
@@ -95,6 +102,10 @@ async function run(href: string, cookies: Record<string, string> = {}) {
 }
 
 beforeEach(() => {
+	state.domain = null;
+	state.revoke.mockReset();
+	state.auth.updateUser.mockReset().mockResolvedValue({ error: null });
+	state.auth.signOut.mockReset();
 	state.enabled = false;
 	state.labelHosts = { [LABEL_HOST]: ORG_A };
 	state.brandFails = false;
@@ -119,6 +130,7 @@ beforeEach(() => {
 		const chain: Record<string, unknown> = {};
 		for (const m of ['select', 'from', 'innerJoin', 'where']) chain[m] = () => chain;
 		chain.orderBy = async () => state.rows;
+		chain.limit = async () => [{ host: state.domain }];
 		return fn(chain);
 	});
 	state.auth.getSession.mockReset();
@@ -273,12 +285,10 @@ describe('flag on, a label host', () => {
 		expect(state.resolve).not.toHaveBeenCalled();
 	});
 
-	it('serves the sign-in page and the handoff route without a session', async () => {
-		for (const path of ['/login', '/auth/handoff']) {
-			const { page, res } = await run(`https://${LABEL_HOST}${path}`, {});
-			expect(page).toHaveBeenCalled();
-			expect(res.status).toBe(200);
-		}
+	it('serves the handoff route without a session', async () => {
+		const { page, res } = await run(`https://${LABEL_HOST}/auth/handoff`, {});
+		expect(page).toHaveBeenCalled();
+		expect(res.status).toBe(200);
 		expect(state.auth.getUser).not.toHaveBeenCalled();
 	});
 
@@ -327,9 +337,10 @@ describe('flag on, a host that cannot be told apart', () => {
 		expect(state.resolve).not.toHaveBeenCalled();
 	});
 
-	it('still serves the sign-in page', async () => {
-		const { page } = await run('https://music.example.test/login');
-		expect(page).toHaveBeenCalled();
+	it('sends an unknown host to central login without looping on the central host', async () => {
+		const { res } = await run('https://music.example.test/login');
+		expect(res.headers.get('location')).toBe('https://labelkit.co/login?start');
+		expect((await run('https://labelkit.co/login')).page).toHaveBeenCalled();
 	});
 });
 
@@ -362,4 +373,147 @@ it('pins API requests to the resolved key label', async () => {
 	const res = await handle({ event: ev, resolve: async () => new Response('ok') } as never);
 	expect(res.status).toBe(200);
 	expect(state.scopedTo).toHaveBeenCalledWith('owner-db', USER, { pinOrgId: ORG_A });
+});
+
+describe('scoped sign-in landing', () => {
+	beforeEach(() => {
+		state.enabled = true;
+	});
+	it.each(['/login', '/signup', '/auth/callback?code=secret', '/auth/confirm?token_hash=secret'])(
+		'keeps %s off custom domains',
+		async (path) => {
+			const { res, page } = await run('https://' + LABEL_HOST + path);
+			expect(page).not.toHaveBeenCalled();
+			expect(res.headers.get('location')).toBe(
+				'https://labelkit.co' +
+					(path === '/signup'
+						? '/signup?start'
+						: path === '/login'
+							? '/login?start'
+							: '/login?link=invalid')
+			);
+			expect(state.auth.getUser).not.toHaveBeenCalled();
+		}
+	);
+	it('sends a stale label login form to the central page without submitting its credentials', async () => {
+		const ev = event('https://' + LABEL_HOST + '/login');
+		ev.request = new Request(ev.url, { method: 'POST' });
+		const resolve = vi.fn();
+		await expect(handle({ event: ev, resolve } as never)).rejects.toMatchObject({
+			status: 303,
+			location: 'https://labelkit.co/login?start'
+		});
+		expect(resolve).not.toHaveBeenCalled();
+	});
+	it('never reads Supabase on a retired or not yet branded host', async () => {
+		const { ev, res, locals } = await run('https://retired.example.test/releases', {
+			'sb-x-auth-token': 'legacy',
+			'__Host-lk_label': SESSION_ID,
+			erms_org: ORG_B
+		});
+		expect(res.headers.get('location')).toBe('/login');
+		expect(locals.user).toBeNull();
+		expect(locals.memberships).toEqual([]);
+		expect(ev.cookies.getAll).not.toHaveBeenCalled();
+		expect(state.resolve).not.toHaveBeenCalled();
+		expect(state.auth.getUser).not.toHaveBeenCalled();
+		expect(state.auth.getSession).not.toHaveBeenCalled();
+	});
+	it('resumes central login through landing without redirecting ordinary visits or logout', async () => {
+		const { res } = await run('https://labelkit.co/login?start');
+		expect(res.headers.get('location')).toBe('/?signed-in');
+		state.domain = LABEL_HOST;
+		expect((await run('https://labelkit.co/?signed-in')).res.headers.get('location')).toBe(
+			'/go/' + LABEL_HOST + '?org=' + ORG_A
+		);
+		for (const path of ['/', '/?signed-out'])
+			expect((await run('https://labelkit.co' + path)).page).toHaveBeenCalled();
+	});
+	it('uses the verified user preference over a browser cookie', async () => {
+		state.auth.getUser.mockResolvedValue({
+			data: { user: { id: USER, user_metadata: { last_org_id: ORG_B } } }
+		});
+		state.domain = LABEL_HOST;
+		const { res, locals } = await run('https://labelkit.co/?signed-in', { erms_org: ORG_A });
+		expect(locals.membership?.orgId).toBe(ORG_B);
+		expect(res.headers.get('location')).toBe('/go/' + LABEL_HOST + '?org=' + ORG_B);
+		expect(res.headers.get('cache-control')).toBe('no-store');
+		expect(state.auth.updateUser).not.toHaveBeenCalled();
+	});
+	it('falls back to the oldest membership and stays central without a domain', async () => {
+		state.auth.getUser.mockResolvedValue({
+			data: { user: { id: USER, user_metadata: { last_org_id: 'removed' } } }
+		});
+		const { page, ev } = await run('https://labelkit.co/?signed-in', { erms_org: ORG_B });
+		expect(page).toHaveBeenCalled();
+		expect(ev.cookies.set).toHaveBeenCalledWith('erms_org', ORG_A, expect.anything());
+		expect(state.auth.updateUser).toHaveBeenCalledWith({ data: { last_org_id: ORG_A } });
+	});
+	it('does not send an unopened member to a custom domain', async () => {
+		state.rows = [{ ...row(ORG_A, 'A'), onboardedAt: null }];
+		state.domain = LABEL_HOST;
+		const { res } = await run('https://labelkit.co/?signed-in');
+		expect(res.headers.get('location')).toBe('/onboarding');
+	});
+	it('does not repeat the handoff on the label or while disabled', async () => {
+		state.domain = LABEL_HOST;
+		expect(
+			(await run('https://' + LABEL_HOST + '/?signed-in', { '__Host-lk_label': SESSION_ID })).page
+		).toHaveBeenCalled();
+		state.enabled = false;
+		expect((await run('https://labelkit.co/?signed-in')).page).toHaveBeenCalled();
+		expect(state.auth.updateUser).not.toHaveBeenCalled();
+	});
+	it('remembers a switch and uses the handoff', async () => {
+		state.domain = LABEL_HOST;
+		const { ev } = await run('https://labelkit.co/');
+		ev.request = new Request('https://labelkit.co/org', {
+			method: 'POST',
+			body: new URLSearchParams({ orgId: ORG_B })
+		});
+		await expect(switchOrg(ev as never)).rejects.toMatchObject({
+			location: '/go/' + LABEL_HOST + '?org=' + ORG_B
+		});
+		expect(state.auth.updateUser).toHaveBeenCalledWith({ data: { last_org_id: ORG_B } });
+	});
+	it.each(['lookup', 'revocation', 'branding'])(
+		'reports retryable logout failure during %s',
+		async (phase) => {
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			if (phase === 'branding') state.brandFails = true;
+			else if (phase === 'lookup') state.resolve.mockRejectedValueOnce(new Error('offline'));
+			else state.revoke.mockRejectedValueOnce(new Error('offline'));
+			const ev = event('https://' + LABEL_HOST + '/logout', { '__Host-lk_label': SESSION_ID });
+			ev.request = new Request(ev.url, { method: 'POST' });
+			await expect(handle({ event: ev, resolve: logout } as never)).rejects.toMatchObject({
+				status: 503
+			});
+			expect(ev.cookies.delete).not.toHaveBeenCalled();
+			expect(state.auth.signOut).not.toHaveBeenCalled();
+		}
+	);
+	it.each([false, true])(
+		'signs out only the active session type with LABEL_SESSIONS=%s',
+		async (enabled) => {
+			state.enabled = enabled;
+			const ev = event('https://' + LABEL_HOST + '/logout', { '__Host-lk_label': SESSION_ID });
+			ev.request = new Request(ev.url, { method: 'POST' });
+			await expect(handle({ event: ev, resolve: logout } as never)).rejects.toMatchObject({
+				location: enabled ? 'https://labelkit.co/?signed-out' : '/login'
+			});
+			if (!enabled) {
+				expect(state.auth.signOut).toHaveBeenCalledOnce();
+				expect(state.revoke).not.toHaveBeenCalled();
+				expect(ev.cookies.delete).not.toHaveBeenCalled();
+				return;
+			}
+			expect(state.revoke).toHaveBeenCalledWith('owner-db', SESSION_ID);
+			expect(ev.cookies.delete).toHaveBeenCalledWith('__Host-lk_label', {
+				path: '/',
+				secure: true,
+				httpOnly: true
+			});
+			expect(state.auth.signOut).not.toHaveBeenCalled();
+		}
+	);
 });

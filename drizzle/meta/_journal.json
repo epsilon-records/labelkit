@@ -393,6 +393,13 @@
       "when": 1797611831346,
       "tag": "0055_consent_enforcement",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797622982604,
+      "tag": "0056_label_session_revocation",
+      "breakpoints": true
     }
   ]
 }

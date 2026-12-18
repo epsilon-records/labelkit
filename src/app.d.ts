@@ -15,6 +15,7 @@ declare global {
 		}
 		interface Locals {
 			supabase: SupabaseClient;
+			endLabelSession?: () => Promise<void>;
 			/** Verified with Supabase Auth on every request; null when signed out. */
 			user: User | null;
 			/** The org this request acts in; null if the user belongs to none yet. */
