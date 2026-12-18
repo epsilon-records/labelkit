@@ -68,6 +68,14 @@
 						<Field.Label for="scope-{scope}" class="font-mono">{scope}</Field.Label>
 					</Field.Field>
 				{/each}
+				<Field.Field orientation="horizontal" class="w-fit">
+					<Checkbox id="webhook" name="webhook" value={data.orgId} />
+					<Field.Label for="webhook">webhooks:manage</Field.Label>
+				</Field.Field>
+				<p class="soft">
+					Issue a separate key for each webhook integration. Clear all other scopes. This key can
+					send catalogue change notifications to external endpoints.
+				</p>
 			</Field.Set>
 			<Field.Set>
 				<Field.Legend>Trusted catalogue integration</Field.Legend>

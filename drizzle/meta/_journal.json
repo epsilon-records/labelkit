@@ -414,6 +414,13 @@
       "when": 1797627771243,
       "tag": "0058_managed_auth_senders",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797630091751,
+      "tag": "0059_outbound_webhooks",
+      "breakpoints": true
     }
   ]
 }

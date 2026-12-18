@@ -45,3 +45,23 @@ enabled = false
 [[operations]]
 include-operation-id = "addTrack"
 enabled = false
+
+# Changes subscription state. Covered with isolated credentials in webhooks.db.test.ts.
+[[operations]]
+include-operation-id = "createWebhook"
+enabled = false
+
+# Changes subscription state. Covered with isolated credentials in webhooks.db.test.ts.
+[[operations]]
+include-operation-id = "updateWebhook"
+enabled = false
+
+# Changes subscription state. Covered with isolated credentials in webhooks.db.test.ts.
+[[operations]]
+include-operation-id = "rotateWebhook"
+enabled = false
+
+# Changes subscription state. Covered with isolated credentials in webhooks.db.test.ts.
+[[operations]]
+include-operation-id = "disableWebhook"
+enabled = false

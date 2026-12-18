@@ -16,6 +16,7 @@ import type { Scope } from '#lib/server/rbac.js';
 export const API_KEY_SCOPES = [
 	'catalog:read',
 	'catalog:write',
+	'webhooks:manage',
 	'processing:request'
 ] as const satisfies readonly Scope[];
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
@@ -72,6 +73,8 @@ export async function createApiKey(
 	) {
 		throw new ApiKeyError(400, 'Choose at least one scope.');
 	}
+	if (scopes.includes('webhooks:manage') && scopes.length !== 1)
+		throw new ApiKeyError(400, 'Use a dedicated key for webhook management.');
 	const trusted = input.trustedIntegration === true;
 	if (
 		trusted !== scopes.includes('catalog:write') ||
@@ -127,7 +130,8 @@ export async function revokeApiKey(tx: Database, orgId: string, id: string): Pro
 function effectiveScopes(stored: string[]): ApiKeyScope[] {
 	return stored.flatMap((scope): ApiKeyScope[] => {
 		if (scope === 'integration:create') return ['catalog:write'];
-		if (scope === 'catalog:read' || scope === 'processing:request') return [scope];
+		if (scope === 'webhooks:manage' || scope === 'catalog:read' || scope === 'processing:request')
+			return [scope];
 		return [];
 	});
 }
