@@ -1380,7 +1380,13 @@ mod tests {
         let release = old
             .create_release(&label, "036000291452", "Title", "single")
             .unwrap();
-        crate::royalties::set_split(&old, &release, "Payee", "25", Some("prior")).unwrap();
+        // Seed the shipped schema without invoking the current approval-aware writer.
+        let payee = crate::royalties::ensure_payee(&old, "Payee").unwrap();
+        old.conn.execute(
+            "INSERT INTO royalty_splits (release_id,payee_id,share_ppm,contract_id,updated_at,author)
+             VALUES (?, ?, 250000, 'prior', 'then', 'device')",
+            params![release, payee],
+        ).unwrap();
         let splits = crate::royalties::splits(&old, &release).unwrap();
         let upgraded = Catalogue::setup(old.conn, "device").unwrap();
         let reopened = Catalogue::setup(upgraded.conn, "device").unwrap();

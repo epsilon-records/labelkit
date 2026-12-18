@@ -796,12 +796,16 @@ mod tests {
         let mut pending = approval::Pending::default();
         let start = "2027-01-01";
         let unsupported = signed_terms(&c, &l, &r, "1.000001");
-        assert!(
-            pending
-                .review(&c, "owner", &l, &r, &unsupported, &p, start)
-                .is_err()
-        );
+        let changes = c.change_count().unwrap();
+        let err = pending
+            .review(&c, "owner", &l, &r, &unsupported, &p, start)
+            .unwrap_err();
+        assert!(err.to_string().contains("Only zero advances"));
+        assert_eq!(changes, c.change_count().unwrap());
+        assert!(approval::history(&c, "owner", &l, &r).unwrap().is_empty());
+        assert!(royalties::splits(&c, &r).unwrap().is_empty());
         assert!(royalties::entries(&c, &p).unwrap().is_empty());
+        assert!(royalties::balances(&c, &p).unwrap().is_empty());
         let d = signed_terms(&c, &l, &r, "0");
         assert!(pending.review(&c, "viewer", &l, &r, &d, &p, start).is_err());
         assert!(
@@ -843,6 +847,52 @@ mod tests {
             .unwrap();
         assert!(pending.approve(&c, "owner", &token, true).is_err());
         assert!(approval::history(&c, "owner", &l, &r).unwrap().is_empty());
+    }
+
+    #[test]
+    fn overlapping_signed_version_leaves_the_original_approval_and_ledger_intact() {
+        let (c, l, r) = fixture();
+        royalties::set_split(&c, &r, "Selected", "25", None).unwrap();
+        let splits = royalties::splits(&c, &r).unwrap();
+        let p = &splits[0].payee_id;
+        let mut pending = approval::Pending::default();
+        let first = signed_terms(&c, &l, &r, "0");
+        let token = pending
+            .review(&c, "owner", &l, &r, &first, p, "2027-01-01")
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        let next = signed_terms(&c, &l, &r, "0");
+        let history = approval::history(&c, "owner", &l, &r).unwrap();
+        assert_eq!(history.len(), 1);
+        let changes = c.change_count().unwrap();
+        for start in ["2026-12-31", "2027-01-01", "2027-12-31"] {
+            let err = pending
+                .review(&c, "owner", &l, &r, &next, p, start)
+                .unwrap_err();
+            assert!(err.to_string().contains("overlaps"));
+        }
+        assert_eq!(changes, c.change_count().unwrap());
+        assert_eq!(approval::history(&c, "owner", &l, &r).unwrap(), history);
+        assert_eq!(royalties::splits(&c, &r).unwrap(), splits);
+        assert!(royalties::entries(&c, p).unwrap().is_empty());
+        assert!(royalties::balances(&c, p).unwrap().is_empty());
+        assert!(
+            pending
+                .review(&c, "owner", &l, &r, &next, p, "2028-01-01")
+                .is_ok()
+        );
+    }
+
+    fn pdf_text(c: &Catalogue, id: &str) -> String {
+        let bytes = royalties::statement_pdf(c, id).unwrap();
+        let pdf = printpdf::PdfDocument::parse(&bytes, &Default::default(), &mut vec![]).unwrap();
+        pdf.extract_text()
+            .concat()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn sale(c: &Catalogue, day: &str, value: &str) {
@@ -934,18 +984,67 @@ mod tests {
             .terms
             .unwrap();
         assert!(terms.contains(&d));
-        assert!(
-            ro::statement_pdf(&c, &current.id)
-                .unwrap()
-                .starts_with(b"%PDF")
-        );
+        let text = pdf_text(&c, &current.id);
+        for expected in [
+            "0,123457 EUR",
+            "12.3456%",
+            "01-01-2027 to 01-01-2028",
+            &d,
+            &history(&c, "owner", &l, &r).unwrap()[0].signatures[0].pdf_digest,
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
         sale(&c, "2027-01-02", "-0.000001");
         sale(&c, "2026-12-15", "0.000004");
         ro::close_period(&c, "2028-01-01", "2028-01-31").unwrap();
         assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], 623458);
+        let mixed = ro::statements(&c, None)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.period_end == "2028-01-31")
+            .unwrap();
+        assert_eq!(
+            (
+                mixed.opening_micros,
+                mixed.earned_micros,
+                mixed.closing_micros
+            ),
+            (623457, 1, 623458)
+        );
+        let lines = ro::statement_lines(&c, &mixed.id).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.amount_micros == -1 && line.share_ppm == 123456)
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.amount_micros == 2 && line.share_ppm == 500000)
+        );
+        let breakdown = ro::statement_breakdown(&c, &mixed.id).unwrap();
+        assert_eq!(breakdown.len(), 2);
+        assert!(
+            breakdown
+                .iter()
+                .any(|row| row.artist == "-0,000001 EUR" && row.terms.as_ref() == Some(&terms))
+        );
+        assert!(
+            breakdown
+                .iter()
+                .any(|row| row.artist == "0,000002 EUR" && row.terms.is_none())
+        );
+        let text = pdf_text(&c, &mixed.id);
+        for row in breakdown {
+            assert!(text.contains(&row.artist), "{text}");
+        }
+        assert_eq!(text.matches(&d).count(), 1);
         sale(&c, "2028-01-01", "2");
         ro::close_period(&c, "2028-02-01", "2028-02-29").unwrap();
         assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], 1623458);
+        let issued = ro::statements(&c, None).unwrap();
+        assert!(issued.contains(&old) && issued.contains(&current) && issued.contains(&mixed));
         assert_eq!(
             ro::statement_breakdown(&c, &current.id).unwrap()[0]
                 .terms
