@@ -6,6 +6,7 @@ import { render, UnsupportedEmailType, type HookEmailData, type HookUser } from 
 import { RESEND_TIMEOUT_MS, ResendFailed, sendWithResend } from './resend';
 import {
 	brandedSender,
+	fromHeader,
 	isLabelKitReturnAddress,
 	redirectHost,
 	type BrandLookup,
@@ -20,7 +21,8 @@ import type { Sender } from './sender';
  * Order: verify the signature on the raw body, parse, look up the account's org ids (the only
  * database read, as labelkit_auth_email), choose the sender, render, send. **It fails closed**: any
  * missing setting, unknown email type, failed lookup or refused send answers an error, Supabase
- * reports the sign-in as failed, and no email goes out from the other domain instead.
+ * reports the sign-in as failed. Only a definitive tenant credential refusal
+ * permits the branded sender to retry through the platform account.
  *
  * What Supabase does with an error answer (supabase/auth `internal/hooks/hookshttp/hookshttp.go`):
  * it reads `{"error":{"http_code","message"}}` only from a 200/202 answer. Any other status is
@@ -465,11 +467,40 @@ async function deliver(
 	// A secure email change is two messages. They go out at once, each with its own idempotency key,
 	// and share what is left of the budget: one after the other could outlast Supabase's 5 s.
 	const results = await Promise.allSettled(
-		messages.map((message, i) => {
+		messages.map(async (message, i) => {
 			const left = Math.min(RESEND_TIMEOUT_MS, remaining());
-			return left > 0
-				? sendWithResend(deps.fetcher, key, sender.from, message, `${webhookId}:${i}`, left)
-				: Promise.reject(new ResendFailed(0, 'timeout'));
+			if (left <= 0) throw new ResendFailed(0, 'timeout');
+			const id = `${webhookId}:${i}`;
+			try {
+				return await sendWithResend(deps.fetcher, key, sender.from, message, id, left);
+			} catch (e) {
+				// A rotated key can be revoked while a hook is in flight. Never replay a
+				// successful sibling or retry an ambiguous timeout, 5xx or rate limit.
+				const budget = remaining();
+				if (
+					sender.id !== 'org' ||
+					!config.keys.labelkit ||
+					budget <= 0 ||
+					!(e instanceof ResendFailed) ||
+					![401, 403].includes(e.status)
+				)
+					throw e;
+				log({
+					...base,
+					level: 'warn',
+					outcome: 'sender_fallback',
+					reason: 'credential_refused',
+					sender: sender.domain
+				});
+				return sendWithResend(
+					deps.fetcher,
+					config.keys.labelkit,
+					fromHeader(sender.product, SENDERS.labelkit.domain),
+					message,
+					id + ':fallback',
+					budget
+				);
+			}
 		})
 	);
 	const failures = results.flatMap((r) => (r.status === 'rejected' ? [r.reason as unknown] : []));

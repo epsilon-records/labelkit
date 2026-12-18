@@ -62,3 +62,12 @@ it('only previews for the current owner and ignores submitted proof and secrets'
 	await expect(preview('owner', 'active')).resolves.toEqual({ senderPreview: 'auth.example.com' });
 	expect(db).not.toHaveBeenCalled();
 });
+
+it('refuses sender changes from non-owners and keeps setup disabled by default', async () => {
+	const db = vi.fn();
+	const attempt = (role: string) =>
+		actions.changeSender({ locals: { membership: { role, orgId: 'active' }, db } } as never);
+	await expect(attempt('viewer')).rejects.toMatchObject({ status: 403 });
+	await expect(attempt('owner')).rejects.toMatchObject({ status: 404 });
+	expect(db).not.toHaveBeenCalled();
+});

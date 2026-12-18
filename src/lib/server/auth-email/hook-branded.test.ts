@@ -515,3 +515,27 @@ describe('Send Email hook, branded per label (EPSILON-146)', () => {
 		});
 	});
 });
+
+it.each([401, 403, 500])(
+	'only retries a definitive branded credential refusal (%i)',
+	async (status) => {
+		let calls = 0;
+		const t = setup({
+			hosts: hostERMS,
+			flagOn: [EPSILON],
+			resend: () =>
+				++calls === 1 ? Response.json({}, { status }) : Response.json({ id: 'fallback' })
+		});
+		const result = await t.run(signed(payload()));
+		if (status === 500) {
+			expect(result.status).toBe(502);
+			expect(calls).toBe(1);
+		} else {
+			expect(result.status).toBe(200);
+			expect(t.sent()[1]).toMatchObject({
+				auth: 'Bearer fake-key-labelkit',
+				body: { from: '"ERMS" <no-reply@auth.labelkit.co>' }
+			});
+		}
+	}
+);
