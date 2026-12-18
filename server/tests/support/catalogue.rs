@@ -392,29 +392,39 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
         FROM memberships WHERE user_id='10000000-0000-7000-8000-000000000001'",
         )
         .unwrap();
-    for (deny, restore) in [
+    for (deny, restore, _can_view_history) in [
         (
             "UPDATE label_sessions SET user_id='10000000-0000-7000-8000-000000000003'",
             "UPDATE label_sessions SET user_id='10000000-0000-7000-8000-000000000001'",
+            true,
         ),
         (
             "UPDATE label_sessions SET revoked_at=now()",
             "UPDATE label_sessions SET revoked_at=NULL",
+            false,
         ),
         (
             "UPDATE label_sessions SET last_used_at=now()-interval '8 days'",
             "UPDATE label_sessions SET last_used_at=now()",
+            false,
         ),
         (
             "UPDATE memberships SET role='catalog_manager' WHERE user_id='10000000-0000-7000-8000-000000000001'",
             "UPDATE memberships SET role='owner' WHERE user_id='10000000-0000-7000-8000-000000000001'",
+            false,
         ),
         (
             "UPDATE recordings SET title='stale' WHERE org_id='20000000-0000-7000-8000-000000000001'",
             "UPDATE recordings SET title='Edited' WHERE org_id='20000000-0000-7000-8000-000000000001'",
+            true,
         ),
     ] {
         admin.batch_execute(deny).unwrap();
+        #[cfg(feature = "test-host")]
+        assert_eq!(
+            host.test_status(&cookie, RELEASE).is_ok(),
+            _can_view_history
+        );
         assert!(matches!(
             host.confirm_test_enqueue(&cookie, &review, 4, at(0)),
             Err(StorageError::Catalogue)
@@ -447,4 +457,14 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
     assert_eq!(audit.get::<_, String>(2), RELEASE);
     assert_eq!(audit.get::<_, String>(3), "4");
     media::exercise(id, &current, &mut db, &mut admin);
+    #[cfg(feature = "test-host")]
+    {
+        let mut host = test_host::TestHost {
+            domain: "one.invalid",
+            sessions: &mut sessions,
+            worker: &mut db,
+        };
+        owner_page::statuses(&mut host, &cookie, facts);
+        clean(host.worker);
+    }
 }
