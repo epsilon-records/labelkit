@@ -146,3 +146,21 @@ it('uses session identity and stored values through the release and inbox forms'
 	expect(await review.decide(event(fields))).toMatchObject({ ok: true });
 	expect(await read()).toBe('Reviewed');
 });
+
+it('keeps an agent proposal pending if its author later has reviewer privileges', async () => {
+	const { db, orgId, agent, proposal, read } = await fixture();
+	await db
+		.update(memberships)
+		.set({ role: 'catalog_manager' })
+		.where(eq(memberships.userId, agent.id));
+	await expect(
+		scopedTo(
+			db,
+			agent.id
+		)((tx) =>
+			decideProposal(tx, { orgId, actor: { kind: 'user', id: agent.id } }, proposal.id, 'accepted')
+		)
+	).rejects.toThrow('Proposal unavailable');
+	expect(await read()).toBe('Before');
+	expect((await db.select().from(proposedChanges))[0].status).toBe('pending');
+});

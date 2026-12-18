@@ -117,6 +117,11 @@ describe('the new routes check the key', () => {
 			expect(await none.json()).toEqual({
 				error: { code: 'unauthorized', message: 'Missing or invalid API key.' }
 			});
+			const mixed = await call(handler, {
+				apiKey: { id: 'k', scopes: ['catalog:read'] },
+				membership: { orgId: 'o', orgName: 'O', role: 'owner' }
+			});
+			expect(mixed.status).toBe(401);
 			const scopeless = await call(handler, {
 				apiKey: { id: 'k', scopes: ['processing:request'] },
 				membership: { orgId: 'o', orgName: 'O', role: 'agent' }

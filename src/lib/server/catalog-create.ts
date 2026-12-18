@@ -15,7 +15,20 @@ import { deriveReleaseType, type PlannedRecording } from './import/symphonic';
 import { partyMatchKey } from './import/identifiers';
 import { countRecordings, LIMIT_MESSAGES, lockLimit, type PlanLimits } from './plans';
 
-export async function createRelease(db: Database, ctx: EditCtx, input: Record<string, unknown>) {
+// Decision 0043 permits explicit /v1 creates. A bare agent actor cannot use a human
+// runner to create records. RLS independently checks the active key and label.
+type CreateCtx = EditCtx & { apiKey?: App.Locals['apiKey'] };
+
+function assertCreateActor({ actor, apiKey }: CreateCtx) {
+	if (
+		actor.kind === 'agent' &&
+		(!apiKey || apiKey.actorId !== actor.id || !apiKey.scopes.includes('catalog:write'))
+	)
+		throw new EditError({ form: 'An authorised catalogue write key is required.' });
+}
+
+export async function createRelease(db: Database, ctx: CreateCtx, input: Record<string, unknown>) {
+	assertCreateActor(ctx);
 	const parsed = ReleaseFields.safeParse(input);
 	if (!parsed.success) throw new EditError(issuesToFields(parsed.error));
 	return withAudit(db, ctx, async (tx, audit) => {
@@ -53,11 +66,12 @@ const TrackPosition = z.object({
 /** Lock the release before checking positions so concurrent adds cannot silently overwrite tracks. */
 export async function addTrack(
 	db: Database,
-	ctx: EditCtx,
+	ctx: CreateCtx,
 	releaseId: string,
 	input: Record<string, unknown>,
 	limits: PlanLimits | null = null
 ) {
+	assertCreateActor(ctx);
 	const parsed = TrackPosition.safeParse(input);
 	if (!parsed.success) throw new EditError(issuesToFields(parsed.error));
 	return withAudit(db, ctx, async (tx, audit) => {
@@ -143,7 +157,8 @@ export async function addTrack(
 	});
 }
 
-export async function createArtist(db: Database, ctx: EditCtx, input: Record<string, unknown>) {
+export async function createArtist(db: Database, ctx: CreateCtx, input: Record<string, unknown>) {
+	assertCreateActor(ctx);
 	const parsed = ArtistForm.safeParse(input);
 	if (!parsed.success) throw new EditError(issuesToFields(parsed.error));
 	const displayName = parsed.data.displayName.replace(/\s+/g, ' ');
@@ -167,10 +182,11 @@ export async function createArtist(db: Database, ctx: EditCtx, input: Record<str
 
 export async function createRecording(
 	db: Database,
-	ctx: EditCtx,
+	ctx: CreateCtx,
 	input: Record<string, unknown>,
 	limits: PlanLimits | null = null
 ) {
+	assertCreateActor(ctx);
 	const parsed = RecordingForm.safeParse(input);
 	if (!parsed.success) throw new EditError(issuesToFields(parsed.error));
 	const ai = parseAiUse(input);

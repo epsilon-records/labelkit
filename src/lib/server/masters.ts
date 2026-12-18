@@ -47,7 +47,7 @@ export function canUploadMasters(role: Role) {
 }
 
 function assertCanUpload(ctx: MasterCtx) {
-	if (!canUploadMasters(ctx.role)) {
+	if (ctx.actor.kind === 'agent' || !canUploadMasters(ctx.role)) {
 		throw new MasterError(403, `Your role (${ctx.role}) cannot upload masters.`);
 	}
 }

@@ -10,7 +10,7 @@ export type AsUserOptions = {
 	/**
 	 * Pin the transaction to one label (knowledge labelkit 0051): sets the transaction-local
 	 * `app.pinned_org`. Migration 0040 makes `app.is_member` and `app.has_role` (and so every policy)
-	 * false for any other org while it is set. Nothing passes a pin yet (epsilon-records/labelkit#258).
+	 * false for any other org while it is set.
 	 */
 	pinOrgId?: string;
 };

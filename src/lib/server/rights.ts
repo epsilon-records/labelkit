@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, isNull, notExists, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type Database, NoChange, withAudit } from './audit';
-import { EditError, type EditCtx } from './catalog-edit';
+import { assertNonAgent, EditError, type EditCtx } from './catalog-edit';
 import {
 	agreementKindEnum,
 	audiokitJobs,
@@ -455,6 +455,7 @@ export const AgreementInput = z.object({
 });
 
 export async function createAgreement(db: Database, ctx: EditCtx, input: unknown) {
+	assertNonAgent(ctx);
 	const parsed = AgreementInput.safeParse(input);
 	if (!parsed.success) throw new EditError(fieldsFrom(parsed.error));
 	const a = parsed.data;
@@ -508,6 +509,7 @@ export const ConsentInput = z.object({
 });
 
 export async function grantConsent(db: Database, ctx: EditCtx, input: unknown) {
+	assertNonAgent(ctx);
 	const parsed = ConsentInput.safeParse(input);
 	if (!parsed.success) throw new EditError(fieldsFrom(parsed.error));
 	const c = parsed.data;
@@ -557,6 +559,7 @@ export async function grantConsent(db: Database, ctx: EditCtx, input: unknown) {
 
 /** Revoking keeps the record: past decisions stay explainable. */
 export async function revokeConsent(db: Database, ctx: EditCtx, consentId: string) {
+	assertNonAgent(ctx);
 	return withAudit(db, ctx, async (tx, audit) => {
 		const [cur] = await tx
 			.select()

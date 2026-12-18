@@ -38,7 +38,7 @@ export function canSubmitJobs(role: Role) {
 }
 
 function assertCanSubmit(ctx: JobsCtx) {
-	if (!canSubmitJobs(ctx.role)) {
+	if (ctx.actor.kind !== 'user' || !canSubmitJobs(ctx.role)) {
 		throw new JobError(403, `Your role (${ctx.role}) cannot submit AudioKit jobs.`);
 	}
 }

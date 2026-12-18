@@ -11,6 +11,7 @@ const SESSION_ID = 'S'.repeat(43);
 
 const state = vi.hoisted(() => ({
 	enabled: false,
+	resolveKey: vi.fn(),
 	/** Hosts that are a label's custom domain, and which label. */
 	labelHosts: {} as Record<string, string>,
 	brandFails: false,
@@ -51,6 +52,10 @@ vi.mock('#lib/server/label-session.js', async (importOriginal) => ({
 	resolveLabelSession: state.resolve
 }));
 vi.mock('#lib/server/db/scoped.js', () => ({ scopedTo: state.scopedTo }));
+vi.mock('#lib/server/api-keys.js', async (original) => ({
+	...(await original<typeof import('#lib/server/api-keys.js')>()),
+	resolveApiKey: state.resolveKey
+}));
 import { handle } from './hooks.server';
 
 const row = (orgId: string, orgName: string) => ({
@@ -342,4 +347,19 @@ it.each([
 		resolve: async () => new Response('page')
 	} as never);
 	expect('findInviteAccount' in ev.locals).toBe(allowed);
+});
+
+it('pins API requests to the resolved key label', async () => {
+	state.resolveKey.mockResolvedValue({
+		id: 'key',
+		actorId: USER,
+		orgId: ORG_A,
+		orgName: 'Music',
+		scopes: ['catalog:read']
+	});
+	const ev = event('https://api.labelkit.co/v1/releases');
+	ev.request.headers.set('authorization', 'Bearer lk_abcdefgh_' + 'x'.repeat(43));
+	const res = await handle({ event: ev, resolve: async () => new Response('ok') } as never);
+	expect(res.status).toBe(200);
+	expect(state.scopedTo).toHaveBeenCalledWith('owner-db', USER, { pinOrgId: ORG_A });
 });

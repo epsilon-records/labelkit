@@ -254,7 +254,12 @@ export async function decideProposal(db: Database, ctx: EditCtx, id: string, dec
 			eq(proposedChanges.status, 'pending')
 		);
 		const [row] = await tx.select().from(proposedChanges).where(pending).for('update');
-		if (!row) throw unavailable();
+		if (
+			!row ||
+			(row.proposedByKind === 'agent' &&
+				row.proposedBy.toLowerCase() === ctx.actor.id.toLowerCase())
+		)
+			throw unavailable();
 		if (decision === 'accepted') {
 			const change = supportedTitle(row);
 			if (!change) throw new EditError({ form: 'This change cannot be applied.' });
