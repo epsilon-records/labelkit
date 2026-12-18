@@ -191,6 +191,12 @@ pub struct CatalogueRelease {
 }
 
 impl CatalogueRelease {
+    /// Read-only review of the exact approved inputs. Keep the opaque
+    /// release server-side for the subsequent comparison under lock.
+    pub fn review(&self) -> (u32, &Value, &DeliveryFacts) {
+        (self.version, &self.source, &self.facts)
+    }
+
     pub fn load(tx: &mut Transaction<'_>, release: &str) -> Result<Self, StorageError> {
         let draft = CatalogueDraft::load(tx, release)?;
         let approved = draft
@@ -237,7 +243,18 @@ impl CatalogueRelease {
             assets: vec![],
         };
         let id = DurableQueue::insert(&mut tx, &mut history, delivery, now)?;
-        if Self::load(&mut tx, &self.release)? != *self {
+        // Match withAudit: write as the pinned user in the job transaction.
+        // Restore the worker role before the final authorization check.
+        let worker: String = tx.query_one("SELECT current_user::text", &[])?.try_get(0)?;
+        tx.batch_execute("SET LOCAL ROLE labelkit_app")?;
+        let written = tx.execute(
+            "INSERT INTO public.audit_log(id,org_id,actor_id,actor_kind,entity,entity_id,action,after)
+             VALUES (gen_random_uuid(),$1::text::uuid,$2,'user','release',$3,'ddex.test_enqueue',
+                     jsonb_build_object('version',$4::bigint,'jobId',$5::text))",
+            &[&self.tenant,&self.actor,&self.release,&i64::from(self.version),&id.0.to_string()],
+        )?;
+        tx.query_one("SELECT set_config('role',$1,true)", &[&worker])?;
+        if written != 1 || Self::load(&mut tx, &self.release)? != *self {
             return Err(StorageError::Catalogue);
         }
         tx.commit()?;

@@ -126,8 +126,41 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
     let draft = CatalogueDraft::load(&mut scoped(&mut db, ORG), RELEASE).unwrap();
     assert_eq!(draft.approve(scoped(&mut db, ORG), &facts).unwrap(), 1);
     let initial = CatalogueRelease::load(&mut scoped(&mut db, ORG), RELEASE).unwrap();
+    let mut sessions = config.connect(NoTls).unwrap();
+    let cookie = "a".repeat(43);
+    let other_cookie = "b".repeat(43);
+    for (org, domain, token) in [
+        (ORG, "one.invalid", &cookie),
+        (OTHER, "two.invalid", &other_cookie),
+    ] {
+        admin
+            .execute(
+                "UPDATE orgs SET custom_domain=$1 WHERE id=$2::text::uuid",
+                &[&domain, &org],
+            )
+            .unwrap();
+        admin.execute("INSERT INTO label_sessions(id_hash,user_id,org_id,host,expires_at)
+            VALUES(encode(sha256(convert_to($1,'UTF8')),'hex'),'10000000-0000-7000-8000-000000000001',$2::text::uuid,$3,now()+interval '1 hour')", &[token,&org,&domain]).unwrap();
+    }
+    let stale = test_host::TestHost {
+        domain: "one.invalid",
+        sessions: &mut sessions,
+        worker: &mut db,
+    }
+    .review(&cookie, RELEASE)
+    .unwrap();
+    assert_eq!(stale.inputs().0, 1);
     facts.metadata_language = "nl".into();
     assert_eq!(draft.approve(scoped(&mut db, ORG), &facts).unwrap(), 2);
+    assert!(matches!(
+        test_host::TestHost {
+            domain: "one.invalid",
+            sessions: &mut sessions,
+            worker: &mut db,
+        }
+        .confirm_test_enqueue(&cookie, &stale, 1, at(0)),
+        Err(StorageError::Catalogue)
+    ));
     assert!(enqueue(&initial, scoped(&mut db, ORG)).is_err());
     let original = CatalogueRelease::load(&mut scoped(&mut db, ORG), RELEASE).unwrap();
     let before_revocation = CatalogueDraft::load(&mut scoped(&mut db, ORG), RELEASE).unwrap();
@@ -238,11 +271,80 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
     admin
         .batch_execute("DROP TRIGGER change_after_insert ON delivery.jobs")
         .unwrap();
-    let id = enqueue(&current, scoped(&mut db, ORG)).unwrap();
+    let mut host = test_host::TestHost {
+        domain: "one.invalid",
+        sessions: &mut sessions,
+        worker: &mut db,
+    };
+    assert!(host.review(&other_cookie, RELEASE).is_err());
+    assert!(host.review(&"x".repeat(43), RELEASE).is_err());
+    let review = host.review(&cookie, RELEASE).unwrap();
+    let (version, source, approved) = review.inputs();
+    assert_eq!(version, 3);
+    assert_eq!(source["release"]["id"], RELEASE);
+    assert_eq!(approved, &facts);
+    assert!(
+        host.confirm_test_enqueue(&cookie, &review, 2, at(0))
+            .is_err()
+    );
+    host.domain = "two.invalid";
+    assert!(host.review(&other_cookie, RELEASE).is_err());
+    assert!(
+        host.confirm_test_enqueue(&other_cookie, &review, 3, at(0))
+            .is_err()
+    );
+    host.domain = "one.invalid";
+    for (deny, restore) in [
+        (
+            "UPDATE label_sessions SET user_id='10000000-0000-7000-8000-000000000002'",
+            "UPDATE label_sessions SET user_id='10000000-0000-7000-8000-000000000001'",
+        ),
+        (
+            "UPDATE label_sessions SET revoked_at=now()",
+            "UPDATE label_sessions SET revoked_at=NULL",
+        ),
+        (
+            "UPDATE label_sessions SET last_used_at=now()-interval '8 days'",
+            "UPDATE label_sessions SET last_used_at=now()",
+        ),
+        (
+            "UPDATE memberships SET role='catalog_manager' WHERE user_id='10000000-0000-7000-8000-000000000001'",
+            "UPDATE memberships SET role='owner'",
+        ),
+        (
+            "UPDATE recordings SET title='stale' WHERE org_id='20000000-0000-7000-8000-000000000001'",
+            "UPDATE recordings SET title='Edited' WHERE org_id='20000000-0000-7000-8000-000000000001'",
+        ),
+    ] {
+        admin.batch_execute(deny).unwrap();
+        assert!(matches!(
+            host.confirm_test_enqueue(&cookie, &review, 3, at(0)),
+            Err(StorageError::Catalogue)
+        ));
+        admin.batch_execute(restore).unwrap();
+    }
+    let clean = |db: &mut Client| {
+        assert!(db.query_one("SELECT nullif(current_setting('app.pinned_org',true),'') IS NULL
+          AND nullif(current_setting('request.jwt.claim.sub',true),'') IS NULL AND current_user::text=$1", &[&worker]).unwrap().get::<_,bool>(0));
+    };
+    clean(host.worker);
+    let id = host
+        .confirm_test_enqueue(&cookie, &review, version, at(0))
+        .unwrap();
+    clean(host.worker);
     assert!(matches!(
-        enqueue(&current, scoped(&mut db, ORG)),
+        host.confirm_test_enqueue(&cookie, &review, version, at(0)),
         Err(StorageError::Enqueue(EnqueueError::VersionNotNewer { .. }))
     ));
+    clean(host.worker);
+    let audit = admin.query_one("SELECT org_id::text,actor_id,entity_id,after->>'version' FROM audit_log WHERE action='ddex.test_enqueue' AND actor_kind='user'", &[]).unwrap();
+    assert_eq!(audit.get::<_, String>(0), ORG);
+    assert_eq!(
+        audit.get::<_, String>(1),
+        "10000000-0000-7000-8000-000000000001"
+    );
+    assert_eq!(audit.get::<_, String>(2), RELEASE);
+    assert_eq!(audit.get::<_, String>(3), "3");
     let partner = FakePartner::default();
     partner.fail_next(PartnerError::Unknown("reply lost".into()));
     assert_eq!(send(&mut queue(ORG), &partner, 0), id);
