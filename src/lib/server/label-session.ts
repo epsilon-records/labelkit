@@ -12,8 +12,8 @@ import { labelHandoffs, labelSessions, memberships, orgs } from '#lib/server/db/
  * their SHA-256 is stored.
  *
  * Every function here takes the owner connection: label_sessions and label_handoffs have no
- * policy and no grant for any other role (migration 0039). Nothing calls this module yet; the
- * handoff routes and the request hook come in the next pull requests, behind a flag.
+ * policy and no grant for any other role (migration 0039). The routes and hook use these functions
+ * behind LABEL_SESSIONS. Migration 0056 revokes access independently of that flag.
  */
 
 /** A ticket lives for 60 seconds. */
@@ -89,15 +89,33 @@ export async function exchangeHandoff(
 	input: { ticket: string; host: string; now?: Date }
 ): Promise<ExchangedSession | null> {
 	if (!TOKEN_RE.test(input.ticket)) return null;
-	const now = input.now ?? new Date();
 	const host = normaliseHost(input.host);
+	const ticketHash = sha256(input.ticket);
 	return db.transaction(async (tx) => {
+		// Domain changes lock the org before 0056 spends outstanding tickets. Take
+		// locks in the same order, including for the new session's foreign key.
+		const [locked] = await tx
+			.select({ id: orgs.id })
+			.from(orgs)
+			.innerJoin(labelHandoffs, eq(labelHandoffs.orgId, orgs.id))
+			.where(
+				and(
+					eq(labelHandoffs.ticketHash, ticketHash),
+					eq(labelHandoffs.host, host),
+					isNull(labelHandoffs.usedAt)
+				)
+			)
+			.for('share', { of: orgs });
+		if (!locked) return null;
+		// Recheck expiry after any lock wait. Only the guarded update spends the ticket.
+		const now = input.now ?? new Date();
 		const [used] = await tx
 			.update(labelHandoffs)
 			.set({ usedAt: now })
 			.where(
 				and(
-					eq(labelHandoffs.ticketHash, sha256(input.ticket)),
+					eq(labelHandoffs.ticketHash, ticketHash),
+					eq(labelHandoffs.orgId, locked.id),
 					eq(labelHandoffs.host, host),
 					isNull(labelHandoffs.usedAt),
 					gt(labelHandoffs.expiresAt, now)

@@ -152,6 +152,8 @@ async function labelSignedIn(event: Parameters<Handle>[0]['event'], host: string
 				error: String(err)
 			})
 		);
+		if (event.request.method === 'POST' && event.url.pathname === '/logout')
+			error(503, 'Could not confirm sign-out. Please try again.');
 		return null;
 	}
 	const rows = session
@@ -179,6 +181,8 @@ const appHandle: Handle = async ({ event, resolve }) => {
 	const host = await hostKind(event.url);
 	const onLabelHost = host.kind !== 'standard';
 	const path = event.route?.id ?? event.url.pathname;
+	if (host.kind === 'unknown' && path === '/logout' && event.request.method === 'POST')
+		error(503, 'Could not confirm sign-out. Please try again.');
 	if (onLabelHost && !isLabelKitReturnAddress(event.url.origin)) {
 		// Start PKCE on the same origin that will receive the code. Never forward a token.
 		if (['/login', '/signup', '/auth/callback', '/auth/confirm'].includes(path)) {
@@ -188,7 +192,10 @@ const appHandle: Handle = async ({ event, resolve }) => {
 					: path === '/login' && !event.url.searchParams.has('link')
 						? '/login?start'
 						: '/login?link=invalid';
-			return privateRedirect(event.request, 'https://labelkit.co' + target);
+			const location = 'https://labelkit.co' + target;
+			if (event.request.method === 'POST')
+				redirect(303, location, { external: ['https://labelkit.co'] });
+			return noStoreRedirect(location);
 		}
 	}
 	if (onLabelHost && (path === '/org' || path === '/go/[host]')) {
@@ -247,7 +254,15 @@ const appHandle: Handle = async ({ event, resolve }) => {
 		event.locals.db = requestScope(signedIn.user.id, signedIn.pinOrgId);
 		const rows = signedIn.loaded;
 		event.locals.memberships = rows;
-		// On a customer's own domain, act in that label when the user belongs to it.
+		// An existing central session skips the login form but still needs a handoff.
+		if (
+			!onLabelHost &&
+			labelSessionsEnabled() &&
+			event.request.method === 'GET' &&
+			path === '/login' &&
+			event.url.searchParams.has('start')
+		)
+			return noStoreRedirect('/?signed-in');
 		const landing =
 			!onLabelHost &&
 			labelSessionsEnabled() &&
@@ -266,7 +281,11 @@ const appHandle: Handle = async ({ event, resolve }) => {
 		if (signedIn.pinOrgId && path === '/logout' && event.request.method === 'POST') {
 			const id = event.cookies.get(LABEL_SESSION_COOKIE)!;
 			event.locals.endLabelSession = async () => {
-				await revokeLabelSession(db(), id);
+				try {
+					await revokeLabelSession(db(), id);
+				} catch {
+					error(503, 'Could not confirm sign-out. Please try again.');
+				}
 				event.cookies.delete(LABEL_SESSION_COOKIE, labelCookieClearOptions);
 			};
 		}

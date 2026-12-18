@@ -89,6 +89,35 @@ describe('label sessions (database)', () => {
 			expect(both.filter(Boolean)).toHaveLength(1);
 		});
 
+		it('waits for a domain change before spending the ticket, without deadlocking', async () => {
+			const ticket = await mintHandoff(db, { userId: MEMBER, orgId: orgA, host: HOST, now: T0 });
+			let waiting: ReturnType<typeof exchangeHandoff> | undefined;
+			try {
+				await db.$client.begin(async (holder) => {
+					await holder`SELECT id FROM orgs WHERE id = ${orgA} FOR UPDATE`;
+					waiting = exchangeHandoff(db, { ticket, host: HOST, now: T0 });
+					// Observe the lock before changing the host. A ticket-first exchange
+					// would now block the trigger while waiting on the same org.
+					void waiting.catch(() => {});
+					await expect
+						.poll(
+							async () => {
+								const [row] =
+									await holder`SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`;
+								return row.blocked;
+							},
+							{ timeout: 3000 }
+						)
+						.toBe(true);
+					await holder`UPDATE orgs SET custom_domain='changed.example.test' WHERE id = ${orgA}`;
+					await holder`UPDATE orgs SET custom_domain=${HOST} WHERE id = ${orgA}`;
+				});
+			} finally {
+				await waiting;
+			}
+			expect(await waiting).toBeNull();
+		});
+
 		it('expires after 60 seconds', async () => {
 			const ticket = await mintHandoff(db, { userId: MEMBER, orgId: orgA, host: HOST, now: T0 });
 			expect(

@@ -87,7 +87,11 @@ describe('label handoff routes (database)', () => {
 
 	/** Run /go as a signed-in person and return the ticket from the redirect. */
 	async function ticketFor(host: string, userId = MEMBER, orgIds = [orgA, orgB]) {
-		const res = await go({ params: { host }, locals: asMember(userId, orgIds) } as never);
+		const res = await go({
+			url: new URL('https://labelkit.co/go/'),
+			params: { host },
+			locals: asMember(userId, orgIds)
+		} as never);
 		expect(res.status).toBe(303);
 		const location = new URL(res.headers.get('location') as string);
 		expect(location.origin).toBe(`https://${host}`);
@@ -206,7 +210,7 @@ describe('label handoff routes (database)', () => {
 			.set({ domainRequested: 'pending.example.test', domainStatus: 'awaiting_dns' })
 			.where(eq(orgs.id, orgA));
 		try {
-			expect(await land()).toBe('/go/' + HOST_A + '?signed-in');
+			expect(await land()).toBe('/go/' + HOST_A + '?org=' + orgA);
 			await db.update(orgs).set({ customDomain: null }).where(eq(orgs.id, orgA));
 			expect(await land()).toBeNull();
 		} finally {
@@ -293,11 +297,19 @@ describe('label handoff routes (database)', () => {
 		const before = await tickets();
 		// OTHER belongs to B only; HOST_A is A's. /go says 404 and writes nothing.
 		await expect(
-			go({ params: { host: HOST_A }, locals: asMember(OTHER, [orgB]) } as never)
+			go({
+				url: new URL('https://labelkit.co/go/'),
+				params: { host: HOST_A },
+				locals: asMember(OTHER, [orgB])
+			} as never)
 		).rejects.toMatchObject({ status: 404 });
 		// Even a stale membership in the hook cannot mint a ticket.
 		await expect(
-			go({ params: { host: HOST_A }, locals: asMember(OTHER, [orgA]) } as never)
+			go({
+				url: new URL('https://labelkit.co/go/'),
+				params: { host: HOST_A },
+				locals: asMember(OTHER, [orgA])
+			} as never)
 		).rejects.toMatchObject({ status: 404 });
 		expect(await tickets()).toBe(before);
 	});
@@ -321,6 +333,7 @@ describe('label handoff routes (database)', () => {
 	it('does not mint for a host that is not the label’s active domain, or for a closed label', async () => {
 		await expect(
 			go({
+				url: new URL('https://labelkit.co/go/'),
 				params: { host: 'nobody.example.test' },
 				locals: asMember(MEMBER, [orgA, orgB])
 			} as never)
@@ -332,7 +345,11 @@ describe('label handoff routes (database)', () => {
 			.where(eq(orgs.id, orgB));
 		try {
 			await expect(
-				go({ params: { host: HOST_B }, locals: asMember(MEMBER, [orgA, orgB]) } as never)
+				go({
+					url: new URL('https://labelkit.co/go/'),
+					params: { host: HOST_B },
+					locals: asMember(MEMBER, [orgA, orgB])
+				} as never)
 			).rejects.toMatchObject({ status: 404 });
 		} finally {
 			await db.update(orgs).set({ closedAt: null, purgeAfter: null }).where(eq(orgs.id, orgB));

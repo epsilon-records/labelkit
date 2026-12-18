@@ -39,5 +39,5 @@ export async function landOnLabel(locals: App.Locals, cookies: Cookies, member: 
 			.limit(1)
 	);
 	const host = labelHostFrom(row?.host);
-	return host ? '/go/' + host + '?signed-in' : null;
+	return host ? '/go/' + host + '?org=' + encodeURIComponent(member.orgId) : null;
 }

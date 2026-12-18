@@ -395,6 +395,16 @@ describe('scoped sign-in landing', () => {
 			expect(state.auth.getUser).not.toHaveBeenCalled();
 		}
 	);
+	it('sends a stale label login form to the central page without submitting its credentials', async () => {
+		const ev = event('https://' + LABEL_HOST + '/login');
+		ev.request = new Request(ev.url, { method: 'POST' });
+		const resolve = vi.fn();
+		await expect(handle({ event: ev, resolve } as never)).rejects.toMatchObject({
+			status: 303,
+			location: 'https://labelkit.co/login?start'
+		});
+		expect(resolve).not.toHaveBeenCalled();
+	});
 	it('never reads Supabase on a retired or not yet branded host', async () => {
 		const { ev, res, locals } = await run('https://retired.example.test/releases', {
 			'sb-x-auth-token': 'legacy',
@@ -409,6 +419,16 @@ describe('scoped sign-in landing', () => {
 		expect(state.auth.getUser).not.toHaveBeenCalled();
 		expect(state.auth.getSession).not.toHaveBeenCalled();
 	});
+	it('resumes central login through landing without redirecting ordinary visits or logout', async () => {
+		const { res } = await run('https://labelkit.co/login?start');
+		expect(res.headers.get('location')).toBe('/?signed-in');
+		state.domain = LABEL_HOST;
+		expect((await run('https://labelkit.co/?signed-in')).res.headers.get('location')).toBe(
+			'/go/' + LABEL_HOST + '?org=' + ORG_A
+		);
+		for (const path of ['/', '/?signed-out'])
+			expect((await run('https://labelkit.co' + path)).page).toHaveBeenCalled();
+	});
 	it('uses the verified user preference over a browser cookie', async () => {
 		state.auth.getUser.mockResolvedValue({
 			data: { user: { id: USER, user_metadata: { last_org_id: ORG_B } } }
@@ -416,7 +436,7 @@ describe('scoped sign-in landing', () => {
 		state.domain = LABEL_HOST;
 		const { res, locals } = await run('https://labelkit.co/?signed-in', { erms_org: ORG_A });
 		expect(locals.membership?.orgId).toBe(ORG_B);
-		expect(res.headers.get('location')).toBe('/go/' + LABEL_HOST + '?signed-in');
+		expect(res.headers.get('location')).toBe('/go/' + LABEL_HOST + '?org=' + ORG_B);
 		expect(res.headers.get('cache-control')).toBe('no-store');
 		expect(state.auth.updateUser).not.toHaveBeenCalled();
 	});
@@ -452,10 +472,26 @@ describe('scoped sign-in landing', () => {
 			body: new URLSearchParams({ orgId: ORG_B })
 		});
 		await expect(switchOrg(ev as never)).rejects.toMatchObject({
-			location: '/go/' + LABEL_HOST + '?signed-in'
+			location: '/go/' + LABEL_HOST + '?org=' + ORG_B
 		});
 		expect(state.auth.updateUser).toHaveBeenCalledWith({ data: { last_org_id: ORG_B } });
 	});
+	it.each(['lookup', 'revocation', 'branding'])(
+		'reports retryable logout failure during %s',
+		async (phase) => {
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			if (phase === 'branding') state.brandFails = true;
+			else if (phase === 'lookup') state.resolve.mockRejectedValueOnce(new Error('offline'));
+			else state.revoke.mockRejectedValueOnce(new Error('offline'));
+			const ev = event('https://' + LABEL_HOST + '/logout', { '__Host-lk_label': SESSION_ID });
+			ev.request = new Request(ev.url, { method: 'POST' });
+			await expect(handle({ event: ev, resolve: logout } as never)).rejects.toMatchObject({
+				status: 503
+			});
+			expect(ev.cookies.delete).not.toHaveBeenCalled();
+			expect(state.auth.signOut).not.toHaveBeenCalled();
+		}
+	);
 	it.each([false, true])(
 		'signs out only the active session type with LABEL_SESSIONS=%s',
 		async (enabled) => {
@@ -463,7 +499,7 @@ describe('scoped sign-in landing', () => {
 			const ev = event('https://' + LABEL_HOST + '/logout', { '__Host-lk_label': SESSION_ID });
 			ev.request = new Request(ev.url, { method: 'POST' });
 			await expect(handle({ event: ev, resolve: logout } as never)).rejects.toMatchObject({
-				location: '/login'
+				location: enabled ? 'https://labelkit.co/?signed-out' : '/login'
 			});
 			if (!enabled) {
 				expect(state.auth.signOut).toHaveBeenCalledOnce();

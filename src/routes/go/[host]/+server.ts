@@ -21,10 +21,13 @@ import type { RequestHandler } from './$types';
  * Reads `orgs` on the owner connection to resolve a host to a label, like the hook's branding read.
  * Off unless LABEL_SESSIONS is on.
  */
-export const GET: RequestHandler = async ({ params, locals }) => {
+export const GET: RequestHandler = async ({ params, locals, url }) => {
 	const host = labelHostFrom(params.host);
 	if (!labelSessionsEnabled() || !locals.user || !host) error(404, 'Not found.');
 
+	// A selected label must still own its host, even for members of both labels.
+	// Direct host-only links continue to check current membership.
+	const selected = url.searchParams.get('org');
 	const userId = locals.user.id;
 	// Serialize minting with membership removal, closure and domain changes.
 	// A stale hook read must not mint a ticket after the revocation trigger ran.
@@ -43,7 +46,11 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 			)
 			.limit(1)
 			.for('share');
-		if (!label || !locals.memberships.some((m) => m.orgId === label.id && m.onboardedAt))
+		if (
+			!label ||
+			(selected !== null && selected !== label.id) ||
+			!locals.memberships.some((m) => m.orgId === label.id && m.onboardedAt)
+		)
 			error(404, 'Not found.');
 		return mintHandoff(tx, { userId, orgId: label.id, host });
 	});

@@ -45,9 +45,12 @@ const member = (orgId: string, onboardedAt: Date | null = new Date('2026-01-01T0
 });
 async function call(
 	host: string,
-	opts: { user?: boolean; memberships?: ReturnType<typeof member>[] } = {}
+	opts: { selected?: string; user?: boolean; memberships?: ReturnType<typeof member>[] } = {}
 ) {
+	const url = new URL('https://labelkit.co/go/' + encodeURIComponent(host));
+	if (opts.selected) url.searchParams.set('org', opts.selected);
 	return await GET({
+		url,
 		params: { host },
 		locals: {
 			user: opts.user === false ? null : { id: USER },
@@ -96,6 +99,16 @@ describe('GET /go/[host]', () => {
 			expect.anything(),
 			expect.objectContaining({ host: HOST })
 		);
+	});
+
+	it('refuses a selected host reassigned to another of the same user’s labels', async () => {
+		state.orgRows = [{ id: ORG_B }];
+		const memberships = [member(ORG_A), member(ORG_B)];
+		await expect(call(HOST, { memberships, selected: ORG_A })).rejects.toMatchObject({
+			status: 404
+		});
+		expect(state.mint).not.toHaveBeenCalled();
+		expect((await call(HOST, { memberships, selected: ORG_B })).status).toBe(303);
 	});
 
 	it('refuses a person who is not a member of the label that owns the host', async () => {
