@@ -6,8 +6,10 @@ info:
     Read a label's catalogue. Authenticate with an API key from the API page in LabelKit,
     sent as `Authorization: Bearer lk_…`. A key belongs to one label and sees only that
     label. Errors answer `{"error": {"code", "message"}}`. Lists page by id: pass the
-    previous page's `next_cursor` as `after`. Every read operation needs the `catalog:read` scope.
-    Create endpoints require `catalog:write`. A label owner must issue a new dedicated key per trusted
+    previous page's `next_cursor` as `after`. Every catalogue read operation needs the `catalog:read` scope.
+    Webhook management requires a dedicated webhooks:manage key issued by the owner. Each key
+    can manage only its own subscriptions. Never put secrets in endpoint URLs.
+    Catalogue create endpoints require `catalog:write`. A label owner must issue a new dedicated key per trusted
     integration. Legacy write keys cannot create or replay receipts. Optional `Idempotency-Key` receipts are scoped to one key actor and route. Repeating
     the same JSON returns the original 201 response; a different JSON body with that key returns 409.
     The release id in a track route matches in any letter case, so a retry may change its case.
@@ -225,6 +227,125 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
+  /v1/webhooks:
+    get:
+      tags: [Webhooks]
+      operationId: listWebhook
+      summary: List subscriptions for this key
+      description: Requires a dedicated webhooks:manage key.
+      parameters:
+        [{ $ref: '#/components/parameters/limit' }, { $ref: '#/components/parameters/after' }]
+      responses:
+        '200':
+          description: Subscription details.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookPage' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Webhooks]
+      operationId: createWebhook
+      summary: Subscribe a public HTTPS endpoint
+      description: Requires a dedicated webhooks:manage key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookSettings' }
+      responses:
+        '201':
+          description: Copy the secret now. It cannot be retrieved later.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookSecret' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /v1/webhooks/{id}:
+    put:
+      tags: [Webhooks]
+      operationId: updateWebhook
+      summary: Replace the endpoint and event selection
+      description: Requires a dedicated webhooks:manage key.
+      parameters: [{ $ref: '#/components/parameters/id' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookSettings' }
+      responses:
+        '200':
+          description: Subscription details.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookResult' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/webhooks/{id}/rotate:
+    post:
+      tags: [Webhooks]
+      operationId: rotateWebhook
+      summary: Rotate the signing secret
+      description: Requires a dedicated webhooks:manage key.
+      parameters: [{ $ref: '#/components/parameters/id' }]
+      responses:
+        '200':
+          description: Copy the secret now. It cannot be retrieved later.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookSecret' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /v1/webhooks/{id}/disable:
+    post:
+      tags: [Webhooks]
+      operationId: disableWebhook
+      summary: Permanently disable an active subscription
+      description: Requires a dedicated webhooks:manage key.
+      parameters: [{ $ref: '#/components/parameters/id' }]
+      responses:
+        '200':
+          description: Subscription details.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookResult' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+webhooks:
+  catalogueEvent:
+    post:
+      description: |
+        X-LabelKit-Signature is the lowercase hex HMAC-SHA256 of the Unix timestamp in seconds,
+        a dot and the exact JSON bytes, keyed by the UTF-8 secret. Verify freshness and deduplicate
+        by event id. Return 2xx to acknowledge. Failures retry with backoff for up to 24 hours.
+      parameters:
+        - { name: X-LabelKit-Timestamp, in: header, required: true, schema: { type: integer } }
+        - { name: X-LabelKit-Signature, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, type, occurred_at, resource_id]
+              properties:
+                id: { $ref: '#/components/schemas/Id' }
+                type: { $ref: '#/components/schemas/WebhookEvent' }
+                occurred_at: { type: string, format: date-time }
+                resource_id: { $ref: '#/components/schemas/Id' }
+      responses:
+        '2XX': { description: Accepted }
 components:
   securitySchemes:
     apiKey: { type: http, scheme: bearer, description: 'lk_<prefix>_<secret>' }
@@ -295,6 +416,62 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    WebhookEvent:
+      type: string
+      enum:
+        [
+          release.created,
+          release.updated,
+          track.created,
+          track.updated,
+          recording.created,
+          recording.updated,
+          artist.created,
+          artist.updated
+        ]
+    WebhookSettings:
+      type: object
+      required: [endpoint, events]
+      properties:
+        endpoint:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Public HTTPS DNS name on port 443, without credentials, query or fragment.
+        events:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          maxItems: 8
+          items: { $ref: '#/components/schemas/WebhookEvent' }
+    Webhook:
+      allOf:
+        - { $ref: '#/components/schemas/WebhookSettings' }
+        - type: object
+          required: [id, enabled]
+          properties:
+            id: { $ref: '#/components/schemas/Id' }
+            enabled: { type: boolean }
+      unevaluatedProperties: false
+    WebhookPage:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/Webhook' } }
+        next_cursor: { type: [string, 'null'], format: uuid }
+    WebhookResult:
+      type: object
+      additionalProperties: false
+      required: [subscription]
+      properties:
+        subscription: { $ref: '#/components/schemas/Webhook' }
+    WebhookSecret:
+      type: object
+      additionalProperties: false
+      required: [subscription, secret]
+      properties:
+        subscription: { $ref: '#/components/schemas/Webhook' }
+        secret: { type: string }
     Error:
       type: object
       required: [error]

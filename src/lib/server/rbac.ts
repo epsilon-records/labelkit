@@ -2,6 +2,7 @@ import type { Role } from './db/schema';
 
 /** Scopes from the spec's RBAC table. Agents get a per-token subset of AGENT_MAX. */
 export const SCOPES = [
+	'webhooks:manage',
 	'catalog:read',
 	'catalog:write',
 	'assets:approve',
@@ -28,7 +29,7 @@ const ROLE_SCOPES: Record<Role, readonly Scope[]> = {
 	rights_admin: ['catalog:read', 'rights:read', 'rights:write', 'consent:write', 'agreements:read'],
 	viewer: ['catalog:read'],
 	// Agents can never approve or write consent; tokens may narrow this further.
-	agent: ['catalog:read', 'catalog:write', 'processing:request']
+	agent: ['webhooks:manage', 'catalog:read', 'catalog:write', 'processing:request']
 };
 
 export function scopesFor(role: Role): readonly Scope[] {

@@ -1186,7 +1186,7 @@ export const apiKeys = pgTable(
 		check('api_keys_sha256_format', sql`${t.keySha256} ~ '^[0-9a-f]{64}$'`),
 		check(
 			'api_keys_scopes_allowed',
-			sql`${t.scopes} <@ ARRAY['catalog:read','catalog:write','processing:request','integration:create']::text[] AND cardinality(${t.scopes}) > 0`
+			sql`${t.scopes} <@ ARRAY['catalog:read','catalog:write','processing:request','integration:create']::text[] AND cardinality(${t.scopes}) > 0 OR ${t.scopes} = ARRAY['webhooks:manage']::text[]`
 		)
 	]
 );

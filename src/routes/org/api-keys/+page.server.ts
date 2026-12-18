@@ -17,7 +17,9 @@ export const load: PageServerLoad = async ({ locals }) => {
 		orgId: m.orgId,
 		orgName: m.orgName,
 		keys,
-		scopes: API_KEY_SCOPES.filter((scope) => scope !== 'catalog:write')
+		scopes: API_KEY_SCOPES.filter(
+			(scope) => scope !== 'catalog:write' && scope !== 'webhooks:manage'
+		)
 	};
 };
 
@@ -27,6 +29,13 @@ export const actions: Actions = {
 		const form = await request.formData();
 		const name = String(form.get('name') ?? '');
 		const scopes = form.getAll('scopes').map(String);
+		if (scopes.includes('webhooks:manage'))
+			return fail(400, { error: 'Use the webhook grant for this label.', name });
+		if (form.has('webhook')) {
+			if (form.get('webhook') !== m.orgId)
+				return fail(403, { error: 'Reload this label before granting webhook access.', name });
+			scopes.push('webhooks:manage');
+		}
 		const trustedIntegration = form.has('integration');
 		if (trustedIntegration && form.get('integration') !== m.orgId)
 			return fail(403, { error: 'Reload this label before granting catalogue access.', name });

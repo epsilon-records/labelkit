@@ -147,7 +147,9 @@ it('matches each Run operation and its accepted fields to the catalogue GET cont
 	const ops = apiReference(readFileSync('docs/openapi.yaml', 'utf8')).groups.flatMap(
 		(g) => g.operations
 	);
-	const reads = ops.filter((op) => op.method === 'GET' && op.path !== '/v1/openapi.yaml');
+	const reads = ops.filter(
+		(op) => op.method === 'GET' && op.path !== '/v1/openapi.yaml' && op.path !== '/v1/webhooks'
+	);
 	expect(ops.filter((op) => op.run)).toEqual(reads);
 	expect(reads).toHaveLength(docsRead.options.length);
 	for (const op of reads) {
