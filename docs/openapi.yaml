@@ -322,6 +322,28 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
 webhooks:
+  testEvent:
+    post:
+      description: |
+        Sent only when a label owner selects Send test event. Uses the same signature,
+        acknowledgement and retry rules as catalogueEvent. Contains no catalogue data.
+      parameters:
+        - { name: X-LabelKit-Timestamp, in: header, required: true, schema: { type: integer } }
+        - { name: X-LabelKit-Signature, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, type, occurred_at]
+              properties:
+                id: { $ref: '#/components/schemas/Id' }
+                type: { type: string, const: webhook.test }
+                occurred_at: { type: string, format: date-time }
+      responses:
+        '2XX': { description: Accepted }
   catalogueEvent:
     post:
       description: |
@@ -341,20 +363,10 @@ webhooks:
             schema:
               type: object
               additionalProperties: false
-              required: [id, type, occurred_at]
-              if:
-                properties:
-                  type: { const: webhook.test }
-              then:
-                maxProperties: 3
-              else:
-                required: [resource_id]
+              required: [id, type, occurred_at, resource_id]
               properties:
                 id: { $ref: '#/components/schemas/Id' }
-                type:
-                  oneOf:
-                    - { $ref: '#/components/schemas/WebhookEvent' }
-                    - { const: webhook.test, description: Explicit owner test only. }
+                type: { $ref: '#/components/schemas/WebhookEvent' }
                 occurred_at: { type: string, format: date-time }
                 resource_id: { $ref: '#/components/schemas/Id' }
                 disc: { type: integer, minimum: 1 }
