@@ -68,8 +68,9 @@ export function createEndpoint(operation: Operation) {
 	return v1<Event>(
 		'catalog:write',
 		async (event, { orgId, db }) => {
+			const keyId = event.locals.apiKey?.id;
 			const actorId = event.locals.apiKey?.actorId;
-			if (!actorId) throw new ApiError(401, 'unauthorized', 'Missing API actor.');
+			if (!actorId || !keyId) throw new ApiError(401, 'unauthorized', 'Missing API actor.');
 			const contentType = event.request.headers.get('content-type')?.split(';')[0].trim();
 			if (contentType !== 'application/json')
 				throw new ApiError(400, 'invalid_request', 'Send an application/json object.');
@@ -164,8 +165,13 @@ export function createEndpoint(operation: Operation) {
 					? `/v1/releases/${releaseId.toLowerCase()}/tracks`
 					: event.url.pathname;
 			try {
-				return await db((tx) =>
-					once(
+				return await db(async (tx) => {
+					const [grant] = (await tx.execute<{ allowed: boolean }>(
+						sql`select app.lock_catalog_grant(${orgId}::uuid, ${keyId}::uuid, ${actorId}::uuid) as allowed`
+					)) as unknown as { allowed: boolean }[];
+					if (!grant?.allowed)
+						throw new ApiError(403, 'forbidden', 'This key cannot create records in this label.');
+					return once(
 						tx,
 						{ orgId, actorId },
 						route,
@@ -189,8 +195,8 @@ export function createEndpoint(operation: Operation) {
 								? { artist: artistToWire(result as Parameters<typeof artistToWire>[0]) }
 								: { [operation === 'track' ? 'recording' : operation]: toWire(result) };
 						}
-					)
-				);
+					);
+				});
 			} catch (error) {
 				if (error instanceof EditError) {
 					const conflict = /already|position is.*used/i.test(error.message);

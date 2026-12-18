@@ -90,7 +90,7 @@ Evidence in `src/lib/server/masters.ts`, `src/lib/server/master-verify.ts`, `net
 
 Serve the final appendix unchanged at /v1/openapi.yaml. api.labelkit.co serves only /v1/* and a JSON index at / with name LabelKit API, version v1, openapi URL and auth guidance. Other paths and /v1 on production UI hosts return 404 `{"error":{"code":"not_found","message":"Not found."}}`. Allow loopback and LabelKit Netlify previews. No session cookies for API access.
 
-Owners create and revoke up to ten live keys per org at /org/api-keys. Show once, use lk_ followed by eight lowercase alphanumerics, underscore and 43 base64url characters from 32 random bytes. Store SHA-256 and public prefix. One agent membership per key, removed on revocation. Allow catalog:read, processing:request and opt-in catalog:write (older README scope list is incomplete). Require Authorization Bearer. For example GET /v1/search?q=%20 returns 400. POST /v1/artists with display_name from a real credit and Idempotency-Key returns 201. Replay equivalent JSON per actor and route returns original response. Changed JSON conflicts with 409. Normalize release UUID case for track receipts. Require application/json object up to 65536 bytes, reject unknown fields and restrict Idempotency-Key to 1–200 ASCII characters from 0x21 through 0x7e. Recursively sort object keys by localeCompare, preserve array order and SHA-256 the JSON.stringify result. Lock org, actor, route and key before checking and inserting response in the write transaction. List by ascending UUID strictly after cursor, default 50, fetch one extra to determine next_cursor. Empty page is `{"data":[],"next_cursor":null}`.
+Owners create and revoke up to ten live keys per org at /org/api-keys. Show once, use lk_ followed by eight lowercase alphanumerics, underscore and 43 base64url characters from 32 random bytes. Store SHA-256 and public prefix. One agent membership per key, removed on revocation. Allow catalog:read and processing:request. Require a dedicated new owner-authorised integration credential for catalog:write. Require Authorization Bearer. For example GET /v1/search?q=%20 returns 400. POST /v1/artists with display_name from a real credit and Idempotency-Key returns 201. Replay equivalent JSON per actor and route returns original response. Changed JSON conflicts with 409. Normalize release UUID case for track receipts. Require application/json object up to 65536 bytes, reject unknown fields and restrict Idempotency-Key to 1–200 ASCII characters from 0x21 through 0x7e. Recursively sort object keys by localeCompare, preserve array order and SHA-256 the JSON.stringify result. Lock org, actor, route and key before checking and inserting response in the write transaction. List by ascending UUID strictly after cursor, default 50, fetch one extra to determine next_cursor. Empty page is `{"data":[],"next_cursor":null}`.
 
 CLI `labelkit auth`, `releases list`, `recordings list` (optional --limit 1–200 and --after ID), either plural noun with get ID, and search QUERY read over HTTPS. Use release create, recording create, artist create or track add RELEASE_ID with --file FILE and optional `--idempotency-key`. Send once. --json pretty prints stdout. Errors on stderr, exit 0 success, 1 config/API/transport, 2 usage. For the URL and API key, prefer command-line options (`--url`, `--api-key`), then environment variables (LABELKIT_URL, LABELKIT_API_KEY), then JSON fields (url, apiKey) from --config or LABELKIT_CONFIG. Default API origin as above.
 
@@ -234,7 +234,7 @@ api_keys
   CHECK length("api_keys"."name") BETWEEN 1 AND 60
   CHECK "api_keys"."prefix" ~ '^[a-z0-9]{8}$'
   CHECK "api_keys"."key_sha256" ~ '^[0-9a-f]{64}$'
-  CHECK "api_keys"."scopes" <@ ARRAY['catalog:read','catalog:write','processing:request']::text[] AND cardinality("api_keys"."scopes") > 0
+  CHECK "api_keys"."scopes" <@ ARRAY['catalog:read','catalog:write','processing:request','integration:create']::text[] AND cardinality("api_keys"."scopes") > 0
 
 audiokit_jobs
   id:uuid* org_id:uuid recording_id:uuid master_id:uuid operation:text params:jsonb? provider_job_id:uuid? client_id:uuid? status:audiokit_job_status='queued' result:jsonb? error:jsonb? provenance:jsonb? authorization_id:uuid? requested_by:text requested_at:timestamp with time zone=now() submitted_at:timestamp with time zone? finished_at:timestamp with time zone? attempts:integer=0 last_attempt_at:timestamp with time zone?
@@ -799,8 +799,8 @@ info:
     sent as `Authorization: Bearer lk_…`. A key belongs to one label and sees only that
     label. Errors answer `{"error": {"code", "message"}}`. Lists page by id: pass the
     previous page's `next_cursor` as `after`. Every read operation needs the `catalog:read` scope.
-    Create endpoints require `catalog:write`. Existing keys keep their scopes; owners opt in by creating a
-    write-enabled key. Optional `Idempotency-Key` receipts are scoped to one key actor and route. Repeating
+    Create endpoints require `catalog:write`. A label owner must issue a new dedicated key per trusted
+    integration. Legacy write keys cannot create or replay receipts. Optional `Idempotency-Key` receipts are scoped to one key actor and route. Repeating
     the same JSON returns the original 201 response; a different JSON body with that key returns 409.
     The release id in a track route matches in any letter case, so a retry may change its case.
 servers:

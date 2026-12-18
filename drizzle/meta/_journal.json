@@ -400,6 +400,13 @@
       "when": 1797622982604,
       "tag": "0056_label_session_revocation",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797624931822,
+      "tag": "0057_owner_integration_grants",
+      "breakpoints": true
     }
   ]
 }
