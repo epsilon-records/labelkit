@@ -23,6 +23,9 @@ pub use durable::{Claim, DurableQueue, Resolution, StorageError};
 mod partner;
 mod queue;
 
+#[cfg(feature = "test-host")]
+pub mod test_host;
+
 pub use partner::{
     Action, Asset, PartnerClient, PartnerError, PartnerRef, StoreId, StoreOutcome, StoreReport,
     Submission,
