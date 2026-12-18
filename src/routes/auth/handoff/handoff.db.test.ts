@@ -1,6 +1,8 @@
 import { count, eq } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { labelHandoffs, labelSessions, memberships, orgs } from '#lib/server/db/schema.js';
+import { landOnLabel } from '#lib/server/label-landing.js';
+import { scopedTo } from '#lib/server/db/scoped.js';
 import { createTestDb } from '#lib/server/test-db.js';
 import { resolveLabelSession, sha256 } from '#lib/server/label-session.js';
 import { GET as go } from '../../go/[host]/+server';
@@ -96,6 +98,29 @@ describe('label handoff routes (database)', () => {
 	const sessions = async () => (await db.select({ n: count() }).from(labelSessions))[0].n;
 	const tickets = async () => (await db.select({ n: count() }).from(labelHandoffs))[0].n;
 
+	it('lands via the RLS-visible provisioned host only, never the requested replacement', async () => {
+		const member = { ...asMember(MEMBER, [orgA]).memberships[0], role: 'viewer' as const };
+		const locals = {
+			user: { id: MEMBER, user_metadata: { last_org_id: orgA } },
+			db: scopedTo(db, MEMBER)
+		} as App.Locals;
+		const land = () => landOnLabel(locals, { set: vi.fn() } as never, member);
+		await db
+			.update(orgs)
+			.set({ domainRequested: 'pending.example.test', domainStatus: 'awaiting_dns' })
+			.where(eq(orgs.id, orgA));
+		try {
+			expect(await land()).toBe('/go/' + HOST_A + '?signed-in');
+			await db.update(orgs).set({ customDomain: null }).where(eq(orgs.id, orgA));
+			expect(await land()).toBeNull();
+		} finally {
+			await db
+				.update(orgs)
+				.set({ domainRequested: null, customDomain: HOST_A, domainStatus: 'active' })
+				.where(eq(orgs.id, orgA));
+		}
+	});
+
 	it('gives a member a session for their label, and stores only hashes', async () => {
 		const ticket = await ticketFor(HOST_A);
 		const stored = await db
@@ -174,17 +199,11 @@ describe('label handoff routes (database)', () => {
 		await expect(
 			go({ params: { host: HOST_A }, locals: asMember(OTHER, [orgB]) } as never)
 		).rejects.toMatchObject({ status: 404 });
-		// Even if the hook's membership list claimed A, the ticket is for the person, and the exchange
-		// checks the database: a ticket minted for OTHER at A's host makes no session.
-		const forged = await go({ params: { host: HOST_A }, locals: asMember(OTHER, [orgA]) } as never);
-		const ticket = new URL(forged.headers.get('location') as string).searchParams.get(
-			't'
-		) as string;
-		expect(await tickets()).toBe(before + 1);
-		expect(await open(HOST_A, ticket)).toEqual({
-			location: '/login?link=invalid',
-			cookie: undefined
-		});
+		// Even a stale membership in the hook cannot mint a ticket.
+		await expect(
+			go({ params: { host: HOST_A }, locals: asMember(OTHER, [orgA]) } as never)
+		).rejects.toMatchObject({ status: 404 });
+		expect(await tickets()).toBe(before);
 	});
 
 	it('is refused when the person has left the label since the ticket was minted', async () => {

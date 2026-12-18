@@ -80,6 +80,7 @@ const CONFIG: HookConfig = {
 };
 
 type Opts = {
+	labelSessions?: boolean;
 	/** The orgs the recipient belongs to. */
 	members?: string[] | Error;
 	/** Of those, the ones the recipient has opened. Default: all of them. */
@@ -111,6 +112,7 @@ function setup(o: Opts = {}) {
 	const run = (body: string) =>
 		handleSendEmailHook(signed(body), {
 			config: CONFIG,
+			labelSessions: o.labelSessions,
 			memberOrgIds,
 			confirmedMemberOrgIds,
 			...(o.unwired ? {} : { orgBrand, brandingEnabled }),
@@ -461,4 +463,10 @@ describe('an invite', () => {
 		expect(mail.from).toBe('"Label B" <no-reply@auth.labelkit.co>');
 		expect(mail.subject).toBe("You're invited to Label B");
 	});
+});
+
+it('drops label return addresses even for opened members with scoped sessions enabled', async () => {
+	const t = setup({ labelSessions: true, members: [LABEL_B], hosts: { [HOST_B]: B } });
+	expect((await t.run(payload('magiclink', BACK_B))).status).toBe(200);
+	expect(links(t.mails()[0].text)[0].searchParams.has('redirect_to')).toBe(false);
 });

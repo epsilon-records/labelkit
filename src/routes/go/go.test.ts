@@ -14,9 +14,18 @@ vi.mock('#lib/server/label-session.js', async (importOriginal) => ({
 }));
 vi.mock('#lib/server/db/client.js', () => ({
 	db: () => ({
+		transaction(fn: (tx: unknown) => unknown) {
+			return fn(this);
+		},
 		select: () => {
 			state.selects++;
-			const chain = { from: () => chain, where: () => chain, limit: async () => state.orgRows };
+			const chain = {
+				from: () => chain,
+				where: () => chain,
+				innerJoin: () => chain,
+				limit: () => chain,
+				for: async () => state.orgRows
+			};
 			return chain;
 		}
 	})

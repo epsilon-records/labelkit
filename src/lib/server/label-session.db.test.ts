@@ -241,16 +241,29 @@ describe('label sessions (database)', () => {
 			expect(await revokeLabelSession(db, a.sessionId, after(3000))).toBe(0);
 		});
 
-		it('removing a member ends their session on the next request, even if nothing revoked it', async () => {
+		it('rejoining cannot restore an old session or unused ticket', async () => {
 			await db
 				.insert(memberships)
 				.values({ orgId: orgA, userId: OTHER, role: 'viewer', onboardedAt: T0 });
 			const { sessionId } = await open(OTHER);
+			const ticket = await mintHandoff(db, { userId: OTHER, orgId: orgA, host: HOST, now: T0 });
+			const otherLabel = await open(OTHER, orgB, HOST_B);
 			expect(await resolveLabelSession(db, { sessionId, host: HOST, now: T0 })).not.toBeNull();
 			await db
 				.delete(memberships)
 				.where(and(eq(memberships.userId, OTHER), eq(memberships.orgId, orgA)));
 			expect(await resolveLabelSession(db, { sessionId, host: HOST, now: T0 })).toBeNull();
+			await db
+				.insert(memberships)
+				.values({ orgId: orgA, userId: OTHER, role: 'viewer', onboardedAt: T0 });
+			expect(await resolveLabelSession(db, { sessionId, host: HOST, now: T0 })).toBeNull();
+			expect(await exchangeHandoff(db, { ticket, host: HOST, now: T0 })).toBeNull();
+			expect(
+				await resolveLabelSession(db, { sessionId: otherLabel.sessionId, host: HOST_B, now: T0 })
+			).not.toBeNull();
+			await db
+				.delete(memberships)
+				.where(and(eq(memberships.userId, OTHER), eq(memberships.orgId, orgA)));
 		});
 
 		it('closing the label ends its sessions, and reopening does not bring a revoked one back', async () => {
@@ -261,9 +274,12 @@ describe('label sessions (database)', () => {
 				.where(eq(orgs.id, orgA));
 			expect(await resolveLabelSession(db, { sessionId, host: HOST, now: T0 })).toBeNull();
 			await db.update(orgs).set({ closedAt: null, purgeAfter: null }).where(eq(orgs.id, orgA));
-			expect(await resolveLabelSession(db, { sessionId, host: HOST, now: T0 })).not.toBeNull();
-			expect(await revokeLabelSessionsForOrg(db, orgA, T0)).toBeGreaterThan(0);
 			expect(await resolveLabelSession(db, { sessionId, host: HOST, now: T0 })).toBeNull();
+			const fresh = await open();
+			expect(await revokeLabelSessionsForOrg(db, orgA, T0)).toBeGreaterThan(0);
+			expect(
+				await resolveLabelSession(db, { sessionId: fresh.sessionId, host: HOST, now: T0 })
+			).toBeNull();
 		});
 
 		it('changing the label’s domain ends sessions on the old one', async () => {
@@ -271,8 +287,12 @@ describe('label sessions (database)', () => {
 			await db.update(orgs).set({ customDomain: 'moved.example.test' }).where(eq(orgs.id, orgA));
 			expect(await resolveLabelSession(db, { sessionId, host: HOST, now: T0 })).toBeNull();
 			await db.update(orgs).set({ customDomain: HOST }).where(eq(orgs.id, orgA));
-			expect(await revokeLabelSessionsForHost(db, HOST, T0)).toBeGreaterThan(0);
 			expect(await resolveLabelSession(db, { sessionId, host: HOST, now: T0 })).toBeNull();
+			const fresh = await open();
+			expect(await revokeLabelSessionsForHost(db, HOST, T0)).toBeGreaterThan(0);
+			expect(
+				await resolveLabelSession(db, { sessionId: fresh.sessionId, host: HOST, now: T0 })
+			).toBeNull();
 		});
 
 		it('a pending replacement domain does not end sessions on the current one', async () => {
