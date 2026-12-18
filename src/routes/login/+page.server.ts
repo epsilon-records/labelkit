@@ -2,6 +2,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { SIGNUP_ENABLED } from '$app/env/private';
+import { signInLimitFailure } from '#lib/server/signin-guard.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = ({ locals }) => {
@@ -10,12 +11,15 @@ export const load: PageServerLoad = ({ locals }) => {
 };
 
 export const actions: Actions = {
-	default: async ({ request, locals, url }) => {
+	default: async ({ request, locals, url, getClientAddress }) => {
 		const form = await request.formData();
 		const parsed = z.email().safeParse(form.get('email'));
 		if (!parsed.success) {
 			return fail(400, { error: 'Enter a valid email address.' });
 		}
+
+		const limited = await signInLimitFailure(locals, getClientAddress, parsed.data);
+		if (limited) return limited;
 
 		const { error } = await locals.supabase.auth.signInWithOtp({
 			email: parsed.data,

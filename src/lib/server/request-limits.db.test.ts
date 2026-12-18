@@ -1,3 +1,5 @@
+import { countSignInHit } from './db/signin-limits';
+import { checkSignInLimits, RateLimitedError } from './request-limits';
 import { expect, it } from 'vitest';
 import { createTestDb } from './test-db';
 
@@ -62,3 +64,43 @@ it.each(['existing', 'new'])(
 		expect(full.window_start).toEqual(reset.window_start);
 	}
 );
+
+it('admits only five concurrent attempts per address and twenty per client', async () => {
+	const { db } = await createTestDb();
+	const attempt = (email: string) =>
+		checkSignInLimits((...args) => countSignInHit(db, ...args, false), {
+			email,
+			clientAddress: '203.0.113.7'
+		});
+	// The seven address refusals also consume client hits.
+	for (const [emails, allowed] of [
+		[Array<string>(12).fill('same@example.test'), 5],
+		[Array.from({ length: 12 }, (_, i) => `user${i}@example.test`), 8]
+	] as const) {
+		const results = await Promise.allSettled(emails.map(attempt));
+		expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(allowed);
+		for (const result of results) {
+			if (result.status === 'rejected') expect(result.reason).toBeInstanceOf(RateLimitedError);
+		}
+	}
+});
+
+it('sweeps only expired sign-in buckets and skips a concurrent reset', async () => {
+	const { db, client } = await createTestDb();
+	await client`insert into request_limits (bucket, hits, window_start) values
+		('signin:old', 1, now() - interval '25 hours'),
+		('signin:busy', 1, now() - interval '25 hours'),
+		('signin:recent', 1, now() - interval '23 hours'),
+		('invite:old', 1, now() - interval '25 hours')`;
+	await client.begin(async (holder) => {
+		await holder`select app.hit_rate_limit('signin:busy', 5, interval '1 hour')`;
+		expect(await countSignInHit(db, 'signin:new', 5, 3600, true)).toBe(0);
+	});
+	const rows = await client`select bucket from request_limits order by bucket`;
+	expect(rows.map((r) => r.bucket)).toEqual([
+		'invite:old',
+		'signin:busy',
+		'signin:new',
+		'signin:recent'
+	]);
+});

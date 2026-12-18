@@ -31,6 +31,8 @@ declare global {
 			};
 			/** RLS user transaction, or exact metrics boundary execute-only machine role (no identity). */
 			db: Scoped;
+			/** Request limiter for signed-out forms (labelkit#292): seconds to wait, 0 when allowed. */
+			hitRateLimit: import('#lib/server/request-limits.js').HitRateLimit;
 		}
 		interface PageData {
 			user?: { id: string; email?: string } | null;
