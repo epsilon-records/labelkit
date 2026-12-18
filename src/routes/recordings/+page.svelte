@@ -5,6 +5,11 @@
 
 <div class="container stack">
 	<h1 class="title">Recordings</h1>
+	<p>
+		<a class="btn" href="/recordings/export.csv?orgId={data.orgId}" download>
+			Download recordings (CSV)
+		</a>
+	</p>
 	{#if data.canCreate}<a href="/recordings/new" class="btn primary">New recording</a>{/if}
 	{#if data.recordings.length === 0}<p class="muted">No recordings yet.</p>{:else}
 		<div class="table-wrap">
