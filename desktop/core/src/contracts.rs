@@ -1,0 +1,520 @@
+//! Unsigned release drafts. No royalty or ledger writes.
+use crate::{Catalogue, Error, Result, db};
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub(crate) const MIGRATION: &str = r#"
+-- Local administrator grants only. No first-reader ownership.
+CREATE TABLE contract_owners (
+    label_id TEXT NOT NULL REFERENCES labels(id),
+    user_id TEXT NOT NULL,
+    PRIMARY KEY (label_id, user_id)
+) STRICT;
+CREATE UNIQUE INDEX releases_label_id_id ON releases(label_id, id);
+CREATE TABLE contract_drafts (
+    id TEXT PRIMARY KEY,
+    label_id TEXT NOT NULL,
+    release_id TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version > 0),
+    rate_ppm INTEGER NOT NULL CHECK (rate_ppm BETWEEN 0 AND 1000000),
+    advance_micros INTEGER NOT NULL CHECK (advance_micros >= 0),
+    currency TEXT NOT NULL CHECK (currency GLOB '[A-Z][A-Z][A-Z]'),
+    term_months INTEGER NOT NULL CHECK (term_months > 0),
+    territory TEXT NOT NULL,
+    snapshot TEXT NOT NULL CHECK (json_valid(snapshot)),
+    digest TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    author TEXT NOT NULL,
+    FOREIGN KEY (label_id, release_id) REFERENCES releases(label_id, id),
+    UNIQUE (label_id, release_id, version)
+) STRICT;
+CREATE TRIGGER contract_append BEFORE INSERT ON contract_drafts
+WHEN NEW.version <> (SELECT COALESCE(MAX(version),0)+1 FROM contract_drafts
+    WHERE label_id=NEW.label_id AND release_id=NEW.release_id)
+    OR EXISTS (SELECT 1 FROM contract_drafts WHERE id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'Expected next draft version'); END;
+CREATE TRIGGER contract_no_edit BEFORE UPDATE ON contract_drafts
+BEGIN SELECT RAISE(ABORT,'Immutable draft'); END;
+CREATE TRIGGER contract_no_delete BEFORE DELETE ON contract_drafts
+BEGIN SELECT RAISE(ABORT,'Immutable draft'); END;
+"#;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    pub template: String,
+    pub rate: String,
+    pub advance: String,
+    pub currency: String,
+    pub term_months: u32,
+    pub territory: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Line {
+    pub heading: u8,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub input: Input,
+    pub lines: Vec<Line>,
+    pub label: String,
+    pub title: String,
+    pub upc: String,
+    pub artist: Option<String>,
+    pub catalog_number: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Preview {
+    pub version: i64,
+    pub snapshot: Snapshot,
+    pub digest: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Version {
+    pub preview: Preview,
+    pub author: String,
+    pub saved_at: String,
+}
+
+fn invalid(message: &str) -> Error {
+    Error::Invalid(message.into())
+}
+
+fn fixed(raw: &str, places: usize) -> Option<i64> {
+    let (whole, fraction) = match raw.split_once(['.', ',']) {
+        Some((_, "")) => return None,
+        Some(pair) => pair,
+        None => (raw, ""),
+    };
+    if whole.is_empty()
+        || fraction.len() > places
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    format!("{whole}{fraction:0<places$}").parse().ok()
+}
+
+fn amounts(input: &Input) -> Result<(i64, i64)> {
+    let rate = fixed(&input.rate, 4)
+        .filter(|v| *v <= 1_000_000)
+        .ok_or_else(|| invalid("Enter 0–100 percent with up to four decimal places."))?;
+    let advance = fixed(&input.advance, 6)
+        .ok_or_else(|| invalid("Enter a non-negative advance with up to six decimal places."))?;
+    Ok((rate, advance))
+}
+
+// Parse headings before substitution. All field values remain literal text.
+fn render(source: &str, fields: &[(&str, &str)]) -> Result<Vec<Line>> {
+    if source.trim().is_empty()
+        || source.len() > 65536
+        || source.contains(['<', '>', '[', ']', '\x60'])
+        || source
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(invalid(
+            "Supply up to 64 KiB of plain Markdown without HTML, links, images or code.",
+        ));
+    }
+    let mut remaining = 262144usize;
+    let mut lines = Vec::new();
+    for line in source.lines() {
+        let (heading, mut rest) = ["### ", "## ", "# "]
+            .iter()
+            .find_map(|prefix| {
+                line.strip_prefix(prefix)
+                    .map(|s| ((prefix.len() - 1) as u8, s))
+            })
+            .unwrap_or((0, line));
+        let mut text = String::new();
+        let bad = || invalid("Check the template field names and double braces.");
+        while let Some(pos) = rest.find(['{', '}']) {
+            text.push_str(&rest[..pos]);
+            let (key, tail) = rest[pos..]
+                .strip_prefix("{{")
+                .and_then(|s| s.split_once("}}"))
+                .ok_or_else(bad)?;
+            let (_, value) = fields
+                .iter()
+                .find(|(name, _)| *name == key)
+                .ok_or_else(bad)?;
+            if value.trim().is_empty() || value.contains(['\n', '\r']) {
+                return Err(invalid(&format!("Supply a single-line value for {key}.")));
+            }
+            remaining = remaining
+                .checked_sub(value.len())
+                .ok_or_else(|| invalid("Preview too large."))?;
+            text.push_str(value);
+            rest = tail;
+        }
+        text.push_str(rest);
+        lines.push(Line { heading, text });
+    }
+    Ok(lines)
+}
+
+fn authorize(c: &Catalogue, user: &str, label: &str, release: &str) -> Result<()> {
+    let allowed: bool = c.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM contract_owners o JOIN releases r ON r.label_id=o.label_id
+         WHERE o.user_id=?1 AND o.label_id=?2 AND r.id=?3)",
+        params![user, label, release],
+        |r| r.get(0),
+    )?;
+    if user.is_empty() || !allowed {
+        return Err(invalid(
+            "Only a provisioned owner of this label can open contract drafts.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn preview(
+    c: &Catalogue,
+    user: &str,
+    label: &str,
+    release: &str,
+    input: Input,
+) -> Result<Preview> {
+    let _read = c.conn().unchecked_transaction()?;
+    build(c, user, label, release, input)
+}
+
+fn build(
+    c: &Catalogue,
+    user: &str,
+    label: &str,
+    release: &str,
+    mut input: Input,
+) -> Result<Preview> {
+    authorize(c, user, label, release)?;
+    amounts(&input)?;
+    if input.term_months == 0
+        || input.currency.len() != 3
+        || !input.currency.bytes().all(|b| b.is_ascii_uppercase())
+    {
+        return Err(invalid(
+            "Enter a positive term in months and a three-letter uppercase currency.",
+        ));
+    }
+    input.territory = db::parse_territories(&input.territory)
+        .ok_or_else(|| invalid("Enter Worldwide or assigned country codes."))?;
+    let r = c.release(release)?;
+    let name = c.label(label)?.name;
+    let lines = render(
+        &input.template,
+        &[
+            ("label", &name),
+            ("title", &r.title),
+            ("upc", &r.upc),
+            (
+                "artist",
+                r.display_artist_name.as_deref().unwrap_or_default(),
+            ),
+            (
+                "catalog_number",
+                r.catalog_number.as_deref().unwrap_or_default(),
+            ),
+            ("rate", &input.rate),
+            ("advance", &input.advance),
+            ("currency", &input.currency),
+            ("term_months", &input.term_months.to_string()),
+            ("territory", &input.territory),
+        ],
+    )?;
+    let snapshot = Snapshot {
+        input,
+        lines,
+        label: name,
+        title: r.title,
+        upc: r.upc,
+        artist: r.display_artist_name,
+        catalog_number: r.catalog_number,
+    };
+    let version: i64 = c.conn().query_row(
+        "SELECT COALESCE(MAX(version),0)+1 FROM contract_drafts
+         WHERE label_id=?1 AND release_id=?2",
+        params![label, release],
+        |r| r.get(0),
+    )?;
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(
+            user, label, release, version, &snapshot
+        ))?)
+    );
+    Ok(Preview {
+        version,
+        snapshot,
+        digest,
+    })
+}
+
+pub fn save(
+    c: &Catalogue,
+    user: &str,
+    label: &str,
+    release: &str,
+    input: Input,
+    expected: &str,
+) -> Result<Version> {
+    let tx = c.conn().unchecked_transaction()?;
+    let preview = build(c, user, label, release, input)?;
+    if expected != preview.digest {
+        return Err(invalid(
+            "The draft or catalogue changed. Preview again before saving.",
+        ));
+    }
+    let input = &preview.snapshot.input;
+    let (rate, advance) = amounts(input)?;
+    let saved_at = db::now();
+    let id = db::new_id();
+    tx.execute(
+        "INSERT INTO contract_drafts
+        (id,label_id,release_id,version,rate_ppm,advance_micros,currency,
+         term_months,territory,snapshot,digest,updated_at,author)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        params![
+            id,
+            label,
+            release,
+            preview.version,
+            rate,
+            advance,
+            input.currency,
+            input.term_months,
+            input.territory,
+            serde_json::to_string(&preview.snapshot)?,
+            preview.digest,
+            saved_at,
+            user
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO changes (at,author,table_name,row_id,op,detail)
+         VALUES (?,?,'contract_drafts',?,'insert',?)",
+        params![saved_at, user, id, preview.digest],
+    )?;
+    tx.commit()?;
+    Ok(Version {
+        preview,
+        author: user.into(),
+        saved_at,
+    })
+}
+
+pub fn history(c: &Catalogue, user: &str, label: &str, release: &str) -> Result<Vec<Version>> {
+    let tx = c.conn().unchecked_transaction()?;
+    authorize(c, user, label, release)?;
+    let mut stmt = tx.prepare(
+        "SELECT version,snapshot,digest,author,updated_at FROM contract_drafts
+        WHERE label_id=? AND release_id=? ORDER BY version DESC",
+    )?;
+    let mut rows = stmt.query(params![label, release])?;
+    let mut versions = Vec::new();
+    while let Some(row) = rows.next()? {
+        versions.push(Version {
+            preview: Preview {
+                version: row.get(0)?,
+                snapshot: serde_json::from_str(&row.get::<_, String>(1)?)?,
+                digest: row.get(2)?,
+            },
+            author: row.get(3)?,
+            saved_at: row.get(4)?,
+        });
+    }
+    Ok(versions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::royalties;
+
+    fn fixture() -> (Catalogue, String, String) {
+        let c = Catalogue::open_in_memory("device").unwrap();
+        let l = c.ensure_label("Label A").unwrap();
+        let r = c
+            .create_release(&l, "036000291452", "Title A", "single")
+            .unwrap();
+        c.conn()
+            .execute("INSERT INTO contract_owners VALUES (?, 'owner')", [&l])
+            .unwrap();
+        (c, l, r)
+    }
+    fn input() -> Input {
+        Input {
+            template: concat!(
+                "# {{title}}\n{{label}} {{upc}} {{rate}} ",
+                "{{advance}} {{currency}} {{term_months}} {{territory}}"
+            )
+            .into(),
+            rate: "12,3456".into(),
+            advance: "9007199254.740993".into(),
+            currency: "EUR".into(),
+            term_months: 12,
+            territory: "nl be".into(),
+        }
+    }
+    #[test]
+    fn recheck_grants_and_release_on_every_operation() {
+        let (c, l, r) = fixture();
+        let other = c.ensure_label("Label B").unwrap();
+        let p = preview(&c, "owner", &l, &r, input()).unwrap();
+        for (actor, label) in [("viewer", &l), ("owner", &other), ("", &l)] {
+            assert!(history(&c, actor, label, &r).is_err());
+            assert!(preview(&c, actor, label, &r, input()).is_err());
+            assert!(save(&c, actor, label, &r, input(), &p.digest).is_err());
+        }
+        c.conn()
+            .execute("INSERT INTO contract_owners VALUES (?, 'owner')", [&other])
+            .unwrap();
+        assert!(preview(&c, "owner", &other, &r, input()).is_err());
+        c.conn()
+            .execute("DELETE FROM contract_owners WHERE label_id=?", [&l])
+            .unwrap();
+        assert!(save(&c, "owner", &l, &r, input(), &p.digest).is_err());
+    }
+    #[test]
+    fn reject_missing_fields_active_markup_and_inexact_terms() {
+        let (c, l, r) = fixture();
+        for source in [
+            "",
+            "{{artist}}",
+            "{{catalog_number}}",
+            "{{bad}}",
+            "{{title}",
+            "{{{title}}}",
+            "<script>",
+            "![x](file:///a)",
+            "[x](javascript:x)",
+        ] {
+            assert!(
+                preview(
+                    &c,
+                    "owner",
+                    &l,
+                    &r,
+                    Input {
+                        template: source.into(),
+                        ..input()
+                    }
+                )
+                .is_err()
+            );
+        }
+        for value in [
+            "-1",
+            "1e2",
+            "0.0000001",
+            "9223372036854.775808",
+            "1,000.50",
+            "",
+        ] {
+            assert!(fixed(value, 6).is_none());
+        }
+        for value in ["100.0001", "0.00001", "-0.1"] {
+            assert!(
+                amounts(&Input {
+                    rate: value.into(),
+                    ..input()
+                })
+                .is_err()
+            );
+        }
+        for bad in [
+            Input {
+                term_months: 0,
+                ..input()
+            },
+            Input {
+                currency: "EU".into(),
+                ..input()
+            },
+            Input {
+                territory: "ZZ".into(),
+                ..input()
+            },
+        ] {
+            assert!(preview(&c, "owner", &l, &r, bad).is_err());
+        }
+        let lines = render("{{title}}", &[("title", "# <img> {{rate}}")]).unwrap();
+        assert_eq!(lines[0].heading, 0);
+        assert_eq!(lines[0].text, "# <img> {{rate}}");
+    }
+
+    #[test]
+    fn immutable_exact_snapshots_leave_existing_royalties_alone() {
+        let (c, l, r) = fixture();
+        royalties::set_split(&c, &r, "Payee A", "25", Some("prior")).unwrap();
+        let before = c.change_count().unwrap();
+        let p = preview(&c, "owner", &l, &r, input()).unwrap();
+        assert_eq!(p.snapshot.lines[0].heading, 1);
+        assert_eq!(p.snapshot.input.territory, "NL BE");
+        assert_eq!(c.change_count().unwrap(), before);
+        assert!(history(&c, "owner", &l, &r).unwrap().is_empty());
+        let persist = |digest: &str| save(&c, "owner", &l, &r, input(), digest);
+        persist(&p.digest).unwrap();
+        assert_eq!(c.change_count().unwrap(), before + 1);
+        assert!(persist(&p.digest).is_err());
+        let next = preview(&c, "owner", &l, &r, input()).unwrap();
+        c.update_release(&r, "title", Some("Title B")).unwrap();
+        assert!(persist(&next.digest).is_err());
+        persist(&preview(&c, "owner", &l, &r, input()).unwrap().digest).unwrap();
+        let versions = history(&c, "owner", &l, &r).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].preview.version, 2);
+        assert_eq!(versions[0].preview.snapshot.lines[0].text, "Title B");
+        assert_eq!(versions[1].preview.snapshot.lines[0].text, "Title A");
+        assert_eq!(versions[1].preview.digest, p.digest);
+        let count: i64 = c
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM contract_drafts d JOIN changes a
+             ON d.id=a.row_id AND d.digest=a.detail WHERE a.author='owner'
+             AND d.rate_ppm=123456 AND d.advance_micros=9007199254740993",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+        for sql in [
+            "UPDATE contract_drafts SET rate_ppm=0",
+            "DELETE FROM contract_drafts",
+            "INSERT OR REPLACE INTO contract_drafts SELECT * FROM contract_drafts",
+        ] {
+            assert!(c.conn().execute(sql, []).is_err());
+        }
+        let splits = royalties::splits(&c, &r).unwrap();
+        assert_eq!(splits.len(), 1);
+        assert_eq!(splits[0].share_ppm, 250000);
+        assert_eq!(splits[0].contract_id.as_deref(), Some("prior"));
+        for table in ["ledger", "statements", "payout_runs", "royalty_lines"] {
+            let count: i64 = c
+                .conn()
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0);
+        }
+    }
+
+    #[test]
+    fn audit_failure_rolls_back_save() {
+        let (c, l, r) = fixture();
+        let p = preview(&c, "owner", &l, &r, input()).unwrap();
+        c.conn().execute_batch("CREATE TRIGGER reject_log BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT,'test'); END;").unwrap();
+        assert!(save(&c, "owner", &l, &r, input(), &p.digest).is_err());
+        assert!(history(&c, "owner", &l, &r).unwrap().is_empty());
+    }
+}

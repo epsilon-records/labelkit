@@ -4,6 +4,7 @@
 //! usable offline; sync and delivery plug in on top later.
 
 pub mod checks;
+pub mod contracts;
 pub mod db;
 pub mod ern_export;
 pub mod ern_import;

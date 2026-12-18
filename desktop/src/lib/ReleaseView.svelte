@@ -5,6 +5,7 @@
 	import Credits from './Credits.svelte';
 	import Field from './Field.svelte';
 	import Splits from './Splits.svelte';
+	import Contracts from './Contracts.svelte';
 	import { api, clock, euDate, type Info, type ReleaseDetail } from './api';
 
 	type Props = {
@@ -395,6 +396,9 @@
 		/>
 		<h3>Royalty splits</h3>
 		<Splits releaseId={r.id} {onerror} />
+		{#key r.id}
+			<Contracts label={detail.label.id} release={r.id} />
+		{/key}
 	</section>
 
 	<section aria-labelledby="tracks-h" data-path="tracks">

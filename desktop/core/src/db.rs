@@ -150,6 +150,7 @@ ALTER TABLE royalty_lines ADD COLUMN sale_count INTEGER;
 ALTER TABLE royalty_lines ADD COLUMN release_title TEXT;
 ALTER TABLE royalty_lines ADD COLUMN release_upc TEXT;
 "#,
+    crate::contracts::MIGRATION,
 ];
 
 /// Release fields the app may edit, with how each one is stored.
@@ -1360,6 +1361,32 @@ mod tests {
         );
         assert_eq!(parse_commercial_models("rental"), None);
         assert_eq!(parse_commercial_models(" , "), None);
+    }
+
+    #[test]
+    fn draft_upgrade_keeps_existing_splits_and_grants_no_access() {
+        let conn = Connection::open_in_memory().unwrap();
+        for step in &MIGRATIONS[..4] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        let old = Catalogue {
+            conn,
+            author: "device".into(),
+        };
+        let label = old.ensure_label("Label").unwrap();
+        let release = old
+            .create_release(&label, "036000291452", "Title", "single")
+            .unwrap();
+        crate::royalties::set_split(&old, &release, "Payee", "25", Some("prior")).unwrap();
+        let splits = crate::royalties::splits(&old, &release).unwrap();
+        let upgraded = Catalogue::setup(old.conn, "device").unwrap();
+        let reopened = Catalogue::setup(upgraded.conn, "device").unwrap();
+        assert_eq!(
+            crate::royalties::splits(&reopened, &release).unwrap(),
+            splits
+        );
+        assert!(crate::contracts::history(&reopened, "device", &label, &release).is_err());
     }
 
     #[test]
