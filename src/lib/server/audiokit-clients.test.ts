@@ -620,11 +620,12 @@ describe('per-label AudioKit clients', () => {
 			).toBeDefined();
 		});
 	});
-	it('keeps a lost submission unconfirmed when refreshed signatures conflict (#294)', async () => {
+
+	it('keeps a lost submission on its original client when refreshed signatures conflict (#294)', async () => {
 		const orgId = await newOrg('lost-submit');
-		const { clientId } = await issueLabelClient(db, fakeBilling(), ring, {
-			orgId, actor: { id: ownerA, kind: 'user' }
-		});
+		const billing = fakeBilling();
+		const admin = { orgId, actor: { id: ownerA, kind: 'user' as const } };
+		const { clientId } = await issueLabelClient(db, billing, ring, admin);
 		const key = (await submissionCredentials(db, () => ring, orgId)).apiKey;
 		const job = await newJob(orgId, 64);
 		await db.update(audiokitJobs).set({ operation: 'preview' }).where(eq(audiokitJobs.id, job.id));
@@ -637,14 +638,24 @@ describe('per-label AudioKit clients', () => {
 		const factory = vi.fn(() => provider);
 		const submit = (attempt: number) => {
 			const sign = async (path: string) => `https://r2.example/${path}?signature=${attempt}`;
-			return submitQueuedJob(db, { presignGet: sign, presignPut: sign } as never,
-				providerResolver(db, env(), factory), job.id, 'https://labelkit.example/x',
-				new Date(start + attempt * 60_000));
+			return submitQueuedJob(
+				db,
+				{ presignGet: sign, presignPut: sign } as never,
+				providerResolver(db, env(), factory),
+				job.id,
+				'https://labelkit.example/x',
+				new Date(start + attempt * 60_000)
+			);
 		};
 		const start = Date.now();
 		await expect(submit(0)).rejects.toThrow('Lost response');
+		await rotateLabelClient(db, billing, ring, admin);
+		expect((await submissionCredentials(db, () => ring, orgId)).apiKey).not.toBe(key);
 		await expect(submit(1)).rejects.toMatchObject({ code: 'idempotency_conflict' });
-		expect(factory.mock.calls).toEqual([[key, expect.any(String)], [key, expect.any(String)]]);
+		expect(factory.mock.calls).toEqual([
+			[key, expect.any(String)],
+			[key, expect.any(String)]
+		]);
 		expect(calls.mock.calls).toHaveLength(2);
 		for (const [i, [request]] of calls.mock.calls.entries()) {
 			expect(request.job_id).toBe(job.id);

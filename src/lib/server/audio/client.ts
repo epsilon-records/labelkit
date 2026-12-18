@@ -43,6 +43,9 @@ export class AudioKitClient implements AudioProvider {
 		const res = await this.fetchImpl(url, {
 			method,
 			headers,
+			// Both scheduled callers stop waiting at 25 s. Cover the body read too.
+			// A timeout leaves acceptance unknown. Only the queue may retry a submit.
+			signal: AbortSignal.timeout(20_000),
 			body: body ? JSON.stringify(body) : undefined
 		});
 
