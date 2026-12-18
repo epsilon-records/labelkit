@@ -43,7 +43,7 @@ BEGIN
 END $$;
 
 CREATE FUNCTION fixture(data jsonb) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE org uuid := (data->>'orgId')::uuid;
+DECLARE org uuid := (data->>'org_id')::uuid;
 BEGIN
     INSERT INTO orgs VALUES (org,NULL);
     INSERT INTO memberships VALUES (org,'10000000-0000-7000-8000-000000000001','owner',now());
