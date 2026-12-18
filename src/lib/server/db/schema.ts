@@ -246,8 +246,8 @@ export const proposalStatusEnum = pgEnum('proposal_status', ['pending', 'accepte
 
 /**
  * A change someone or something proposes to a catalogue record, held with its before and after until
- * a member of the label decides (labelkit#281, knowledge labelkit 0055). Step 1: the table and who may
- * read and propose. Nothing decides or applies a proposal yet, so rows stay `pending`.
+ * a member of the label decides (labelkit#281, knowledge labelkit 0055). Members with metadata approval
+ * permission decide explicitly.
  *
  * `before` and `after` are the changed fields only, as the manual edit path would receive them.
  * `risk` is set by the server when the proposal is made: `sensitive` (rights, dates, delivery,
@@ -264,6 +264,7 @@ export const proposedChanges = pgTable(
 		entityId: text('entity_id').notNull(),
 		before: jsonb('before').notNull(),
 		after: jsonb('after').notNull(),
+		targetVersion: text('target_version'),
 		risk: proposalRiskEnum('risk').notNull(),
 		status: proposalStatusEnum('status').notNull().default('pending'),
 		proposedBy: text('proposed_by').notNull(),

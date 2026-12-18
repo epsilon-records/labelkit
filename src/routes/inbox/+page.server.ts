@@ -1,14 +1,33 @@
+import { error } from '@sveltejs/kit';
 import { requireScope } from '#lib/server/guard.js';
-import { listProposals } from '#lib/server/proposals.js';
-import type { PageServerLoad } from './$types';
+import { hasScope } from '#lib/server/rbac.js';
+import { editAction, formFields } from '#lib/server/form.js';
+import { listProposals, decideProposal } from '#lib/server/proposals.js';
+import type { Actions, PageServerLoad } from './$types';
 
-/**
- * The approval inbox, read-only (labelkit#281 step 1): pending proposed changes for the active label,
- * each with its before and after. Accepting and rejecting come in step 2. Runs through locals.db under
- * RLS, so a label sees its own proposals only.
- */
 export const load: PageServerLoad = async ({ locals }) => {
 	const m = requireScope(locals, 'catalog:read');
 	const proposals = await locals.db((tx) => listProposals(tx, m.orgId));
-	return { orgName: m.orgName, proposals };
+	return {
+		orgName: m.orgName,
+		proposals,
+		canDecide:
+			!!locals.user &&
+			!locals.apiKey &&
+			hasScope(m.role, 'metadata:approve') &&
+			hasScope(m.role, 'catalog:write')
+	};
+};
+
+export const actions: Actions = {
+	decide: async ({ locals, request }) => {
+		const m = requireScope(locals, 'metadata:approve');
+		requireScope(locals, 'catalog:write');
+		if (!locals.user || locals.apiKey) error(403, 'A member must review this proposal.');
+		const ctx = { orgId: m.orgId, actor: { kind: 'user' as const, id: locals.user.id } };
+		const f = await formFields(request);
+		return editAction('decide', f, () =>
+			locals.db((tx) => decideProposal(tx, ctx, f.id, f.decision))
+		);
+	}
 };

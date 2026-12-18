@@ -379,6 +379,13 @@
       "when": 1797603280464,
       "tag": "0053_desktop_uploads",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797610439675,
+      "tag": "0054_proposal_decisions",
+      "breakpoints": true
     }
   ]
 }

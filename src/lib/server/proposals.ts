@@ -1,16 +1,15 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import type { Actor, Database } from './audit';
-import { proposedChanges, type ProposedChange } from './db/schema';
+import { EditError, ReleaseForm, updateRelease, type EditCtx } from './catalog-edit';
+import { withAudit, type Actor, type Database } from './audit';
+import { releases, proposedChanges, type ProposedChange } from './db/schema';
 import { uuidv7 } from './db/uuidv7';
 
 /**
- * Proposed changes to the catalogue (labelkit#281 step 1, knowledge labelkit 0055).
+ * Proposed changes to the catalogue (EPSILON-500, knowledge labelkit 0055).
  *
  * A proposal holds the fields it would change with their current and proposed values, who proposed
- * it, and a risk. Step 1 only creates and lists them: nothing decides or applies one, so every row
- * stays `pending`. The database is the authority on who may read and propose (migration 0047); the
- * checks here shape the data and set the risk.
+ * it, and a risk. Only explicitly reviewed, versioned release titles can be applied.
  *
  * Risk fails closed. Only the fields below are `low`; every other field, and every entity not listed,
  * is `sensitive`, which always waits for a person. Rights, dates, delivery and money are never
@@ -107,7 +106,8 @@ export function changedFields(
 export async function createProposal(
 	tx: Database,
 	ctx: { orgId: string; actor: Actor },
-	input: ProposalInput
+	input: ProposalInput,
+	targetVersion: string | null = null
 ): Promise<ProposedChange> {
 	const p = proposalSchema.parse(input);
 	const diff = changedFields(p.before, p.after);
@@ -118,6 +118,7 @@ export async function createProposal(
 			id: uuidv7(),
 			orgId: ctx.orgId,
 			entity: p.entity,
+			targetVersion,
 			entityId: p.entityId,
 			before: Object.fromEntries(diff.map((d) => [d.field, d.before])),
 			after: Object.fromEntries(diff.map((d) => [d.field, d.after])),
@@ -134,6 +135,7 @@ export async function createProposal(
 }
 
 export type ProposalView = {
+	supported: boolean;
 	id: string;
 	entity: string;
 	entityId: string;
@@ -160,6 +162,7 @@ export async function listProposals(
 		.limit(200);
 	return rows.map((r) => ({
 		id: r.id,
+		supported: supportedTitle(r) !== null,
 		entity: r.entity,
 		entityId: r.entityId,
 		status: r.status,
@@ -170,4 +173,136 @@ export async function listProposals(
 		createdAt: r.createdAt,
 		changes: changedFields(r.before as Record<string, unknown>, r.after as Record<string, unknown>)
 	}));
+}
+
+const titleInput = ReleaseForm.shape.title.refine((s) => !s.includes('\0'));
+const titleChange = z.object({
+	entity: z.literal('release'),
+	entityId: z.uuid(),
+	risk: z.literal('low'),
+	targetVersion: z.string().min(1),
+	before: z.strictObject({ title: z.string() }),
+	after: z.strictObject({ title: titleInput })
+});
+
+function supportedTitle(row: ProposedChange) {
+	const result = titleChange.safeParse(row);
+	if (
+		!result.success ||
+		result.data.before.title === result.data.after.title ||
+		result.data.after.title !== (row.after as { title: string }).title
+	)
+		return null;
+	return result.data;
+}
+
+// xmin changes even on a same-millisecond edit or a change followed by a revert.
+async function releaseSnapshot(tx: Database, orgId: string, id: string, lock: boolean) {
+	const query = tx
+		.select({ release: releases, version: sql<string>`xmin::text` })
+		.from(releases)
+		.where(and(eq(releases.orgId, orgId), eq(releases.id, id)));
+	const [row] = await (lock ? query.for('update') : query);
+	if (!row) throw new EditError({ form: 'Release unavailable.' });
+	return row;
+}
+
+export async function proposeReleaseTitle(
+	tx: Database,
+	ctx: EditCtx,
+	id: string,
+	fields: Record<string, string>
+) {
+	const input = z
+		.object({
+			title: titleInput,
+			reason: proposalSchema.shape.reason.refine((s) => !s?.includes('\0'))
+		})
+		.safeParse(fields);
+	if (!z.uuid().safeParse(id).success || !input.success)
+		throw new EditError({ form: 'Enter a title and a reason of at most 1,000 characters.' });
+	const { release, version } = await releaseSnapshot(tx, ctx.orgId, id, false);
+	if (release.updatedAt.toISOString() !== fields.updatedAt)
+		throw new EditError({ form: 'Release changed. Reload before proposing.' });
+	if (input.data.title === release.title) throw new EditError({ form: 'Enter a different title.' });
+	return createProposal(
+		tx,
+		ctx,
+		{
+			entity: 'release',
+			entityId: id,
+			before: { title: release.title },
+			after: { title: input.data.title },
+			reason: input.data.reason
+		},
+		version
+	);
+}
+
+export async function decideProposal(db: Database, ctx: EditCtx, id: string, decision: string) {
+	const unavailable = () => new EditError({ form: 'Proposal unavailable or already decided.' });
+	if (
+		ctx.actor.kind !== 'user' ||
+		!z.uuid().safeParse(id).success ||
+		(decision !== 'accepted' && decision !== 'rejected')
+	)
+		throw unavailable();
+	return withAudit(db, ctx, async (tx, audit) => {
+		const pending = and(
+			eq(proposedChanges.id, id),
+			eq(proposedChanges.orgId, ctx.orgId),
+			eq(proposedChanges.status, 'pending')
+		);
+		const [row] = await tx.select().from(proposedChanges).where(pending).for('update');
+		if (!row) throw unavailable();
+		if (decision === 'accepted') {
+			const change = supportedTitle(row);
+			if (!change) throw new EditError({ form: 'This change cannot be applied.' });
+			const { release: r, version } = await releaseSnapshot(tx, ctx.orgId, change.entityId, true);
+			if (version !== change.targetVersion || r.title !== change.before.title)
+				throw new EditError({ form: 'Release changed. Reject this proposal and make a new one.' });
+			// Use the manual form, but refuse any incidental normalisation of unrelated fields.
+			const fields = {
+				...r,
+				title: change.after.title,
+				versionTitle: r.versionTitle ?? '',
+				catalogNumber: r.catalogNumber ?? '',
+				releaseDate: r.releaseDate ?? '',
+				genre: r.genre ?? '',
+				subgenre: r.subgenre ?? ''
+			};
+			const form = ReleaseForm.safeParse(fields);
+			if (
+				!form.success ||
+				Object.entries(form.data).some(([k, v]) => k !== 'title' && r[k as keyof typeof r] !== v)
+			)
+				throw new EditError({
+					form: 'Review the existing release metadata before applying this title.'
+				});
+			const result = await updateRelease(tx, ctx, r.id, fields, r.updatedAt.toISOString());
+			if (!result.changed) throw unavailable();
+		}
+		const [updated] = await tx
+			.update(proposedChanges)
+			.set({ status: decision, decidedBy: ctx.actor.id, decidedAt: sql`clock_timestamp()` })
+			.where(pending)
+			.returning({ id: proposedChanges.id });
+		if (!updated) throw unavailable();
+		await audit({
+			entity: 'proposal',
+			entityId: id,
+			action: decision,
+			before: { status: 'pending' },
+			after: {
+				status: decision,
+				entity: row.entity,
+				entityId: row.entityId,
+				proposedBy: row.proposedBy,
+				proposedByKind: row.proposedByKind,
+				before: row.before,
+				after: row.after
+			}
+		});
+		return decision;
+	});
 }

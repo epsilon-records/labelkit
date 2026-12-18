@@ -1306,7 +1306,7 @@ RLS_CASES.push(
 );
 
 // Approval inbox, step 1 (labelkit#281, migration 0047): a label's members read its proposed changes,
-// writers propose as themselves and only as pending, and nothing can update or delete one yet. Each
+// writers propose as themselves and only as pending, and only approvers may decide. Each
 // case seeds on the owner connection, then acts as the case's role and claim.
 const PROP = {
 	inA: '1d000000-0000-4000-8000-0000000000a1',
@@ -1370,12 +1370,34 @@ prop(
 	{ errorCode: '42501' }
 );
 prop(
-	'an owner cannot update a proposal yet',
+	'cannot accept unversioned proposals',
 	IDS.u1,
 	`UPDATE proposed_changes SET status = 'accepted', decided_at = now(), decided_by = '${IDS.u1}'`,
 	'error',
 	{ errorCode: '42501' }
 );
+const rejectProposal = (by = IDS.u1) =>
+	`UPDATE proposed_changes SET status='rejected',decided_by='${by}',decided_at=now() WHERE id='${PROP.inA}'`;
+prop(
+	'owner rejects once',
+	IDS.u1,
+	`WITH changed AS (${rejectProposal()} RETURNING 1) SELECT count(*) FROM changed`,
+	'1'
+);
+prop('owner cannot forge reviewer', IDS.u1, rejectProposal(IDS.u2), 'error', {
+	errorCode: '42501'
+});
+prop('payload stays immutable', IDS.u1, `UPDATE proposed_changes SET reason='new'`, 'error', {
+	errorCode: '42501'
+});
+for (const user of [IDS.u2, IDS.u4]) {
+	prop(
+		`non-approver cannot decide ${user}`,
+		user,
+		`WITH changed AS (${rejectProposal(user)} RETURNING 1) SELECT count(*) FROM changed`,
+		'0'
+	);
+}
 prop('an owner cannot delete a proposal', IDS.u1, 'DELETE FROM proposed_changes', 'error', {
 	errorCode: '42501'
 });

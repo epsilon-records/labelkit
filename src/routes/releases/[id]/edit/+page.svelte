@@ -81,6 +81,32 @@
 		{/if}
 	</form>
 
+	<form method="POST" action="?/propose" class="stack">
+		<h2 class="h2">Propose a title change</h2>
+		<p class="soft">
+			Send just the new title to the inbox for review. The current title is {r.title}.
+		</p>
+		<input type="hidden" name="updatedAt" value={r.updatedAt.toISOString()} />
+		<label>
+			Proposed title <input
+				class="input"
+				name="title"
+				required
+				value={failed('propose') ? values.title : r.title}
+			/>
+		</label>
+		<label>
+			Reason (optional) <input
+				class="input"
+				name="reason"
+				maxlength="1000"
+				value={failed('propose') ? values.reason : ''}
+			/>
+		</label>
+		{#if failed('propose')}<p role="alert">{errors.form}</p>{/if}
+		<div><Button type="submit">Send to inbox</Button></div>
+	</form>
+
 	<section class="stack" aria-labelledby="artists-h">
 		<h2 id="artists-h" class="h2">Release artists</h2>
 		<Credits
