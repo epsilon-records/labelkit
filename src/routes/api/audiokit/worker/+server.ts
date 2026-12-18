@@ -39,8 +39,6 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	const db = adminDb();
-	// Each job is submitted with its own org's AudioKit client (EPSILON-102); an org without one
-	// yet fails closed unless it is listed in AUDIOKIT_FALLBACK_ORG_IDS (EPSILON-135).
 	const providers = providerResolver(db, clientEnv);
 	const now = new Date();
 	const minRetryTime = new Date(now.getTime() - MIN_RETRY_DELAY_MS);
@@ -91,8 +89,7 @@ export const POST: RequestHandler = async ({ request }) => {
 					? { jobId: job.id, status: 'submitted' }
 					: { jobId: job.id, status: 'failed', reason: outcome.code }
 			);
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
+		} catch {
 			// Update attempt count
 			await db
 				.update(audiokitJobs)
@@ -101,7 +98,7 @@ export const POST: RequestHandler = async ({ request }) => {
 					lastAttemptAt: now
 				})
 				.where(eq(audiokitJobs.id, job.id));
-			results.push({ jobId: job.id, status: 'error', error: message });
+			results.push({ jobId: job.id, status: 'error', error: 'AudioKit submission failed' });
 		}
 	}
 
