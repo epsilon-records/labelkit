@@ -1,8 +1,16 @@
 import { readFileSync } from 'node:fs';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isWavHeader, MULTIPART_THRESHOLD, PART_SIZE, wavProblem } from '../masters';
-import { auditLog, masters, memberships, orgs, recordings, type Role } from './db/schema';
+import {
+	audiokitJobs,
+	auditLog,
+	masters,
+	memberships,
+	orgs,
+	recordings,
+	type Role
+} from './db/schema';
 import { asUser } from './db/scoped';
 import { uuidv7 } from './db/uuidv7';
 import { applyImport } from './import/apply';
@@ -30,6 +38,7 @@ import {
 } from './master-verify';
 import type { MasterStorage, Part } from './storage/r2';
 import { createTestDb } from './test-db';
+import { sweepPendingMasters } from './master-sweep';
 
 const SAMPLE = readFileSync(
 	new URL('./import/__fixtures__/symphonic-sample.csv', import.meta.url),
@@ -176,7 +185,9 @@ describe('master uploads', () => {
 		[{ id: recB }] = await db.select().from(recordings).where(eq(recordings.orgId, orgB)).limit(1);
 	});
 
-	beforeEach(() => {
+	beforeEach(async () => {
+		// This suite shares a catalogue. Pending fixtures from earlier cases consume slots.
+		await db.delete(masters).where(eq(masters.status, 'pending'));
 		storage = new FakeStorage();
 	});
 
@@ -1132,5 +1143,112 @@ describe('master uploads', () => {
 			await asUser(db, ownerB, (tx) => tx.delete(masters).where(eq(masters.id, id)));
 			expect((await keyOf(id))?.id).toBe(id);
 		});
+	});
+});
+
+describe('open master capacity and expiry', () => {
+	let db: Awaited<ReturnType<typeof createTestDb>>['db'];
+	let storage: FakeStorage;
+	beforeAll(async () => {
+		({ db } = await createTestDb());
+	});
+	beforeEach(() => {
+		storage = new FakeStorage();
+	});
+	async function label(userId = ownerA) {
+		const [{ id: orgId }] = await db
+			.insert(orgs)
+			.values({ name: 'Test', slug: uuidv7() })
+			.returning();
+		await db.insert(memberships).values({ orgId, userId, role: 'owner' });
+		const [{ id: recordingId }] = await db
+			.insert(recordings)
+			.values({ orgId, isrc: 'ZZAAA2600001', title: 'Test' })
+			.returning();
+		const ctx: MasterCtx = { orgId, role: 'owner', actor: { kind: 'user', id: userId } };
+		const start = async (size = 1000) => {
+			const { masterId } = await asUser(db, userId, (tx) =>
+				startMasterUpload(tx, storage, ctx, recordingId, { fileName: 'Test.wav', size })
+			);
+			return (await db.select().from(masters).where(eq(masters.id, masterId)))[0];
+		};
+		return { start, ctx, orgId, sweep: () => sweepPendingMasters(db, storage, orgId) };
+	}
+	async function age(id: string) {
+		await db
+			.update(masters)
+			.set({ createdAt: sql`now()-interval '25 hours'` })
+			.where(eq(masters.id, id));
+	}
+	it('serializes competing starts before R2 and frees capacity on abort within one label', async () => {
+		const a = await label(),
+			b = await label(ownerB);
+		const first = await a.start();
+		for (let i = 1; i < 9; i++) await a.start();
+		const start = () => a.start(MULTIPART_THRESHOLD + 1);
+		const results = await Promise.allSettled([start(), start(), start()]);
+		expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+		expect(storage.uploads.size).toBe(1);
+		await refused(a.start(), 429);
+		await b.start();
+		await asUser(db, ownerA, (tx) => abortMasterUpload(tx, storage, a.ctx, first.id));
+		await a.start();
+	});
+	it('keeps fresh, recently resumed, referenced and other-label uploads', async () => {
+		const a = await label(),
+			b = await label(ownerB);
+		const recent = await a.start(),
+			resumed = await a.start(MULTIPART_THRESHOLD + 1),
+			ref = await a.start(),
+			other = await b.start(),
+			stale = await a.start();
+		for (const row of [resumed, ref, other, stale]) await age(row.id);
+		await asUser(db, ownerA, (tx) =>
+			signMasterParts(tx, storage, a.ctx, resumed.id, { partNumbers: [1] })
+		);
+		await db.insert(audiokitJobs).values({
+			orgId: a.orgId,
+			recordingId: ref.recordingId,
+			masterId: ref.id,
+			operation: 'analyze',
+			requestedBy: ownerA
+		});
+		for (const row of [recent, resumed, ref, other, stale])
+			storage.put(row.objectKey, row.sizeBytes);
+		expect(await a.sweep()).toEqual({ removed: 1, skipped: 0, failed: 0 });
+		expect(storage.removed).toEqual([stale.objectKey]);
+		expect(storage.uploads.size).toBe(1);
+		expect(await b.sweep()).toMatchObject({ removed: 1 });
+	});
+	it('skips locked finalization and preserves the verifying object after commit', async () => {
+		const a = await label(),
+			row = await a.start();
+		await age(row.id);
+		storage.put(row.objectKey, row.sizeBytes);
+		await asUser(db, ownerA, async (tx) => {
+			await completeMasterUpload(tx, storage, a.ctx, row.id, { sha256: SHA });
+			expect(await a.sweep()).toEqual({ removed: 0, skipped: 1, failed: 0 });
+		});
+		expect(await a.sweep()).toEqual({ removed: 0, skipped: 0, failed: 0 });
+		expect(storage.removed).toEqual([]);
+	});
+	it('retries after abort succeeds but removal fails, committing independent rows once', async () => {
+		const a = await label(),
+			multi = await a.start(MULTIPART_THRESHOLD + 1),
+			single = await a.start();
+		await age(multi.id);
+		await age(single.id);
+		storage.failRemove.add(multi.objectKey);
+		expect(await a.sweep()).toEqual({ removed: 1, skipped: 0, failed: 1 });
+		expect(storage.uploads.size).toBe(0);
+		storage.failRemove.clear();
+		expect(await a.sweep()).toEqual({ removed: 1, skipped: 0, failed: 0 });
+		expect(await a.sweep()).toEqual({ removed: 0, skipped: 0, failed: 0 });
+		expect(
+			await db
+				.select()
+				.from(auditLog)
+				.where(and(eq(auditLog.orgId, a.orgId), eq(auditLog.action, 'upload_expire')))
+		).toHaveLength(2);
 	});
 });

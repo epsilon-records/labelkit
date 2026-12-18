@@ -109,6 +109,12 @@ describe('R2 storage', () => {
 		await expect(createR2Storage(config, answer('NoSuchBucket')).remove(key)).rejects.toThrow(
 			/NoSuchBucket/
 		);
+		await expect(
+			createR2Storage(config, answer('NoSuchUpload')).abortMultipart(key, 'id')
+		).resolves.toBeUndefined();
+		await expect(
+			createR2Storage(config, answer('NoSuchBucket')).abortMultipart(key, 'id')
+		).rejects.toThrow();
 		await expect(createR2Storage(config, answer('NoSuchKey')).remove(key)).resolves.toBeUndefined();
 		const gone = recorder(() => new Response(null, { status: 204 })).fetchImpl;
 		await expect(createR2Storage(config, gone).remove(key)).resolves.toBeUndefined();

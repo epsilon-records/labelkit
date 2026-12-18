@@ -159,7 +159,14 @@ export function createR2Storage(config: R2Config, fetchImpl: typeof fetch = fetc
 		},
 
 		async abortMultipart(key, uploadId) {
-			await call(objectUrl(key, { uploadId }), { method: 'DELETE' }, 'abort multipart upload');
+			const res = await call(
+				objectUrl(key, { uploadId }),
+				{ method: 'DELETE' },
+				'abort multipart upload'
+			);
+			if (res.status === 404 && errorCode(await res.text()) !== 'NoSuchUpload') {
+				throw new StorageError('R2 could not confirm the multipart upload was gone');
+			}
 		},
 
 		async head(key) {

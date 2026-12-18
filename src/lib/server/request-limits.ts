@@ -1,15 +1,15 @@
 /**
  * Request limits (labelkit#292, knowledge labelkit 0061).
  *
- * One database-backed limiter serves every limit: the table `request_limits` and the function
+ * Time windows use the table `request_limits` and the function
  * `app.hit_rate_limit(bucket, max_hits, win)` (drizzle/0046_request_limits.sql). No per-process
  * counters. The numbers live here, in config, so they can be tuned without touching call sites.
  *
  * Invitations are enforced inside the database by a trigger on `org_invitations`, so the 20 in 24 hours
  * per label holds whatever code inserts them; `invite_per_label_per_day` below must match the
- * literal in that trigger (the migration says so, and a new migration changes it). The other
- * numbers are recorded for the later limits (uploads) that will call `app.hit_rate_limit`. The
- * sign-in and sign-up forms call it through `checkSignInLimits` below.
+ * literal in that trigger (the migration says so, and a new migration changes it). Open uploads use
+ * the live pending count under a label lock. The sign-in and sign-up forms call the
+ * time-window limiter through `checkSignInLimits` below.
  */
 
 export const REQUEST_LIMITS = {
@@ -19,12 +19,15 @@ export const REQUEST_LIMITS = {
 	signin_per_address_per_hour: 5,
 	/** Sign-in and sign-up forms, per client, an hour (0061). */
 	signin_per_client_per_hour: 20,
-	/** Unfinished master uploads a label may have open (0061). Not wired yet. */
+	/** Unfinished master uploads a label may have open (0061). */
 	open_uploads_per_label: 10
 } as const;
 
 /** The window of the sign-in and sign-up limits, in seconds (0061: "an hour"). */
 export const SIGNIN_WINDOW_SECONDS = 3600;
+
+/** Hours since start or last part signing before a pending upload expires (0061). */
+export const UPLOAD_IDLE_HOURS = 24;
 
 export type RequestLimitName = keyof typeof REQUEST_LIMITS;
 
