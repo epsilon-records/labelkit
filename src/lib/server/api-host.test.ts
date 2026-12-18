@@ -38,6 +38,7 @@ describe('api.labelkit.co', () => {
 
 	it('points the index at the OpenAPI document on the API host', () => {
 		expect(API_INDEX.openapi).toBe('https://api.labelkit.co/v1/openapi.yaml');
+		expect(API_INDEX.docs).toBe('https://labelkit.co/docs');
 	});
 
 	it('serves /v1 for testing only on local hosts and LabelKit deploy previews', () => {

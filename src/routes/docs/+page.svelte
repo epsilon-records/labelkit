@@ -1,8 +1,23 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { Runner } from './runner.svelte.js';
+	import { Input } from '#lib/components/ui/input/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import type { PageProps } from './$types';
 	let { data }: PageProps = $props();
+	const runner = new Runner();
+	onMount(runner.mount);
 </script>
+
+<svelte:window
+	onblur={runner.clear}
+	onfocus={runner.refresh}
+	onpagehide={runner.clear}
+	onpageshow={(event) => {
+		if (event.persisted) void runner.refresh();
+	}}
+/>
+<svelte:document onvisibilitychange={runner.refresh} />
 
 <svelte:head>
 	<title>API reference · LabelKit</title>
@@ -54,6 +69,77 @@
 						{#if operation.description}<p>{operation.description}</p>{/if}
 						<h4>Authentication</h4>
 						<p>{operation.auth}</p>
+						{#if operation.samples.length}
+							<h4>Read examples</h4>
+							{#if operation.auth !== 'No authentication required.'}<p>
+									Replace the YOUR_ placeholders locally. Keep keys on your server and out of
+									browser code.
+								</p>{/if}
+							{#each operation.samples as sample (sample.language)}
+								<details class="definition">
+									<summary>{sample.language}</summary>{@render schema(sample.code)}
+								</details>
+							{/each}
+						{:else if operation.method === 'POST'}
+							<p>
+								Only trusted integrations with a fresh owner grant can create records. Keep AI tools
+								read-only.
+							</p>
+						{/if}
+						{#if operation.run}
+							{@const name = operation.run}
+							{#key runner.member}
+								{#if runner.member}
+									<form
+										class="definition stack"
+										autocomplete="off"
+										onsubmit={(event) => {
+											event.preventDefault();
+											void runner.run(name, event.currentTarget);
+										}}
+									>
+										<h4>Run with your session · {runner.member.orgName}</h4>
+										{#each operation.parameters as param (param.name)}
+											<label for={name + '-' + param.name}>
+												{param.name}
+												{param.required ? '(required)' : '(optional)'}
+											</label>
+											<Input
+												id={name + '-' + param.name}
+												name={param.name}
+												required={param.required}
+											/>
+										{/each}
+										<Button
+											type="submit"
+											disabled={runner.pending}
+											aria-label={'Run ' + operation.summary}
+										>
+											Run
+										</Button>
+										<p role="status">
+											{runner.operation === name
+												? runner.pending
+													? 'Running…'
+													: runner.output
+														? 'Response received.'
+														: ''
+												: ''}
+										</p>
+										{#if runner.operation === name && runner.output}{@render schema(
+												runner.output
+											)}{/if}
+									</form>
+								{:else if runner.sessionState === 'unavailable'}
+									<p>Choose an active label in LabelKit to run this read.</p>
+								{:else if runner.sessionState === 'failed'}
+									<p>Could not check your session.</p>
+									<Button type="button" onclick={runner.refresh}>Retry session check</Button>
+								{:else if runner.sessionState === 'anonymous'}
+									<p><a href="/login">Log in</a> to run this read with your active label.</p>
+								{/if}
+							{/key}
+						{/if}
 						<h4>Parameters</h4>
 						{#if operation.parameters.length}
 							{#each operation.parameters as parameter (`${parameter.location}:${parameter.name}`)}
@@ -156,6 +242,7 @@
 		color: var(--accent-ink);
 	}
 	.definition {
+		overflow-wrap: anywhere;
 		margin-block: 0.75rem;
 		border: var(--border-width) solid var(--line);
 		padding: 0.75rem 1rem;

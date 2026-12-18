@@ -1,3 +1,4 @@
+import { docsRead } from './docs-schema';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import Ajv2020 from 'ajv/dist/2020';
@@ -124,4 +125,38 @@ paths:
 	expect(validate({ id: 'x' })).toBe(true);
 	expect(validate({ id: 'x', extra: true })).toBe(false);
 	expect(validate({})).toBe(false);
+});
+
+it('generates all three examples from the published read URLs and security overrides', () => {
+	const source = readFileSync('docs/openapi.yaml', 'utf8');
+	for (const op of apiReference(source).groups.flatMap((g) => g.operations)) {
+		if (op.method !== 'GET') {
+			expect(op.samples).toEqual([]);
+			continue;
+		}
+		expect(op.samples.map((s) => s.language)).toEqual(['curl', 'JavaScript', 'Python']);
+		const path = op.path.replace('{id}', 'YOUR_ID') + (op.path === '/v1/search' ? '?q=YOUR_Q' : '');
+		for (const { code } of op.samples) {
+			expect(code).toContain('https://api.labelkit.co' + path);
+			expect(code.includes('Bearer YOUR_API_KEY')).toBe(op.path !== '/v1/openapi.yaml');
+		}
+	}
+});
+
+it('matches each Run operation and its accepted fields to the catalogue GET contract', () => {
+	const ops = apiReference(readFileSync('docs/openapi.yaml', 'utf8')).groups.flatMap(
+		(g) => g.operations
+	);
+	const reads = ops.filter((op) => op.method === 'GET' && op.path !== '/v1/openapi.yaml');
+	expect(ops.filter((op) => op.run)).toEqual(reads);
+	expect(reads).toHaveLength(docsRead.options.length);
+	for (const op of reads) {
+		const option = docsRead.options.find((o) => o.shape.operation.value === op.run)!;
+		expect(Object.keys(option.shape).sort()).toEqual(
+			['operation', ...op.parameters.map((p) => p.name)].sort()
+		);
+		expect(option.safeParse({ operation: op.run }).success).toBe(
+			!op.parameters.some((p) => p.required)
+		);
+	}
 });

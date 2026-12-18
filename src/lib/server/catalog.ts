@@ -99,7 +99,8 @@ export async function getRelease(db: Database, orgId: string, id: string) {
 				.orderBy(asc(credits.role), asc(credits.position))
 		: [];
 
-	const artists = (await releaseArtists(db, [id])).get(id) ?? [];
+	const releaseId = release.release.id;
+	const artists = (await releaseArtists(db, [releaseId])).get(releaseId) ?? [];
 	return {
 		...release.release,
 		label: release.label,

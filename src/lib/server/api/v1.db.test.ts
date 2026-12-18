@@ -1,3 +1,5 @@
+import { and, eq } from 'drizzle-orm';
+import { POST as runDocs } from '../../../routes/docs/run/+server';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { GET as getRecording } from '../../../routes/v1/recordings/[id]/+server';
 import { GET as getAnalysis } from '../../../routes/v1/recordings/[id]/analysis/+server';
@@ -271,5 +273,55 @@ describe('/v1 reads (database)', () => {
 		expect(releasesB.body.data.map((r: { id: string }) => r.id)).not.toContain(releaseA);
 		expect((await call(getRelease, keyB, '/x', { id: releaseA })).status).toBe(404);
 		expect((await call(getRecording, keyB, '/x', { id: recordingA })).status).toBe(404);
+	});
+
+	it('pins session reads to one live membership, including after switching and revocation', async () => {
+		const userId = uuidv7();
+		const onboardedAt = new Date();
+		await db
+			.insert(memberships)
+			.values(
+				[orgA, orgB].map((orgId) => ({ userId, orgId, role: 'viewer' as const, onboardedAt }))
+			);
+		const url = new URL('https://localhost/docs/run');
+		async function run(
+			orgId: string,
+			read: object = { operation: 'listReleases' },
+			pinOrgId: string | null = orgId,
+			expected = orgId
+		) {
+			const request = new Request(url, {
+				method: 'POST',
+				headers: { origin: url.origin, 'content-type': 'application/json' },
+				body: JSON.stringify({ orgId: expected, userId, read })
+			});
+			return runDocs({
+				url,
+				request,
+				locals: {
+					user: { id: userId },
+					membership: { orgId, onboardedAt, role: 'viewer' },
+					db: scopedTo(db, userId, { pinOrgId: pinOrgId ?? undefined })
+				}
+			} as never);
+		}
+		const first = await run(orgA);
+		const lower = await run(orgA, { operation: 'getRelease', id: releaseA });
+		const upper = await run(orgA, { operation: 'getRelease', id: releaseA.toUpperCase() });
+		const { release } = await lower.json();
+		expect(release.artists).toMatchObject([{ name: 'Alpha Artist' }]);
+		expect((await upper.json()).release.artists).toEqual(release.artists);
+		expect(first.headers.get('cache-control')).toContain('no-store');
+		expect((await first.json()).data).toMatchObject([{ id: releaseA }]);
+		expect((await run(orgB, undefined, orgB, orgA)).status).toBe(409);
+		expect((await (await run(orgB)).json()).data).toMatchObject([{ title: 'Beta Dusk' }]);
+		expect((await run(orgB, { operation: 'getRelease', id: releaseA })).status).toBe(404);
+		expect((await run(orgA, undefined, null)).status).toBe(403);
+		expect((await run(orgA, undefined, orgB)).status).toBe(403);
+		await db
+			.delete(memberships)
+			.where(and(eq(memberships.userId, userId), eq(memberships.orgId, orgA)));
+		expect((await run(orgA)).status).toBe(403);
+		expect((await run(orgB)).status).toBe(200);
 	});
 });

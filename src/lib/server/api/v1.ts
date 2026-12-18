@@ -5,7 +5,7 @@ import { recordingAnalysis } from '#lib/server/analysis.js';
 import type { Database } from '#lib/server/audit.js';
 import { getRecording, getRelease } from '#lib/server/catalog.js';
 import { MAX_QUERY, searchCatalog } from '#lib/server/search.js';
-import { labels, recordings, releases } from '#lib/server/db/schema.js';
+import { parties, labels, recordings, releases } from '#lib/server/db/schema.js';
 import type { ApiKeyScope } from '#lib/server/api-keys.js';
 
 /**
@@ -132,6 +132,23 @@ export async function listRecordingsPage(
 }
 
 /** An artist as the API sends it: the public columns of a `parties` row, without its internal match key. */
+export async function listArtistsPage(
+	tx: Database,
+	orgId: string,
+	{ limit, after }: ReturnType<typeof pageParams>
+) {
+	const rows = await tx
+		.select()
+		.from(parties)
+		.where(and(eq(parties.orgId, orgId), after ? gt(parties.id, after) : undefined))
+		.orderBy(asc(parties.id))
+		.limit(limit + 1);
+	return {
+		data: rows.slice(0, limit).map(artistToWire),
+		next_cursor: rows.length > limit ? rows[limit - 1].id : null
+	};
+}
+
 export function artistToWire(row: {
 	id: string;
 	displayName: string;
