@@ -92,9 +92,15 @@ export const variables = defineEnvVars({
 		description:
 			"Epsilon's org id; its members (and invites to it) get mail from auth.epsilonrecords.com. Not a secret"
 	},
-	// Self-serve custom domains (knowledge labelkit 0036): once a label's owner proves control of a
-	// domain, the app adds it to this Netlify site (alias and TLS) and to Supabase Auth's redirect
-	// allowlist. Unset tokens leave verified domains waiting with a clear error; nothing breaks.
+	DOMAIN_SERVICE_ORIGIN: {
+		schema: (value) => value || undefined,
+		description: 'HTTPS origin of the isolated custom domain service'
+	},
+	DOMAIN_SERVICE_KEY: {
+		schema: (value) => value || undefined,
+		description: 'Dedicated domain service authentication key'
+	},
+	// Transitional configuration for sites awaiting cutover.
 	NETLIFY_API_TOKEN: {
 		schema: (value) => value || undefined,
 		description:

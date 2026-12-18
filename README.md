@@ -500,7 +500,39 @@ A domain is set up in two steps (`src/lib/server/custom-domain.ts`, migration 00
 
 Removing a domain, or moving to a new one, takes the old one off Netlify and Supabase Auth.
 
-Provisioning needs four variables in Netlify's production context:
+### Isolated domain setup
+
+The branding action checks owner access, verifies DNS and rechecks the pending request under
+the database lock. The service trusts the site to make those checks. Its signing key can add
+or remove aliases and callbacks for non-reserved hostnames on the configured site and project.
+Protect it as a production secret. The service has no database access and accepts no provider
+URLs, project IDs or configuration objects from the caller.
+
+1. Build from the repository root with `docker build -f domain-service/Dockerfile -t domain-service .`.
+   Run one instance in a separate deployment with its own secret store and access policy.
+   Give only this runtime the four variables below, using dedicated accounts with the smallest
+   available access. Keep them out of builds, shared environment groups, previews and logs.
+   A second function sharing the site's environment does not isolate credentials.
+2. Generate a dedicated random 32-byte key encoded as 64 lowercase hex characters.
+   Set `DOMAIN_SERVICE_KEY` on the service. Expose `PORT` (default 8080) only behind a trusted
+   HTTPS proxy. Restrict ingress to the site where possible, rate limit, preserve the path,
+   Authorization and X-Domain-Operation headers, and disable request logging and caching.
+   Keep clocks synchronised. Signatures expire after 30 seconds. Replay protection and the
+   busy guard are local to the process, so drain before replacing it. Allow 45 seconds for
+   each operation. Run `pnpm test src/lib/server/domain-client.test.ts` with fake providers.
+3. After the service is ready, set the site's private `DOMAIN_SERVICE_ORIGIN` (HTTPS origin
+   without trailing slash) and matching `DOMAIN_SERVICE_KEY` together. Remove both provider
+   tokens and their target IDs from the site in the same rollout. Confirm by variable name
+   that no inherited scope supplies them. Drain old versions and revoke old tokens, including
+   those available to previous deployments. Check branding, existing label sign-in and
+   pending cleanup status. Then retire the transitional code in `custom-domain-env.ts` and
+   the four site schema entries in `src/env.ts`.
+4. Either service setting selects remote mode. Partial configuration or service failure
+   leaves setup or cleanup retryable. Restore the service or its configuration to recover.
+   Existing sites with neither setting keep the previous direct path until cutover.
+   **Isolation is incomplete while the site can still read provider tokens.**
+
+Service runtime variables
 
 | Variable                | What it is                                                                                                                                                                                    |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -509,8 +541,7 @@ Provisioning needs four variables in Netlify's production context:
 | `SUPABASE_ACCESS_TOKEN` | A Supabase personal access token (Account → Access tokens). It reaches every project the account can, so use an account with access to this project only.                                     |
 | `SUPABASE_PROJECT_REF`  | The project ref, the subdomain of the Supabase API URL. Not a secret.                                                                                                                         |
 
-Without them, a verified domain waits with a message saying which variable is missing; nothing else
-is affected.
+The service refuses to start with missing credentials.
 
 ## Closing and purging a label
 

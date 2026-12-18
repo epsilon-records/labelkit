@@ -1,10 +1,10 @@
+import { provisioner } from './domain-provider';
 import { describe, expect, it } from 'vitest';
 import {
 	DomainError,
 	hasVerificationRecord,
 	isApex,
 	parseDomain,
-	provisioner,
 	txtName,
 	txtValue
 } from './custom-domain';
