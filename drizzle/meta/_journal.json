@@ -365,6 +365,13 @@
       "when": 1797592252348,
       "tag": "0051_create_org_limit",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797599743962,
+      "tag": "0052_promote_reviewed_draft",
+      "breakpoints": true
     }
   ]
 }

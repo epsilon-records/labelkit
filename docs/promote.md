@@ -23,6 +23,36 @@ replaced, so what was approved is what goes out. Closed labels do not post. A po
 `pending_ref` set and is checked every 2 minutes for up to 30 minutes. If the platform still hasn't confirmed by then, or a call fails after the platform has the post, the post is never sent again automatically: it stays checking, or ends `failed` with a note to look at the account first. Such a post can be canceled but not edited back into a draft. An Instagram publish call is recorded before it goes out (`sent:`), so it is never sent twice; a TikTok upload that breaks off before its last part is retried, one that breaks off on the last part is treated as unknown. A revoked or expired token marks
 the account disconnected and fails its queued posts with a note to connect it again.
 
+## Release campaigns in the desktop app
+
+Open **Make a release campaign** in Promote. The local catalogue and server have
+separate IDs, so the picker requires an exact label name match and hides the tool
+for ambiguous server names. The selected organisation and connected account still
+go through the existing storage policies and draft RPC. Changing labels clears the editor.
+
+Choose a release with a title, artist, date, attached artwork and WAV master.
+Files are checked against their catalogue SHA-256 and limited to 256 MB each.
+Optionally supply the JSON result of AudioKit's `waveform` operation for that
+master. The app checks duration and peak data, but cannot distinguish two masters
+of equal duration from a waveform alone. Without a result it measures local peaks.
+The highest sum of squared peaks over the chosen 15–30 s window determines the cut.
+Listen to the result before saving. The app records the excerpt with short fades
+and artwork locally in real time using WebKit MP4 capture (720 × 1280), and renders a square JPEG.
+Keep Promote in front. A capture whose overall duration differs by more than half a second
+from the selection is rejected. Under load the artwork can hold on its last frame while
+audio finishes, so check the preview before saving.
+
+The opening line, release metadata and optional pre-save link seed editable
+templates. No model or remote rendering service runs. Proposed times are 18:00
+local time seven days before release, on release day and seven days after.
+Saving one draft uploads only its chosen media. Each post still needs its own
+approval in Promote. If a save result is uncertain, check Promote before retrying.
+
+The desktop approval dialog passes the original `updated_at` string to
+`promote_approve_reviewed_post` (migration 0052). The server locks the post
+and rejects stale confirmations. Editing after approval clears the approval.
+Earlier desktop versions still use the original ID-only approval function.
+
 ## Platform limits (checked 13 Dec 2026)
 
 - Instagram: the account must be a professional (Business or Creator) account. Images must be JPEG.
@@ -65,6 +95,11 @@ Nothing here is done by an agent: each step uses your accounts or production sec
    ```
 
 ## Tests
+
+- `node --test desktop/campaign.unit.mjs` with Node 24 checks timing, analysis and proposals.
+- With the desktop dev server running on port 5174 and Playwright Chromium installed,
+  `node desktop/campaign.test.mjs` renders synthetic media offline and checks the
+  draft flow against mocked desktop commands.
 
 - `src/lib/promote/platforms.test.ts`: the platform calls, against scripted answers.
 - `scripts/rls-cases.mjs` (Promote section): who can read and change what, through the API roles.

@@ -377,6 +377,8 @@ pub fn run() {
             promote::promote_state,
             promote::promote_connect,
             promote::promote_upload,
+            promote::campaign_asset,
+            promote::campaign_upload,
             promote::promote_save,
             promote::promote_approve,
             promote::promote_cancel,
