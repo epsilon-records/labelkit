@@ -71,6 +71,18 @@ fn until(start: &str, months: u32) -> Result<String> {
 }
 
 impl Review {
+    // load() verifies each signed predecessor and its scope in order. Follow
+    // decreasing versions even when the first term has already expired.
+    fn original<'a>(&'a self, history: &'a [Review]) -> Option<&'a Review> {
+        let mut current = self;
+        while let Some(parent) = &current.supersedes {
+            current = history
+                .iter()
+                .find(|r| &r.digest == parent && r.version < current.version)?;
+        }
+        Some(current)
+    }
+
     fn validate_overlap(&self, history: &[Review]) -> Result<()> {
         let overlaps: Vec<_> = history
             .iter()
@@ -291,7 +303,7 @@ fn build(
     let until = until(start, t.term_months)?;
     let closed: Option<String> =
         c.conn()
-            .query_row("SELECT max(period_end) FROM statement_periods", [], |r| {
+            .query_row("SELECT max(period_end) FROM scoped_periods", [], |r| {
                 r.get(0)
             })?;
     if closed.as_deref().is_some_and(|end| start <= end) {
@@ -449,15 +461,17 @@ pub(crate) fn check_carry(
     let allowed: Vec<_> = history
         .iter()
         .filter(|r| {
-            r.digest == original.digest
-                || (r.supersedes.as_ref() == Some(&original.digest) && r.evidence.is_none())
+            r.original(&history)
+                .is_some_and(|root| root.draft == original.draft)
         })
         .map(Review::provenance)
         .collect();
-    let mut stmt=c.conn().prepare(
+    let mut stmt = c.conn().prepare(
         "SELECT l.release_id,l.approved_terms,l.kind FROM ledger l
-         JOIN statements s ON s.id=l.statement_id JOIN statement_periods p ON p.id=s.royalty_period_id
-         WHERE l.payee_id=? AND l.currency=? AND p.period_end>? AND l.kind!='payment'")?;
+         JOIN statements s ON s.id=l.statement_id JOIN scoped_periods p ON p.id=s.royalty_period_id
+         WHERE l.payee_id=? AND l.currency=? AND p.period_end>? AND l.kind!='payment'
+         AND NOT EXISTS (SELECT 1 FROM separate_royalties WHERE ledger_id=l.id)",
+    )?;
     let mut rows = stmt.query(params![payee, currency, evidence.through])?;
     while let Some(row) = rows.next()? {
         if row.get::<_, String>(2)? != "royalty"
@@ -472,10 +486,15 @@ pub(crate) fn check_carry(
     Ok(())
 }
 
+pub(crate) enum SignedScope {
+    Advance(String),
+    Independent { draft: String, version: i64 },
+}
+
 pub(crate) struct Allocation {
     pub split: Split,
     pub terms: Option<String>,
-    pub advance_entry: Option<String>,
+    pub scope: Option<SignedScope>,
     // None means the entire release/currency group, preserving per-store rounding.
     pub reports: Option<Vec<String>>,
 }
@@ -551,7 +570,7 @@ pub(crate) fn applicable(
             .map(|split| Allocation {
                 split,
                 terms: None,
-                advance_entry: None,
+                scope: None,
                 reports: None,
             })
             .collect());
@@ -586,12 +605,15 @@ pub(crate) fn applicable(
                         terms: source.map(Review::provenance),
                         // A verified, same-scope amendment inherits the original
                         // advance. A new independent approval cannot consume it.
-                        advance_entry: source.and_then(|r| {
-                            let original = match &r.supersedes {
-                                Some(id) => history.iter().find(|old| &old.digest == id)?,
-                                None => r,
-                            };
-                            Some(original.evidence.as_ref()?.entry.clone())
+                        scope: source.and_then(|r| {
+                            let original = r.original(&history)?;
+                            Some(match &original.evidence {
+                                Some(e) => SignedScope::Advance(e.entry.clone()),
+                                None => SignedScope::Independent {
+                                    draft: original.draft.clone(),
+                                    version: original.version,
+                                },
+                            })
                         }),
                         reports: None,
                     },

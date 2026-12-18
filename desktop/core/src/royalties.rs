@@ -909,6 +909,7 @@ pub struct PayeeSummary {
     pub payee: Payee,
     /// Current balance per currency, in micros: positive is owed to the payee.
     pub balances: BTreeMap<String, i64>,
+    pub separate: Vec<SeparateBalance>,
     pub releases: i64,
 }
 
@@ -926,6 +927,7 @@ pub fn payees(cat: &Catalogue) -> Result<Vec<PayeeSummary>> {
             )?;
             Ok(PayeeSummary {
                 balances: balances(cat, &id)?,
+                separate: separate_balances(cat, &id, None)?,
                 payee: payee(cat, &id)?,
                 releases,
             })
@@ -933,10 +935,10 @@ pub fn payees(cat: &Catalogue) -> Result<Vec<PayeeSummary>> {
         .collect()
 }
 
-/// Ledger balance per currency, including entries not yet on a statement.
+/// Primary ledger balance per currency, excluding independent signed balances.
 pub fn balances(cat: &Catalogue, payee_id: &str) -> Result<BTreeMap<String, i64>> {
     let mut stmt = cat.conn().prepare(
-        "SELECT currency, sum(amount_micros) FROM ledger WHERE payee_id = ?1 GROUP BY currency",
+        "SELECT currency, sum(amount_micros) FROM ledger WHERE payee_id = ?1 AND NOT EXISTS (SELECT 1 FROM separate_royalties WHERE ledger_id=ledger.id) GROUP BY currency",
     )?;
     Ok(stmt
         .query_map([payee_id], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -1065,15 +1067,15 @@ pub(crate) fn require_recoupment(cat: &Catalogue, release: &str) -> Result<()> {
     Ok(())
 }
 
-// The ledger still has one balance per payee and currency. Never let that
-// balance act as authority to pool releases, manual shares or adjustments.
+// A signed agreement without an advance keeps its own balance alongside
+// a verified advance. An unsigned share can never enter either balance.
 fn check_scope(
     cat: &Catalogue,
     payee: &str,
     currency: &str,
     end: &str,
     opening: i64,
-    attributed: &BTreeMap<String, String>,
+    attributed: &BTreeMap<String, approval::SignedScope>,
 ) -> Result<()> {
     let bad = || {
         Error::Invalid("Cannot close this balance without verified signed scope and attribution. Issue an advance separately before linking its signed terms.".into())
@@ -1086,6 +1088,7 @@ fn check_scope(
     let mut rows = stmt.query(params![payee, currency, end])?;
     let mut advance = None;
     let mut earnings = Vec::new();
+    let mut payment = false;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
         let release: Option<String> = row.get(1)?;
@@ -1100,7 +1103,7 @@ fn check_scope(
                 advance = Some((id, release, pending));
             }
             "royalty" => earnings.push((id, release)),
-            "payment" => (),
+            "payment" => payment = true,
             _ => return Err(bad()),
         }
     }
@@ -1109,9 +1112,27 @@ fn check_scope(
             approval::check_carry(cat, &release, payee, currency, &entry)?;
         }
         for (id, source) in earnings {
-            if pending || source.as_ref() != Some(&release) || attributed.get(&id) != Some(&entry) {
+            if pending {
                 return Err(bad());
             }
+            match attributed.get(&id) {
+                Some(approval::SignedScope::Advance(target))
+                    if source.as_ref() == Some(&release) && target == &entry => {}
+                Some(approval::SignedScope::Independent { draft, version }) => {
+                    let inserted = cat.conn().execute(
+                        "INSERT INTO separate_royalties (ledger_id,original_draft,scope_name)
+                         SELECT ?1,?2,release_upc || ' · v' || ?3 FROM royalty_lines WHERE ledger_id=?1 LIMIT 1",
+                        params![id, draft, version],
+                    )?;
+                    if inserted != 1 {
+                        return Err(bad());
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        }
+        if payment {
+            require_single_balance(cat.conn(), payee, currency)?;
         }
     }
     Ok(())
@@ -1203,6 +1224,57 @@ pub fn entries(cat: &Catalogue, payee_id: &str) -> Result<Vec<Entry>> {
 // ---------------------------------------------------------------- statements
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeparateBalance {
+    pub original_draft: String,
+    pub name: String,
+    pub currency: String,
+    pub opening_micros: i64,
+    pub earned_micros: i64,
+    pub closing_micros: i64,
+    pub totals: [String; 3],
+}
+
+// An issued statement includes only ledger rows through its own close.
+// Group by the original approved draft, never by a mutable release name.
+fn separate_balances(
+    cat: &Catalogue,
+    payee: &str,
+    statement: Option<&str>,
+) -> Result<Vec<SeparateBalance>> {
+    let mut stmt = cat.conn().prepare(
+        "SELECT min(x.scope_name),l.currency,
+         sum(CASE WHEN l.statement_id=?2 THEN 0 ELSE l.amount_micros END),
+         sum(CASE WHEN l.statement_id=?2 THEN l.amount_micros ELSE 0 END),
+         sum(l.amount_micros),x.original_draft
+         FROM separate_royalties x JOIN ledger l ON l.id=x.ledger_id
+         JOIN statements s ON s.id=l.statement_id JOIN scoped_periods p ON p.id=s.royalty_period_id
+         WHERE l.payee_id=?1 AND (?2 IS NULL OR EXISTS(
+           SELECT 1 FROM statements target JOIN scoped_periods t ON t.id=target.royalty_period_id
+           WHERE target.id=?2 AND target.currency=l.currency AND t.period_end>=p.period_end))
+         GROUP BY x.original_draft,l.currency ORDER BY 1,x.original_draft",
+    )?;
+    Ok(stmt
+        .query_map(params![payee, statement], |row| {
+            let currency: String = row.get(1)?;
+            let opening_micros = row.get(2)?;
+            let earned_micros = row.get(3)?;
+            let closing_micros = row.get(4)?;
+            let totals =
+                [opening_micros, earned_micros, closing_micros].map(|v| format_money(v, &currency));
+            Ok(SeparateBalance {
+                original_draft: row.get(5)?,
+                name: row.get(0)?,
+                currency,
+                opening_micros,
+                earned_micros,
+                closing_micros,
+                totals,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Statement {
     pub id: String,
     pub period_start: String,
@@ -1218,6 +1290,7 @@ pub struct Statement {
     pub issued_at: String,
     pub ties_even: bool,
     pub totals: [String; 5],
+    pub separate: Vec<SeparateBalance>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1247,7 +1320,7 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
     let tx = cat.conn().unchecked_transaction()?;
     let last: Option<String> =
         cat.conn()
-            .query_row("SELECT max(period_end) FROM statement_periods", [], |r| {
+            .query_row("SELECT max(period_end) FROM scoped_periods", [], |r| {
                 r.get(0)
             })?;
     if let Some(last) = last
@@ -1260,7 +1333,7 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
     let period_id = new_id();
     let at = now();
     tx.execute(
-        "INSERT INTO statement_periods (id, period_start, period_end, closed_at, author) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO scoped_periods (id, period_start, period_end, closed_at, author) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![period_id, period_start, period_end, at, cat.author()],
     )?;
     let reports = tx.execute(
@@ -1364,7 +1437,7 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
             .collect();
         for approval::Allocation {
             split: s,
-            advance_entry,
+            scope,
             terms,
             reports,
         } in allocations
@@ -1388,7 +1461,7 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
             }
             paid_out = total([paid_out, amount].into_iter())?;
             let ledger_id = new_id();
-            if let Some(entry) = advance_entry {
+            if let Some(entry) = scope {
                 attributed.insert(ledger_id.clone(), entry);
             }
             tx.execute(
@@ -1429,7 +1502,7 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
     for (payee_id, currency) in touched {
         let opening: i64 = tx
             .query_row(
-                "SELECT closing_micros FROM statements s JOIN statement_periods p ON p.id = s.royalty_period_id
+                "SELECT closing_micros FROM statements s JOIN scoped_periods p ON p.id = s.royalty_period_id
                  WHERE s.payee_id = ?1 AND s.currency = ?2 ORDER BY p.period_end DESC LIMIT 1",
                 params![payee_id, currency],
                 |r| r.get(0),
@@ -1441,7 +1514,8 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
             tx.query_row(
                 &format!(
                     "SELECT coalesce(sum(amount_micros), 0) FROM ledger WHERE payee_id = ?1 AND currency = ?2
-                     AND statement_id IS NULL AND on_date <= ?3 AND kind IN ({kinds})"
+                     AND statement_id IS NULL AND on_date <= ?3 AND kind IN ({kinds})
+                     AND NOT EXISTS (SELECT 1 FROM separate_royalties WHERE ledger_id=ledger.id)"
                 ),
                 params![payee_id, currency, period_end],
                 |r| r.get(0),
@@ -1465,6 +1539,8 @@ pub fn close_period(cat: &Catalogue, period_start: &str, period_end: &str) -> Re
             "UPDATE ledger SET statement_id = ?1 WHERE payee_id = ?2 AND currency = ?3 AND statement_id IS NULL AND on_date <= ?4",
             params![id, payee_id, currency, period_end],
         )?;
+        // Check scope totals for overflow before committing any statement.
+        separate_balances(cat, &payee_id, Some(&id))?;
         result.statements += 1;
     }
     cat.log("royalty_periods", &period_id, "close", Some(period_end))?;
@@ -1476,11 +1552,11 @@ pub fn statements(cat: &Catalogue, payee_id: Option<&str>) -> Result<Vec<Stateme
     let mut stmt = cat.conn().prepare(
         "SELECT s.id, p.period_start, p.period_end, s.payee_id, y.name, s.currency, s.opening_micros,
                 s.earned_micros, s.charged_micros, s.paid_micros, s.closing_micros, s.issued_at,s.ties_even
-         FROM statements s JOIN statement_periods p ON p.id = s.royalty_period_id JOIN payees y ON y.id = s.payee_id
+         FROM statements s JOIN scoped_periods p ON p.id = s.royalty_period_id JOIN payees y ON y.id = s.payee_id
          WHERE ?1 IS NULL OR s.payee_id = ?1
          ORDER BY p.period_end DESC, y.name",
     )?;
-    Ok(stmt
+    let mut rows = stmt
         .query_map([payee_id], |r| {
             Ok(Statement {
                 id: r.get(0)?,
@@ -1495,6 +1571,7 @@ pub fn statements(cat: &Catalogue, payee_id: Option<&str>) -> Result<Vec<Stateme
                 paid_micros: r.get(9)?,
                 closing_micros: r.get(10)?,
                 issued_at: r.get(11)?,
+                separate: Vec::new(),
                 ties_even: r.get(12)?,
                 totals: {
                     let currency: String = r.get(5)?;
@@ -1504,7 +1581,11 @@ pub fn statements(cat: &Catalogue, payee_id: Option<&str>) -> Result<Vec<Stateme
                 },
             })
         })?
-        .collect::<rusqlite::Result<_>>()?)
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for row in &mut rows {
+        row.separate = separate_balances(cat, &row.payee_id, Some(&row.id))?;
+    }
+    Ok(rows)
 }
 
 pub(crate) fn eu(iso: &str) -> String {
@@ -1648,6 +1729,9 @@ pub fn statement_pdf(cat: &Catalogue, statement_id: &str) -> Result<Vec<u8>> {
     );
     d.space(8.0);
     d.rule();
+    if !st.separate.is_empty() {
+        d.heading("Advance balance", 13.0);
+    }
     let money = |m: i64| display_money(m, &st.currency, st.ties_even);
     let cols = [(0.0, Align::Left), (483.0, Align::Right)];
     for (label, value) in [
@@ -1675,6 +1759,16 @@ pub fn statement_pdf(cat: &Catalogue, statement_id: &str) -> Result<Vec<u8>> {
         d.paragraph(Face::Regular, 9.5, "A negative balance is still to be recouped from future royalties. It is not a debt to repay.");
     }
     d.space(14.0);
+    for scope in &st.separate {
+        d.heading(&format!("Separate agreement · {}", scope.name), 13.0);
+        for (label, total) in ["Opening balance", "Royalties earned", "Closing balance"]
+            .iter()
+            .zip(&scope.totals)
+        {
+            d.row(&[(label, Face::Regular), (total, Face::Mono)], &cols, 10.5);
+        }
+        d.space(14.0);
+    }
     d.heading("Royalties by release", 13.0);
     let releases = statement_breakdown(cat, statement_id)?;
     if releases.is_empty() {
@@ -1780,12 +1874,28 @@ pub struct PayoutRun {
     pub items: Vec<PayoutItem>,
 }
 
+// A payment currently names only a payee and currency. Never use it to
+// settle a particular agreement by inference.
+fn require_single_balance(conn: &Connection, payee: &str, currency: &str) -> Result<()> {
+    if conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ledger l JOIN separate_royalties x ON x.ledger_id=l.id
+         WHERE l.payee_id=? AND l.currency=?)",
+        params![payee, currency],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error::Invalid(
+            "Separate signed balances require payment attribution.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// What `payee` can be paid now in `currency`: the latest stated balance plus payments made
 /// since, in whole cents.
 fn due(conn: &Connection, payee_id: &str, currency: &str) -> Result<i64> {
     let closing: Option<i64> = conn
         .query_row(
-            "SELECT s.closing_micros FROM statements s JOIN statement_periods p ON p.id = s.royalty_period_id
+            "SELECT s.closing_micros FROM statements s JOIN scoped_periods p ON p.id = s.royalty_period_id
              WHERE s.payee_id = ?1 AND s.currency = ?2 ORDER BY p.period_end DESC LIMIT 1",
             params![payee_id, currency],
             |r| r.get(0),
@@ -1839,6 +1949,7 @@ pub fn prepare_payout(cat: &Catalogue, currency: &str, minimum: &str) -> Result<
     for payee_id in payees {
         let due = due(&tx, &payee_id, &currency)?;
         if due > 0 && due >= minimum {
+            require_single_balance(&tx, &payee_id, &currency)?;
             tx.execute(
                 "INSERT INTO payout_items (run_id, payee_id, amount_micros) VALUES (?1, ?2, ?3)",
                 params![id, payee_id, due],
@@ -1964,6 +2075,7 @@ pub fn approve_payout_at(
         return Err(Error::Invalid("this run pays nobody".into()));
     }
     for item in &run.items {
+        require_single_balance(&tx, &item.payee_id, &run.currency)?;
         let now_due = due(&tx, &item.payee_id, &run.currency)?;
         if now_due != item.amount_micros {
             return Err(Error::Invalid(format!(

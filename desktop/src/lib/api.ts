@@ -223,7 +223,17 @@ export type ReportMapping = {
 	decimal: '.' | ',';
 };
 export type Payee = { id: string; name: string; email: string | null; iban: string | null };
-export type PayeeSummary = { payee: Payee; balances: Record<string, number>; releases: number };
+export type SeparateBalance = {
+	original_draft: string;
+	name: string;
+	totals: [string, string, string];
+};
+export type PayeeSummary = {
+	separate: SeparateBalance[];
+	payee: Payee;
+	balances: Record<string, number>;
+	releases: number;
+};
 export type ReportRow = {
 	id: string;
 	source: string;
@@ -247,6 +257,7 @@ export type ReleaseBreakdown = {
 	artist: string;
 };
 export type Statement = {
+	separate: SeparateBalance[];
 	id: string;
 	period_start: string;
 	period_end: string;

@@ -1068,6 +1068,7 @@ mod tests {
         let mut terms = input();
         terms.rate = "50".into();
         terms.advance = "80".into();
+        terms.term_months = 3;
         let first = sign_input(&c, &l, &a, terms.clone());
         let evidence = approval::Evidence {
             entry,
@@ -1093,6 +1094,7 @@ mod tests {
             .unwrap()
             .0;
         pending.approve(&c, "owner", &token, true).unwrap();
+        ro::set_split(&c, &a, "Unrelated", "10", None).unwrap();
         sale(&c, "2027-01-02", "100.01");
         report(&c, "2027-01-03", "036000291452", "BE", "20.01", "EUR");
         let close = || ro::close_period(&c, "2027-01-01", "2027-01-31");
@@ -1106,12 +1108,26 @@ mod tests {
             .unwrap();
         close().unwrap();
         assert!(close().is_err());
-        let jan = ro::statements(&c, None).unwrap().remove(0);
+        let jan = ro::statements(&c, Some(&p)).unwrap().remove(0);
         assert_eq!(
             (jan.earned_micros, jan.closing_micros),
             (60_010_000, -19_990_000)
         );
         let pdf = pdf_text(&c, &jan.id);
+        c.conn()
+            .execute("INSERT INTO contract_owners VALUES (?, 'owner')", [&other])
+            .unwrap();
+        let mut us = terms.clone();
+        us.advance = "0".into();
+        us.territory = "US".into();
+        us.term_months = 2;
+        let independent = sign_input(&c, &other, &b, us.clone());
+        let token = pending
+            .review(&c, "owner", &other, &b, &independent, &p, "2027-02-01")
+            .unwrap()
+            .0;
+        pending.approve(&c, "owner", &token, true).unwrap();
+        report(&c, "2027-02-02", "4006381333931", "US", "40.01", "EUR");
         sale(&c, "2027-01-02", "-2");
         // A pre-upgrade manual adjustment cannot hitch a ride on a valid correction.
         c.conn().execute("INSERT INTO ledger(id,payee_id,release_id,kind,amount_micros,currency,on_date,at,author) VALUES ('old',?,?,'adjustment',1000000,'EUR','2027-02-01','then','device')",params![p,a]).unwrap();
@@ -1119,27 +1135,114 @@ mod tests {
         ro::remove_entry(&c, "old").unwrap();
         ro::close_period(&c, "2027-02-01", "2027-02-28").unwrap();
         assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], -20_990_000);
-        terms.advance = "0".into();
-        terms
-            .template
-            .push_str(&format!("\nSupersedes SHA-256 {first} from 2027-03-01"));
-        let amendment = sign_input(&c, &l, &a, terms);
-        let token = pending
-            .review(&c, "owner", &l, &a, &amendment, &p, "2027-03-01")
-            .unwrap()
-            .0;
-        pending.approve(&c, "owner", &token, true).unwrap();
+        let feb = ro::statements(&c, Some(&p)).unwrap().remove(0);
+        assert_eq!(
+            (feb.earned_micros, feb.closing_micros),
+            (-1_000_000, -20_990_000)
+        );
+        assert_eq!(feb.separate.len(), 1);
+        assert_eq!(feb.separate[0].closing_micros, 20_005_000);
+        assert_eq!(feb.separate[0].totals[2], "20,00 EUR");
+        let feb_pdf = pdf_text(&c, &feb.id);
+        for value in ["-20,99 EUR", "20,00 EUR", "4006381333931"] {
+            assert!(feb_pdf.contains(value), "{feb_pdf}");
+        }
+        // A payee with an outstanding advance does not participate in this
+        // run and must not prevent an unrelated, eligible payee being listed.
+        let run = ro::prepare_payout(&c, "EUR", "0").unwrap();
+        assert_eq!(run.items.len(), 1);
+        assert_eq!(run.items[0].payee, "Unrelated");
+        ro::discard_payout(&c, &run.id).unwrap();
+
+        let mut amend = |label: &str, release: &str, parent: &str, start: &str, mut t: Input| {
+            t.advance = "0".into();
+            t.term_months = 2;
+            t.template
+                .push_str(&format!("\nSupersedes SHA-256 {parent} from {start}"));
+            let digest = sign_input(&c, label, release, t);
+            let token = pending
+                .review(&c, "owner", label, release, &digest, &p, start)
+                .unwrap()
+                .0;
+            pending.approve(&c, "owner", &token, true).unwrap();
+            digest
+        };
+        let amendment = amend(&l, &a, &first, "2027-03-01", terms.clone());
+        let independent_amendment = amend(&other, &b, &independent, "2027-03-01", us.clone());
+        report(&c, "2027-02-02", "4006381333931", "US", "-0.01", "EUR");
         sale(&c, "2027-03-02", "2");
         ro::close_period(&c, "2027-03-01", "2027-03-31").unwrap();
-        let mar = ro::statements(&c, None).unwrap().remove(0);
+        let mar = ro::statements(&c, Some(&p)).unwrap().remove(0);
         assert_eq!(
             (mar.opening_micros, mar.charged_micros, mar.closing_micros),
             (-20_990_000, 0, -19_990_000)
         );
+        assert_eq!(
+            (
+                mar.separate[0].opening_micros,
+                mar.separate[0].earned_micros,
+                mar.separate[0].closing_micros
+            ),
+            (20_005_000, -5_000, 20_000_000)
+        );
+        assert_eq!(
+            mar.separate[0].original_draft,
+            feb.separate[0].original_draft
+        );
+        c.conn()
+            .execute("DELETE FROM recoupment_labels", [])
+            .unwrap();
+        assert_eq!(pdf_text(&c, &feb.id), feb_pdf);
+        assert_eq!(ro::statements(&c, Some(&p)).unwrap()[1], feb);
+        c.conn()
+            .execute("INSERT INTO recoupment_labels VALUES (?)", [&l])
+            .unwrap();
+        assert!(
+            c.conn()
+                .execute(
+                    "UPDATE ledger SET amount_micros=0 WHERE statement_id=? AND release_id=?",
+                    params![feb.id, b]
+                )
+                .is_err()
+        );
+        assert_eq!(
+            ro::payees(&c).unwrap()[0].separate[0].closing_micros,
+            20_000_000
+        );
+        // Both originals expire in April. Only their March successors
+        // overlap the next amendments, but neither balance may change identity.
+        amend(&l, &a, &amendment, "2027-04-01", terms);
+        amend(&other, &b, &independent_amendment, "2027-04-01", us);
+        sale(&c, "2027-04-03", "4");
+        report(&c, "2027-04-03", "4006381333931", "US", "6", "EUR");
+        ro::close_period(&c, "2027-04-01", "2027-04-30").unwrap();
+        let apr = ro::statements(&c, Some(&p)).unwrap().remove(0);
+        assert_eq!(apr.closing_micros, -17_990_000);
+        assert_eq!(apr.separate.len(), 1);
+        assert_eq!(
+            apr.separate[0].original_draft,
+            feb.separate[0].original_draft
+        );
+        assert_eq!(
+            (
+                apr.separate[0].opening_micros,
+                apr.separate[0].closing_micros
+            ),
+            (20_000_000, 23_000_000)
+        );
+        sale(&c, "2027-05-01", "40");
+        ro::close_period(&c, "2027-05-01", "2027-05-31").unwrap();
+        let may = ro::statements(&c, Some(&p)).unwrap().remove(0);
+        assert_eq!(may.closing_micros, 2_010_000);
+        assert!(ro::prepare_payout(&c, "EUR", "0").is_err());
+        let above = ro::prepare_payout(&c, "EUR", "3").unwrap();
+        assert_eq!(above.items.len(), 1);
+        assert_eq!(above.items[0].payee, "Unrelated");
+        ro::discard_payout(&c, &above.id).unwrap();
         ro::set_split(&c, &b, "Selected", "50", None).unwrap();
-        report(&c, "2027-04-02", "4006381333931", "US", "40.01", "EUR");
-        assert!(ro::close_period(&c, "2027-04-01", "2027-04-30").is_err());
-        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], mar.closing_micros);
+        report(&c, "2027-06-02", "4006381333931", "US", "40.03", "EUR");
+        assert!(ro::close_period(&c, "2027-06-01", "2027-06-30").is_err());
+        assert_eq!(ro::balances(&c, &p).unwrap()["EUR"], may.closing_micros);
         assert_eq!(pdf_text(&c, &jan.id), pdf);
         // A valid new sale cannot legitimise mixed legacy history.
         let open = ro::reports(&c)
@@ -1150,12 +1253,12 @@ mod tests {
         ro::remove_report(&c, &open.id).unwrap();
         c.conn()
             .execute(
-                "UPDATE ledger SET release_id=? WHERE statement_id=? AND kind='royalty'",
-                params![b, mar.id],
+                "UPDATE ledger SET release_id=? WHERE statement_id=? AND kind='royalty' AND release_id=?",
+                params![b, mar.id,a],
             )
             .unwrap();
-        sale(&c, "2027-04-03", "3");
-        assert!(ro::close_period(&c, "2027-04-01", "2027-04-30").is_err());
+        sale(&c, "2027-05-03", "3");
+        assert!(ro::close_period(&c, "2027-06-01", "2027-06-30").is_err());
     }
 
     #[test]
