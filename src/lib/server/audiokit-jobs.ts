@@ -3,7 +3,11 @@ import { z } from 'zod';
 import type { ApiErrorCode, Job, Operation } from './audio/contract';
 import { OPERATIONS, PARAMS_SCHEMAS } from './audio/contract';
 import { AudioProviderError } from './audio/provider';
-import { needsWithdrawalCheck, reconcileWithdrawal } from './audiokit-withdrawal';
+import {
+	needsWithdrawalCheck,
+	providerIdAvailable,
+	reconcileWithdrawal
+} from './audiokit-withdrawal';
 import type { providerResolver } from './audiokit-clients';
 import { type Actor, type Database, recordSystemAudit, withAudit } from './audit';
 import { audiokitJobs, masters, recordings, type Role } from './db/schema';
@@ -507,6 +511,8 @@ export async function submitQueuedJob(
 
 		// Store provider_job_id and mark as submitted, with an audit entry (decision 0014).
 		await db.transaction(async (tx) => {
+			if (!(await providerIdAvailable(tx, job.id, audiokitJob.provider_job_id)))
+				throw new Error('AudioKit provider job binding conflict');
 			const [updated] = await tx
 				.update(audiokitJobs)
 				.set({

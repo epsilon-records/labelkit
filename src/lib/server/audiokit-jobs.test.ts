@@ -413,7 +413,13 @@ describe('queueing analysis from the recording page', () => {
 		const providerJobId = randomUUID();
 		const id = randomUUID();
 		const created_at = new Date().toISOString();
-		const deliver = (tenant = orgId, client = clientId, operation = 'stems', key = secret) => {
+		const deliver = (
+			tenant = orgId,
+			client = clientId,
+			operation = 'stems',
+			key = secret,
+			age = 0
+		) => {
 			const rawBody = JSON.stringify({
 				event_id: id,
 				type: 'job.canceled',
@@ -432,9 +438,10 @@ describe('queueing analysis from the recording page', () => {
 				rawBody,
 				secret,
 				apiKey: 'test-api-key',
-				signature: sign(key, rawBody, Math.floor(Date.now() / 1000))
+				signature: sign(key, rawBody, Math.floor(Date.now() / 1000) - age)
 			});
 		};
+		expect((await deliver(orgId, clientId, 'stems', secret, 3600)).status).toBe(400);
 		expect((await deliver(otherOrg)).status).toBe(404);
 		expect((await deliver(orgId, randomUUID())).status).toBe(404);
 		expect((await deliver(orgId, clientId, 'probe')).status).toBe(400);
@@ -451,6 +458,52 @@ describe('queueing analysis from the recording page', () => {
 		const history = await db.select().from(auditLog).where(eq(auditLog.entityId, jobId));
 		expect(history.filter((a) => a.action === 'withdrawal_blocked')).toHaveLength(1);
 		expect(history.filter((a) => a.action === 'withdrawal_reconciled')).toHaveLength(1);
+	});
+
+	it('binds a recovered provider ID to at most one job across concurrent signed callbacks', async () => {
+		const { queue, revoke } = await gatedFixture();
+		const ids = [(await queue()).jobId, (await queue()).jobId];
+		const { providers } = refusingProviders(new Error('lost response'));
+		for (const jobId of ids)
+			await expect(
+				submitQueuedJob(db, storage as never, providers, jobId, 'https://labelkit.example/x')
+			).rejects.toThrow('lost response');
+		await revoke();
+		const [first] = await db.select().from(audiokitJobs).where(eq(audiokitJobs.id, ids[0]));
+		const secret = 'test-signing-key';
+		const providerJobId = randomUUID();
+		const created_at = new Date().toISOString();
+		const deliver = (job_id: string, provider_job_id: string) => {
+			const rawBody = JSON.stringify({
+				event_id: randomUUID(),
+				type: 'job.canceled',
+				created_at,
+				data: {
+					provider_job_id,
+					job_id,
+					operation: 'stems',
+					status: 'canceled',
+					created_at,
+					finished_at: created_at
+				}
+			});
+			return applyWebhook(db, {
+				scope: { kind: 'label', orgId, clientId: first.clientId! },
+				rawBody,
+				secret,
+				apiKey: 'test-api-key',
+				signature: sign(secret, rawBody, Math.floor(Date.now() / 1000))
+			});
+		};
+		const responses = await Promise.all(ids.map((id) => deliver(id, providerJobId)));
+		expect(responses.map((r) => r.status).sort()).toEqual([200, 400]);
+		const bound = await db
+			.select()
+			.from(audiokitJobs)
+			.where(eq(audiokitJobs.providerJobId, providerJobId));
+		expect(bound).toHaveLength(1);
+		expect(bound[0]).toMatchObject({ status: 'canceled', result: null });
+		expect((await deliver(bound[0].id, randomUUID())).status).toBe(400);
 	});
 
 	it('keeps failures retryable, rejects mismatches and serializes overlapping cancellations', async () => {

@@ -1,5 +1,5 @@
 import { and, eq } from 'drizzle-orm';
-import { finishWithdrawal, withdrawn } from './audiokit-withdrawal';
+import { finishWithdrawal, providerIdAvailable, withdrawn } from './audiokit-withdrawal';
 import { WebhookEvent } from './audio/contract';
 import { SIGNATURE_HEADER, verify } from './audio/webhook';
 import { recordSystemAudit, type Database } from './audit';
@@ -92,20 +92,8 @@ export async function applyWebhook(
 					(job.providerJobId ? job.providerJobId !== provider_job_id : !job.attempts)
 				)
 					throw new Rejected({ status: 400, message: 'Withdrawn job mismatch' });
-				if (!job.providerJobId) {
-					// A missing binding cannot be recovered from contradictory evidence.
-					const [bound] = await tx
-						.select({ id: audiokitJobs.id })
-						.from(audiokitJobs)
-						.where(
-							and(
-								eq(audiokitJobs.clientId, input.scope.clientId),
-								eq(audiokitJobs.providerJobId, provider_job_id)
-							)
-						)
-						.limit(1);
-					if (bound) throw new Rejected({ status: 400, message: 'Withdrawn job mismatch' });
-				}
+				if (!(await providerIdAvailable(tx, job.id, provider_job_id)))
+					throw new Rejected({ status: 400, message: 'Withdrawn job mismatch' });
 				const [proof] = await tx
 					.select({ id: audiokitJobs.id })
 					.from(audiokitJobs)

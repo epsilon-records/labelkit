@@ -1,4 +1,4 @@
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { JobStatus, type Job } from './audio/contract';
 import type { AudioProvider } from './audio/provider';
 import { recordSystemAudit, type Database, type Tx } from './audit';
@@ -33,6 +33,21 @@ type Reason =
 	| 'identity_mismatch'
 	| 'invalid_status'
 	| 'awaiting_cancellation';
+
+// Row locks on distinct local jobs cannot arbitrate a conflicting provider ID.
+// All binding paths take this transaction lock before checking the provider index.
+// Normalize the UUID in PostgreSQL so case variants use the same lock.
+export async function providerIdAvailable(tx: Tx, jobId: string, providerId: string) {
+	await tx.execute(
+		sql`select pg_advisory_xact_lock(hashtextextended('audiokit-job:' || ${providerId}::uuid::text,0))`
+	);
+	const [bound] = await tx
+		.select({ id: jobs.id })
+		.from(jobs)
+		.where(and(eq(jobs.providerJobId, providerId), ne(jobs.id, jobId)))
+		.limit(1);
+	return !bound;
+}
 
 export async function finishWithdrawal(
 	tx: Tx,
