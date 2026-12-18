@@ -21,7 +21,7 @@ describe('audiokitClientEnv', () => {
 		expect((await load())()).toBeUndefined();
 	});
 
-	it('carries the base URL, the fallback credentials and the credentials key', async () => {
+	it('ignores legacy deployment credentials and the org allowlist', async () => {
 		Object.assign(env, {
 			AUDIOKIT_BASE_URL: 'https://api.audiokit.test',
 			AUDIOKIT_API_KEY: 'ak_fallback',
@@ -31,11 +31,6 @@ describe('audiokitClientEnv', () => {
 		});
 		expect((await load())()).toEqual({
 			baseUrl: 'https://api.audiokit.test',
-			fallback: {
-				apiKey: 'ak_fallback',
-				webhookSecret: 'whsec_fallback',
-				orgIds: 'org-a,org-b'
-			},
 			credentialsKey: 'key-ring'
 		});
 	});

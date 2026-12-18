@@ -31,5 +31,8 @@ export function needsOnboarding(
 	pathname: string,
 	exempt: string[]
 ): boolean {
+	// Owners can preview and save branding before completing the welcome step.
+	if (membership?.role === 'owner' && !membership.closedAt && pathname === '/org/branding')
+		return false;
 	return Boolean(membership && !membership.onboardedAt && !exempt.includes(pathname));
 }

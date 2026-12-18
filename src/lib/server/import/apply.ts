@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { type Actor, type AuditRecord, type Database, withAudit } from '../audit';
 import {
@@ -14,6 +15,7 @@ import { canonicalGtin, gtinForms, partyMatchKey } from './identifiers';
 import { type ImportPlan, summarizePlan } from './symphonic';
 
 export type ApplyResult = {
+	fingerprint?: string;
 	dryRun: boolean;
 	importRunId: string | null;
 	counts: Record<
@@ -22,6 +24,7 @@ export type ApplyResult = {
 	>;
 };
 
+export class StalePreview extends Error {}
 export class ImportTrackConflict extends Error {}
 
 class DryRunRollback extends Error {
@@ -54,6 +57,7 @@ export async function applyImport(
 		fileSha256: string;
 		dryRun: boolean;
 		source?: 'ddex-ern';
+		expectedFingerprint?: string;
 	}
 ): Promise<ApplyResult> {
 	if (plan.issues.some((i) => i.level === 'error')) {
@@ -70,6 +74,10 @@ export async function applyImport(
 		credits: zero()
 	};
 	const now = new Date();
+	// Hash only pre-existing matches in file order. IDs generated during the dry run
+	// are rolled back and will be different at confirmation.
+	const fingerprint = ctx.source === 'ddex-ern' ? createHash('sha256') : undefined;
+	fingerprint?.update(JSON.stringify([orgId, ctx.fileSha256]));
 
 	try {
 		return await withAudit(db, { orgId, actor: ctx.actor }, async (tx, audit) => {
@@ -78,6 +86,7 @@ export async function applyImport(
 			// Labels
 			const existingLabels = await tx.select().from(labels).where(eq(labels.orgId, orgId));
 			const labelId = new Map(existingLabels.map((l) => [l.name, l.id]));
+			fingerprint?.update(JSON.stringify(plan.labels.map((name) => labelId.get(name))));
 			const newLabels = plan.labels
 				.filter((n) => !labelId.has(n))
 				.map((name) => ({ id: uuidv7(), orgId, name }));
@@ -95,6 +104,7 @@ export async function applyImport(
 			// Parties
 			const existingParties = await tx.select().from(parties).where(eq(parties.orgId, orgId));
 			const partyId = new Map(existingParties.map((p) => [p.matchKey, p.id]));
+			fingerprint?.update(JSON.stringify([...plan.parties.keys()].map((key) => partyId.get(key))));
 			const newParties = [...plan.parties]
 				.filter(([key]) => !partyId.has(key))
 				.map(([matchKey, displayName]) => ({ id: uuidv7(), orgId, matchKey, displayName }));
@@ -112,11 +122,14 @@ export async function applyImport(
 
 			// Recordings
 			const isrcs = [...plan.recordings.keys()];
+			// Read the version that wins any concurrent edit and keep it locked
+			// through fingerprint comparison and commit, including unchanged rows.
+			const matches = tx
+				.select()
+				.from(recordings)
+				.where(and(eq(recordings.orgId, orgId), inArray(recordings.isrc, isrcs)));
 			const existingRecs = isrcs.length
-				? await tx
-						.select()
-						.from(recordings)
-						.where(and(eq(recordings.orgId, orgId), inArray(recordings.isrc, isrcs)))
+				? await (ctx.source === 'ddex-ern' ? matches.orderBy(recordings.id).for('update') : matches)
 				: [];
 			const recByIsrc = new Map(existingRecs.map((r) => [r.isrc, r]));
 			const recId = new Map(existingRecs.map((r) => [r.isrc, r.id]));
@@ -130,6 +143,7 @@ export async function applyImport(
 					subgenre: r.subgenre
 				};
 				const cur = recByIsrc.get(r.isrc);
+				fingerprint?.update(JSON.stringify(cur ?? null));
 				if (!cur) {
 					const row = { id: uuidv7(), orgId, isrc: r.isrc, ...fields };
 					newRecs.push(row);
@@ -204,6 +218,7 @@ export async function applyImport(
 				const cur =
 					relByUpc.get(r.upc) ?? (twin && !plan.releases.has(twin.upc) ? twin : undefined);
 				if (cur) relId.set(r.upc, cur.id);
+				fingerprint?.update(JSON.stringify(cur ?? null));
 				if (!cur) {
 					const row = { id: uuidv7(), orgId, upc: r.upc, ...fields };
 					newRels.push(row);
@@ -270,6 +285,7 @@ export async function applyImport(
 					const additions = desired.filter((track) => {
 						const position = [id, track.disc, track.position].join(':');
 						const existing = positionByRelease.get(position);
+						fingerprint?.update(JSON.stringify(existing ?? null));
 						if (existing === undefined) return true;
 						if (existing !== track.recordingId) {
 							throw new ImportTrackConflict(
@@ -340,6 +356,7 @@ export async function applyImport(
 				for (const c of r.credits) {
 					const partyIdValue = pid(c.name);
 					const key = `${recordingId}||${partyIdValue}|${c.role}`;
+					fingerprint?.update(creditKeys.has(key) ? '1' : '0');
 					if (creditKeys.has(key)) {
 						counts.credits.unchanged++;
 						continue;
@@ -369,6 +386,7 @@ export async function applyImport(
 				releaseCredits.forEach(({ name, role, position }) => {
 					const partyIdValue = pid(name);
 					const key = `|${releaseId}|${partyIdValue}|${role}`;
+					fingerprint?.update(creditKeys.has(key) ? '1' : '0');
 					if (creditKeys.has(key)) {
 						counts.credits.unchanged++;
 						return;
@@ -392,6 +410,12 @@ export async function applyImport(
 				entries.push({ entity: 'credit', entityId: c.id, action: 'import.create', after: c });
 			}
 
+			// Compare inside the audited transaction. A mismatch rolls back every
+			// tentative write, including changes made before a later row lock was acquired.
+			const digest = fingerprint?.update(JSON.stringify(counts)).digest('hex');
+			if (ctx.expectedFingerprint !== undefined && digest !== ctx.expectedFingerprint)
+				throw new StalePreview();
+
 			// The run itself.
 			const importRunId = uuidv7();
 			const summary = { plan: summarizePlan(plan), counts };
@@ -412,12 +436,18 @@ export async function applyImport(
 			});
 			await audit(entries);
 
-			const result: ApplyResult = { dryRun: ctx.dryRun, importRunId, counts };
+			const result: ApplyResult = { dryRun: ctx.dryRun, importRunId, counts, fingerprint: digest };
 			if (ctx.dryRun) throw new DryRunRollback({ ...result, importRunId: null });
 			return result;
 		});
 	} catch (e) {
 		if (e instanceof DryRunRollback) return e.result;
+		// A missing match cannot be row-locked. If another writer inserts it
+		// first, the unique constraint aborts this transaction before comparison.
+		if (ctx.expectedFingerprint !== undefined) {
+			const error = e as { code?: string; cause?: { code?: string } };
+			if ((error.code ?? error.cause?.code) === '23505') throw new StalePreview();
+		}
 		throw e;
 	}
 }

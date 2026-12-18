@@ -12,7 +12,7 @@ export interface AudioProvider {
 	 * `POST /v1/jobs`. Idempotent on `request.job_id`: the same request returns the same job;
 	 * the same `job_id` with a different request throws `AudioProviderError('idempotency_conflict')`.
 	 */
-	submit(request: JobRequest): Promise<Job>;
+	submit(request: JobRequest, signal?: AbortSignal): Promise<Job>;
 	/** `GET /v1/jobs/{provider_job_id}`. Always has the final state. */
 	status(providerJobId: string): Promise<Job>;
 	/** `POST /v1/jobs/{provider_job_id}/cancel`. A running job may report `running` until it stops. */

@@ -432,9 +432,12 @@ pub fn findings(s: &Snapshot, context: Option<&ErnContext>) -> Vec<Finding> {
             });
         }
     }
-    // Deal terms are written only whole: a deal needs territories, a start date and how it is
-    // offered. Each missing part is named once any of them is set.
-    let deal = [
+    for (value, field, message) in [
+        (
+            r.original_release_date.as_deref(),
+            "original_release_date",
+            "Add the original release date (the release date, for a first release).",
+        ),
         (
             r.deal_territories.as_deref(),
             "deal_territories",
@@ -450,17 +453,14 @@ pub fn findings(s: &Snapshot, context: Option<&ErnContext>) -> Vec<Finding> {
             "deal_commercial_models",
             "Choose streaming, download, or both.",
         ),
-    ];
-    if deal.iter().any(|(v, _, _)| v.is_some()) {
-        for (value, field, message) in deal {
-            if value.is_none() {
-                out.push(Finding {
-                    kind: MissingRequired,
-                    target: release_target.clone(),
-                    path: format!("release.{field}"),
-                    message: message.into(),
-                });
-            }
+    ] {
+        if value.is_none() {
+            out.push(Finding {
+                kind: MissingRequired,
+                target: release_target.clone(),
+                path: format!("release.{field}"),
+                message: message.into(),
+            });
         }
     }
     if r.deal_territories
@@ -489,7 +489,7 @@ pub fn findings(s: &Snapshot, context: Option<&ErnContext>) -> Vec<Finding> {
         (r.p_line_year, r.p_line_text.as_deref(), "p_line"),
         (r.c_line_year, r.c_line_text.as_deref(), "c_line"),
     ] {
-        if year.is_some() != text.is_some() {
+        if year.is_none() || text.is_none() {
             out.push(Finding {
                 kind: MissingRequired,
                 target: release_target.clone(),
@@ -530,7 +530,11 @@ pub fn findings(s: &Snapshot, context: Option<&ErnContext>) -> Vec<Finding> {
             (rec.p_line_year, rec.p_line_text.as_deref(), "p_line", "℗"),
             (rec.c_line_year, rec.c_line_text.as_deref(), "c_line", "©"),
         ] {
-            if year.is_some() != text.is_some() {
+            // Recording © stays in the catalogue. It may be omitted, but never half filled.
+            if which == "c_line" && year.is_none() && text.is_none() {
+                continue;
+            }
+            if year.is_none() || text.is_none() {
                 add(
                     MissingRequired,
                     &format!("{which}_text"),

@@ -59,6 +59,17 @@ function billingFail(e: unknown) {
 	throw e;
 }
 
+function stripeRedirect(
+	target: string,
+	origin: 'https://checkout.stripe.com' | 'https://billing.stripe.com'
+) {
+	const url = new URL(target);
+	if (url.origin !== origin || url.username || url.password) {
+		return billingFail(new PlansError(502, 'unexpected_response'));
+	}
+	redirect(303, url, { external: [origin] });
+}
+
 export const actions: Actions = {
 	upgrade: async ({ request, locals, url }) => {
 		const m = requireScope(locals, 'roles:manage');
@@ -74,7 +85,7 @@ export const actions: Actions = {
 		} catch (e) {
 			return billingFail(e);
 		}
-		redirect(303, target);
+		return stripeRedirect(target, 'https://checkout.stripe.com');
 	},
 	manage: async ({ locals, url }) => {
 		const m = requireScope(locals, 'roles:manage');
@@ -84,6 +95,6 @@ export const actions: Actions = {
 		} catch (e) {
 			return billingFail(e);
 		}
-		redirect(303, target);
+		return stripeRedirect(target, 'https://billing.stripe.com');
 	}
 };

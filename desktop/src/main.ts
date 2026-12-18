@@ -1,5 +1,5 @@
 import { mount } from 'svelte';
-import App from './App.svelte';
+import Root from './Root.svelte';
 import './fonts.css';
 import './tokens.css';
 import './app.css';
@@ -8,4 +8,4 @@ import './app.css';
 const theme = localStorage.getItem('theme');
 if (theme === 'dark' || theme === 'system') document.documentElement.dataset.theme = theme;
 
-mount(App, { target: document.getElementById('app')! });
+mount(Root, { target: document.getElementById('app')! });

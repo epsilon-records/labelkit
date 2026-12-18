@@ -337,6 +337,40 @@ fn a_single_disc_release_built_by_hand_exports() {
         "m-3",
     );
     assert!(export.findings.is_empty(), "{:#?}", export.findings);
+    // A formerly exportable release must fail if an entire group of delivery fields is cleared.
+    let mut incomplete = Snapshot::load(&cat, &id).unwrap();
+    let r = &mut incomplete.release;
+    r.original_release_date = None;
+    r.deal_territories = None;
+    r.deal_start_date = None;
+    r.deal_commercial_models = None;
+    r.p_line_year = None;
+    r.p_line_text = None;
+    r.c_line_year = None;
+    r.c_line_text = None;
+    incomplete.recordings[0].p_line_year = None;
+    incomplete.recordings[0].p_line_text = None;
+    let blocked = generate(
+        &incomplete,
+        &ctx,
+        datetime!(2026-12-10 20:00 UTC),
+        "m-incomplete",
+    );
+    assert!(blocked.xml.is_none());
+    let paths: Vec<_> = blocked.findings.iter().map(|f| f.path.as_str()).collect();
+    for path in [
+        "release.original_release_date",
+        "release.deal_territories",
+        "release.deal_start_date",
+        "release.deal_commercial_models",
+        "release.p_line_text",
+        "release.c_line_text",
+        &format!("recordings.{rec}.p_line_text"),
+    ] {
+        assert!(paths.contains(&path), "{path} absent from {paths:?}");
+    }
+    assert_eq!(paths.len(), 7);
+
     let xml = export.xml.unwrap();
     assert!(!xml.contains("ResourceGroupType"));
     assert!(xml.contains("<ReleaseType>Single</ReleaseType>"));

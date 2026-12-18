@@ -13,12 +13,7 @@ import { audiokitJobs, audiokitLabelClients, type AudiokitLabelClient } from './
  * verified with, and retires a replaced client. Every function takes the owner connection from
  * its caller; the org is always the job's or the signed-in member's, never a request body.
  *
- * The deployment-wide key (AUDIOKIT_API_KEY and AUDIOKIT_WEBHOOK_SECRET) is Epsilon's unlimited
- * key. New jobs are submitted with it only for the orgs listed in AUDIOKIT_FALLBACK_ORG_IDS, and only
- * while such an org has never had a live client (EPSILON-135). Any other org without an active
- * client fails closed, so a LabelKit customer can never run on Epsilon's quota. A label whose
- * client was revoked also fails closed, listed or not. Jobs already stamped with the fallback (client
- * id null) are still polled and verified with it until they finish.
+ * New jobs require an active client. Retries and polls stay bound to the original org and client.
  */
 
 export class LabelClientError extends Error {
@@ -30,15 +25,7 @@ export class LabelClientError extends Error {
 	}
 }
 
-/** What a request to AudioKit is made with. `clientId` null is the deployment-wide fallback. */
-export type Credentials = { clientId: string | null; apiKey: string; webhookSecret: string };
-
-export type FallbackCredentials = {
-	apiKey?: string;
-	webhookSecret?: string;
-	/** Orgs allowed to submit new jobs with the deployment-wide key. Empty or unset: none. */
-	orgIds?: readonly string[];
-};
+export type Credentials = { clientId: string; apiKey: string; webhookSecret: string };
 
 const ctx = (
 	row: Pick<AudiokitLabelClient, 'orgId' | 'clientId'>,
@@ -60,32 +47,17 @@ function openCredentials(ring: KeyRing, row: AudiokitLabelClient): Credentials {
 	};
 }
 
-/**
- * The credentials new jobs for an org are submitted with: its active client, else (only for an
- * org listed in `fallback.orgIds` that has never had a live client) the deployment-wide fallback.
- */
 export async function submissionCredentials(
 	db: Database,
 	ring: () => KeyRing,
-	orgId: string,
-	fallback: FallbackCredentials
+	orgId: string
 ): Promise<Credentials> {
-	const rows = await db
+	const [active] = await db
 		.select()
 		.from(audiokitLabelClients)
-		.where(eq(audiokitLabelClients.orgId, orgId));
-	const active = rows.find((r) => r.status === 'active');
-	if (active) return openCredentials(ring(), active);
-	if (rows.some((r) => r.status === 'draining' || r.status === 'revoked')) {
-		throw new LabelClientError(409, 'This label has no active AudioKit client.');
-	}
-	if (!fallback.orgIds?.includes(orgId)) {
-		throw new LabelClientError(409, 'This label has no AudioKit client yet.');
-	}
-	if (!fallback.apiKey || !fallback.webhookSecret) {
-		throw new LabelClientError(503, 'AudioKit credentials are not configured.');
-	}
-	return { clientId: null, apiKey: fallback.apiKey, webhookSecret: fallback.webhookSecret };
+		.where(and(eq(audiokitLabelClients.orgId, orgId), eq(audiokitLabelClients.status, 'active')));
+	if (!active) throw new LabelClientError(409, 'This label has no active AudioKit client.');
+	return openCredentials(ring(), active);
 }
 
 /**
@@ -95,7 +67,8 @@ export async function submissionCredentials(
 export async function credentialsForClient(
 	db: Database,
 	ring: () => KeyRing,
-	clientId: string
+	clientId: string,
+	orgId?: string
 ): Promise<(Credentials & { orgId: string }) | null> {
 	const [row] = await db
 		.select()
@@ -103,6 +76,7 @@ export async function credentialsForClient(
 		.where(
 			and(
 				eq(audiokitLabelClients.clientId, clientId),
+				orgId === undefined ? undefined : eq(audiokitLabelClients.orgId, orgId),
 				inArray(audiokitLabelClients.status, ['active', 'draining'])
 			)
 		);
@@ -113,7 +87,6 @@ export type ProviderFactory = (apiKey: string, webhookSecret: string) => AudioPr
 
 export type ClientEnv = {
 	baseUrl: string;
-	fallback: FallbackCredentials;
 	credentialsKey: string | undefined;
 };
 
@@ -132,25 +105,16 @@ export function providerResolver(
 	return {
 		/** Submission: the org's active client. Throws LabelClientError when it has none. */
 		async forSubmission(orgId: string) {
-			const creds = await submissionCredentials(db, ring, orgId, env.fallback);
-			const provider = await memo(`sub:${creds.clientId ?? 'fallback'}`, async () =>
+			const creds = await submissionCredentials(db, ring, orgId);
+			const provider = await memo(`sub:${creds.clientId}`, async () =>
 				factory(creds.apiKey, creds.webhookSecret)
 			);
 			return { provider: provider as AudioProvider, clientId: creds.clientId };
 		},
-		/**
-		 * A client the job was already stamped with (a retry stays under the same client while it is
-		 * still usable). Null when that client is revoked.
-		 */
-		async forClient(clientId: string | null): Promise<AudioProvider | null> {
-			if (clientId === null) {
-				const { apiKey, webhookSecret } = env.fallback;
-				return apiKey && webhookSecret
-					? memo('fallback', async () => factory(apiKey, webhookSecret))
-					: null;
-			}
-			return memo(`client:${clientId}`, async () => {
-				const creds = await credentialsForClient(db, ring, clientId);
+		async forClient(orgId: string, clientId: string | null): Promise<AudioProvider | null> {
+			if (!orgId || !clientId) return null;
+			return memo('client:' + orgId + ':' + clientId, async () => {
+				const creds = await credentialsForClient(db, ring, clientId, orgId);
 				return creds ? factory(creds.apiKey, creds.webhookSecret) : null;
 			});
 		}
@@ -224,6 +188,18 @@ async function storeOrRevoke(
 	issued: Issued,
 	action: 'issue_client' | 'rotate_client'
 ) {
+	// Never store or compensate by revoking another org's client.
+	const { client_id, erms_org_id } = issued.label_client;
+	if (erms_org_id !== admin.orgId)
+		throw new LabelClientError(503, 'AudioKit client organisation mismatch.');
+	await db.execute(
+		sql`select pg_advisory_xact_lock(hashtextextended(${'audiokit-client:' + client_id}, 0))`
+	);
+	const [existing] = await db
+		.select({ id: audiokitLabelClients.id })
+		.from(audiokitLabelClients)
+		.where(eq(audiokitLabelClients.clientId, client_id));
+	if (existing) throw new LabelClientError(503, 'AudioKit client already registered.');
 	try {
 		return await storeIssued(db, ring, admin, issued, action);
 	} catch (err) {
@@ -324,6 +300,8 @@ export async function advanceLabelClients(db: Database, billing: LabelClientsBil
 		try {
 			if (row.status === 'pending') {
 				const remote = await billing.get(row.clientId);
+				if (remote.client_id !== row.clientId || remote.erms_org_id !== row.orgId)
+					throw new LabelClientError(503, 'AudioKit client mismatch.');
 				if (remote.sync_state !== 'synced') continue;
 				await db.transaction(async (tx) => {
 					await promote(tx, row.orgId, row.clientId);

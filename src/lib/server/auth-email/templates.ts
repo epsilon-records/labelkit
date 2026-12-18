@@ -205,7 +205,11 @@ export function render(ctx: RenderContext): Message[] {
 					`Your ${product} sign-in link`,
 					{
 						heading: `Sign in to ${product}`,
-						paragraphs: ['Use this link to sign in. It works once and expires in an hour.'],
+						paragraphs: [
+							'Use this link to sign in. It works once and expires in an hour.',
+							// The desktop app signs in with the code instead of the link (decision 0068).
+							...(email.token ? [`Or enter this code in the ${product} app: ${email.token}`] : [])
+						],
 						link: link(email.token_hash, 'Sign in')
 					},
 					IGNORE

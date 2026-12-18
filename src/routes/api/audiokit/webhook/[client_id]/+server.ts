@@ -32,6 +32,7 @@ export const POST: RequestHandler = async ({ request, params }) => {
 		rawBody,
 		signature: request.headers.get('x-signature'),
 		secret: creds.webhookSecret,
+		apiKey: creds.apiKey,
 		scope: { kind: 'label', clientId, orgId: creds.orgId }
 	});
 	if (outcome.status === 200) return json(outcome.body);

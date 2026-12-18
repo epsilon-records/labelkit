@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
 	MAX_MASTER_BYTES,
@@ -11,6 +11,7 @@ import {
 import { type Actor, type Database, withAudit } from './audit';
 import { type Master, masters, type Role, recordings } from './db/schema';
 import { uuidv7 } from './db/uuidv7';
+import { REQUEST_LIMITS } from './request-limits';
 import { hasScope } from './rbac';
 import { CREATE_ONCE_HEADERS, type MasterStorage, type Part } from './storage/r2';
 
@@ -29,7 +30,7 @@ export type MasterCtx = { orgId: string; role: Role; actor: Actor };
 /** A refused request, with the HTTP status the route should answer with. */
 export class MasterError extends Error {
 	constructor(
-		readonly status: 400 | 403 | 404 | 409 | 422,
+		readonly status: 400 | 403 | 404 | 409 | 422 | 429,
 		message: string
 	) {
 		super(message);
@@ -116,6 +117,22 @@ export async function startMasterUpload(
 			.where(and(eq(recordings.orgId, ctx.orgId), eq(recordings.id, recordingId)));
 		if (!rec) throw new MasterError(404, 'Recording not found');
 
+		// A slot is released on any transition out of pending. Count in a separate
+		// statement after the lock so READ COMMITTED sees the previous start commit.
+		await tx.execute(
+			sql`select pg_advisory_xact_lock(hashtextextended('master-start:' || ${ctx.orgId}::uuid::text, 0))`
+		);
+		const [{ open }] = await tx
+			.select({ open: count() })
+			.from(masters)
+			.where(and(eq(masters.orgId, ctx.orgId), eq(masters.status, 'pending')));
+		if (open >= REQUEST_LIMITS.open_uploads_per_label) {
+			throw new MasterError(
+				429,
+				'This label has too many open uploads. Try again after finishing or cancelling one.'
+			);
+		}
+
 		const id = uuidv7();
 		const objectKey = masterKey(ctx.orgId, recordingId, id);
 		const multipart = req.size > MULTIPART_THRESHOLD;
@@ -185,20 +202,23 @@ export async function signMasterParts(
 		})
 		.safeParse(input);
 	if (!parsed.success) throw new MasterError(400, 'Invalid part numbers.');
-	const row = await pendingMaster(db, ctx, masterId);
-	if (!row.uploadId) throw new MasterError(409, 'This upload is not multipart.');
-	const total = partCount(row.sizeBytes);
-	if (parsed.data.partNumbers.some((n) => n > total)) {
-		throw new MasterError(400, `This upload has ${total} parts.`);
-	}
-	return {
-		parts: await Promise.all(
-			parsed.data.partNumbers.map(async (partNumber) => ({
-				partNumber,
-				url: await storage.presignPart(row.objectKey, row.uploadId!, partNumber, URL_TTL_SECONDS)
-			}))
-		)
-	};
+	return withAudit(db, ctx, async (tx, audit) => {
+		const row = await pendingMaster(tx, ctx, masterId, true);
+		if (!row.uploadId) throw new MasterError(409, 'This upload is not multipart.');
+		const total = partCount(row.sizeBytes);
+		if (parsed.data.partNumbers.some((n) => n > total)) {
+			throw new MasterError(400, `This upload has ${total} parts.`);
+		}
+		await audit({ entity: 'master', entityId: row.id, action: 'upload_parts' });
+		return {
+			parts: await Promise.all(
+				parsed.data.partNumbers.map(async (partNumber) => ({
+					partNumber,
+					url: await storage.presignPart(row.objectKey, row.uploadId!, partNumber, URL_TTL_SECONDS)
+				}))
+			)
+		};
+	});
 }
 
 const Complete = z.object({

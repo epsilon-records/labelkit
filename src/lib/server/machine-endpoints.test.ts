@@ -161,7 +161,7 @@ describe('machine endpoints', () => {
 			);
 		}
 		// The webhook is the odd one out: HMAC-verified by the provider signature, not WORKER_SECRET.
-		const webhook = read('src/routes/api/audiokit/webhook/+server.ts');
+		const webhook = read('src/routes/api/audiokit/webhook/[client_id]/+server.ts');
 		expect(webhook).toContain('x-signature');
 		expect(webhook).not.toContain('isAuthorizedWorkerRequest');
 	});

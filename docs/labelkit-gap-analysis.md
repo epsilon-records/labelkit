@@ -51,9 +51,9 @@ Already neutral: `supabase/templates/invite.html` names the inviting label, not 
 
 ### P3. Plans and billing
 
-- Nothing exists yet. (The `audiokit_label_clients` "billing" fields refer to AudioKit's billing service, not LabelKit plans.)
-- Needed: plans, usage limits (tracks, labels, seats), Stripe checkout and webhooks, and enforcing limits at write time.
-- Check whether AudioKit's billing service (`epsilon-records/epsilon-billing`) can be shared rather than rebuilt.
+- [#77](https://github.com/epsilon-records/labelkit/pull/77) added owner Checkout and portal actions. `epsilon-billing` owns the subscription per `erms_org_id`, Stripe event handling and Free/Label limits. AudioKit label clients are separate.
+- LabelKit checks recordings, human seats and monthly AudioKit jobs on the server. Limits stay off when disabled, exempt or unavailable. Configure the ERMS exemption before enabling plans.
+- The current plan contract has no label-count limit.
 
 ### P4. Public API
 

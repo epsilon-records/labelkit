@@ -26,7 +26,8 @@ vi.mock('@sentry/sveltekit', () => ({
 vi.mock('#lib/server/db/client.js', () => ({
 	db: spies.ownerDb,
 	metricsRunner: vi.fn(),
-	authEmailRunner: spies.authEmailRunner
+	authEmailRunner: spies.authEmailRunner,
+	hitRateLimit: vi.fn()
 }));
 import { handle } from './hooks.server';
 

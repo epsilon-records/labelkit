@@ -2,6 +2,66 @@ import { describe, expect, it, vi } from 'vitest';
 import { AudioKitClient } from './client';
 import { AudioProviderError } from './provider';
 
+it.each(['headers', 'body'])(
+	'aborts a stalled submission during %s without replaying it',
+	async (stage) => {
+		const controller = new AbortController();
+		const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+		try {
+			const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+				const signal = init!.signal!;
+				const stalled = <T>() =>
+					new Promise<T>((_, reject) => {
+						signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+						controller.abort(new DOMException('Timed out', 'TimeoutError'));
+					});
+				if (stage === 'headers') return stalled<Response>();
+				const response = new Response();
+				response.text = () => stalled<string>();
+				return response;
+			});
+			const client = new AudioKitClient(
+				'https://api.example',
+				'test-key',
+				'test-secret',
+				fetchImpl
+			);
+			const pending = client.submit({
+				job_id: 'test-job',
+				operation: 'probe',
+				input: { url: 'https://input.example/audio.wav', sha256: 'a'.repeat(64) }
+			});
+			expect(timeout).toHaveBeenCalledWith(20_000);
+			expect(fetchImpl.mock.calls[0][1]?.signal).toBe(controller.signal);
+			await expect(pending).rejects.toMatchObject({ name: 'TimeoutError' });
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+		} finally {
+			timeout.mockRestore();
+		}
+	}
+);
+
+it('honours the earlier batch cancellation without retrying', async () => {
+	const batch = new AbortController();
+	const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+		batch.abort();
+		init?.signal?.throwIfAborted();
+		return Response.json({});
+	});
+	const client = new AudioKitClient('https://api.example', 'test-key', 'test-secret', fetchImpl);
+	await expect(
+		client.submit(
+			{
+				job_id: 'test-job',
+				operation: 'probe',
+				input: { url: 'https://input.example/audio.wav', sha256: 'a'.repeat(64) }
+			},
+			batch.signal
+		)
+	).rejects.toMatchObject({ name: 'AbortError' });
+	expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
 function limitedClient(retryAfter?: string, status = 429) {
 	const fetchImpl = vi
 		.fn<typeof fetch>()
@@ -35,7 +95,7 @@ describe('AudioKit rate-limit responses', () => {
 			await expect(request).rejects.toBeInstanceOf(AudioProviderError);
 			await expect(request).rejects.toMatchObject({
 				code: 'rate_limited',
-				message: 'Too much traffic',
+				message: 'AudioKit returned 429',
 				retryAfterSeconds: 3
 			});
 			expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -68,4 +128,20 @@ describe('AudioKit rate-limit responses', () => {
 		const { client } = limitedClient('3', 503);
 		await expect(client.capabilities()).rejects.toMatchObject({ retryAfterSeconds: undefined });
 	});
+});
+
+it.each([
+	new Response('Bearer test-key', { status: 502 }),
+	Response.json({ error: { code: 'test-key', message: 'test-secret' } }, { status: 401 }),
+	Response.json({ error: { code: 'internal', message: 'test-key' } })
+])('does not expose echoed credentials in an AudioKit response', async (response) => {
+	const client = new AudioKitClient(
+		'https://api.example',
+		'test-key',
+		'test-secret',
+		async () => response
+	);
+	const failure = await client.status('job').catch((err: unknown) => err);
+	expect(failure).toBeInstanceOf(AudioProviderError);
+	expect(String(failure) + JSON.stringify(failure)).not.toMatch(/test-key|test-secret/);
 });

@@ -1,7 +1,7 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { SIGNUP_ENABLED } from '$app/env/private';
 import { ORG_COOKIE } from '#lib/server/org.js';
-import { createLabel, labelCreationOpen, labelForm } from '#lib/server/signup.js';
+import { provisionFirstLabel, labelCreationOpen, labelForm } from '#lib/server/signup.js';
 import type { Actions, PageServerLoad } from './$types';
 
 /**
@@ -12,7 +12,7 @@ import type { Actions, PageServerLoad } from './$types';
 export const load: PageServerLoad = async ({ locals }) => {
 	if (!locals.user) redirect(303, '/signup');
 	if (locals.membership) redirect(303, '/');
-	const open = SIGNUP_ENABLED && (await locals.db(labelCreationOpen));
+	const open = !locals.brand.orgId && SIGNUP_ENABLED && (await locals.db(labelCreationOpen));
 	return { open, email: locals.user.email ?? null };
 };
 
@@ -25,7 +25,8 @@ const MESSAGES = {
 export const actions: Actions = {
 	default: async ({ request, locals, cookies }) => {
 		if (!locals.user) redirect(303, '/signup');
-		if (!SIGNUP_ENABLED) return fail(403, { error: 'Signup is closed.' });
+		if (locals.membership) redirect(303, '/');
+		if (locals.brand.orgId || !SIGNUP_ENABLED) return fail(403, { error: 'Signup is closed.' });
 
 		const data = await request.formData();
 		const values = { name: String(data.get('name') ?? ''), slug: String(data.get('slug') ?? '') };
@@ -39,7 +40,8 @@ export const actions: Actions = {
 			});
 		}
 
-		const result = await locals.db((tx) => createLabel(tx, parsed.data));
+		const result = await locals.db((tx) => provisionFirstLabel(tx, parsed.data));
+		if (!result) redirect(303, '/');
 		if (!result.ok) {
 			if (result.reason === 'closed') return fail(403, { error: 'Signup is closed.' });
 			const { field, error } = MESSAGES[result.reason];

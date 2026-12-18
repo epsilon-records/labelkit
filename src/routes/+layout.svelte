@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onAccent } from '#lib/brand-colour.js';
 	import '../app.css';
 	import '../tailwind.css';
 	import { onMount, tick } from 'svelte';
@@ -69,6 +70,7 @@
 		{ href: '/artists', label: 'Artists' },
 		{ href: '/recordings', label: 'Recordings' },
 		{ href: '/compositions', label: 'Compositions' },
+		{ href: '/inbox', label: 'Inbox' },
 		...(canRights ? [{ href: '/rights', label: 'Rights' }] : []),
 		...(canImport ? [{ href: '/import', label: 'Import' }] : []),
 		...(canManageMembers ? [{ href: '/members', label: 'Members' }] : []),
@@ -90,7 +92,6 @@
 		await tick();
 		menuButton?.focus();
 	}
-	// Per-customer branding (EPSILON-132): ERMS on erms.epsilonrecords.com, LabelKit elsewhere.
 	const brandName = $derived(data.brand?.name ?? 'LabelKit');
 	const accent = $derived(data.brand?.accent ?? undefined);
 </script>
@@ -98,7 +99,11 @@
 {#if collector}<AppMetrics {collector} />{/if}
 
 <svelte:head>
-	<link rel="icon" href={data.brand?.favicon ? `/brand-icon?v=${data.brand.favicon}` : favicon} />
+	<link
+		rel="icon"
+		href={data.brand?.logo ??
+			(data.brand?.favicon ? `/brand-icon?v=${data.brand.favicon}` : favicon)}
+	/>
 	<title>{brandName}</title>
 </svelte:head>
 
@@ -108,10 +113,14 @@
 	}}
 />
 
-<div class="app" style:--accent={accent}>
+<div class="app" style:--accent={accent} style:--on-accent={accent ? onAccent(accent) : undefined}>
 	{#if data.user}
 		<header class="topbar" class:ready class:menu-open={menuOpen}>
-			<a href="/" class="brand plain">{brandName}<span class="slash">/</span></a>
+			<a href="/" class="brand plain">
+				{#if data.brand?.logo}<img src={data.brand.logo} alt="" width="32" height="32" />{/if}<span>
+					{brandName}
+				</span><span class="slash">/</span>
+			</a>
 			<button
 				bind:this={menuButton}
 				type="button"
@@ -232,6 +241,9 @@
 		min-height: 64px;
 	}
 	.brand {
+		max-width: 100%;
+		overflow-wrap: anywhere;
+		min-width: 0;
 		font-family: var(--mono);
 		font-weight: 500;
 		color: var(--text-strong);
@@ -306,6 +318,7 @@
 			cursor: pointer;
 		}
 		.ready .brand {
+			max-width: calc(100% - 112px);
 			min-height: 64px;
 		}
 		.ready .tray {

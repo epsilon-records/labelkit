@@ -2,7 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { auditLog, memberships, orgs } from './db/schema';
 import { asUser } from './db/scoped';
-import { createLabel, labelCreationOpen, labelForm } from './signup';
+import { provisionFirstLabel, createLabel, labelCreationOpen, labelForm } from './signup';
 import { slugFromName } from '../slug';
 import { createTestDb } from './test-db';
 
@@ -28,6 +28,30 @@ describe('labelForm', () => {
 		}
 		expect(labelForm.safeParse({ name: '  ', slug: 'ok' }).success).toBe(false);
 	});
+});
+
+it('serialises first-label requests, resumes without switching and isolates accounts', async () => {
+	const { db } = await createTestDb();
+	await setLabelCreation(db, true);
+	const owner = '00000000-0000-7000-8000-00000000c0a1';
+	const other = '00000000-0000-7000-8000-00000000c0b0';
+	const submit = (slug: string, user = owner) =>
+		asUser(db, user, (tx) => provisionFirstLabel(tx, { name: slug, slug }));
+	const results = await Promise.all([submit('one'), submit('two')]);
+	expect(results.filter((r) => r?.ok)).toHaveLength(1);
+	expect(results).toContain(null);
+	const [org] = await db.select().from(orgs);
+	expect(await submit(org.slug)).toBeNull();
+	expect(await submit(org.slug, other)).toEqual({ ok: false, reason: 'slug_taken' });
+	expect(
+		await asUser(db, other, (tx) => provisionFirstLabel(tx, { name: 'Pinned', slug: 'pinned' }), {
+			pinOrgId: org.id
+		})
+	).toBeNull();
+	await db.insert(memberships).values({ orgId: org.id, userId: other, role: 'viewer' });
+	expect(await submit('another', other)).toBeNull();
+	expect(await db.select().from(orgs)).toHaveLength(1);
+	expect(await db.select().from(auditLog).where(eq(auditLog.action, 'create_org'))).toHaveLength(1);
 });
 
 describe('self-serve label creation (EPSILON-130)', () => {
@@ -104,6 +128,50 @@ describe('self-serve label creation (EPSILON-130)', () => {
 		expect(
 			await asUser(db, heavy, (tx) => createLabel(tx, { name: 'Heavy 4', slug: 'heavy-4' }))
 		).toEqual({ ok: false, reason: 'limit' });
+	});
+
+	it('serializes competing third labels without blocking another account', async () => {
+		const user = crypto.randomUUID();
+		const create = (slug: string) =>
+			asUser(db, user, (tx) => createLabel(tx, { name: slug, slug }));
+		for (const slug of ['cap-one', 'cap-two'])
+			expect(await create(slug)).toMatchObject({ ok: true });
+
+		// Hold the winning write uncommitted until PostgreSQL confirms the other
+		// request is waiting on this transaction. Distinct slugs avoid a unique-key wait.
+		const { competing } = await asUser(db, user, async (tx) => {
+			const [winner] = (await tx.execute(sql`select pg_backend_pid() as pid`)) as { pid: number }[];
+			expect(await createLabel(tx, { name: 'Third', slug: 'third' })).toMatchObject({ ok: true });
+			const competing = Promise.allSettled([create('fourth')]);
+			await expect
+				.poll(
+					async () => {
+						const [row] = await db.execute(sql`
+							select exists (
+								select from pg_locks where locktype = 'advisory' and not granted
+								and ${winner.pid}::int = any(pg_blocking_pids(pid))
+							) as waiting
+						`);
+						return row.waiting;
+					},
+					{ timeout: 3000, interval: 10 }
+				)
+				.toBe(true);
+
+			await asUser(db, crypto.randomUUID(), async (other) => {
+				await other.execute(sql`set local lock_timeout = '1s'`);
+				expect(
+					await createLabel(other, { name: 'Independent', slug: 'independent' })
+				).toMatchObject({ ok: true });
+			});
+			return { competing };
+		});
+		expect(await competing).toEqual([
+			{ status: 'fulfilled', value: { ok: false, reason: 'limit' } }
+		]);
+		expect(await db.select().from(memberships).where(eq(memberships.userId, user))).toHaveLength(3);
+		expect(await db.select().from(auditLog).where(eq(auditLog.actorId, user))).toHaveLength(3);
+		expect(await db.select().from(orgs).where(eq(orgs.slug, 'fourth'))).toHaveLength(0);
 	});
 
 	it('refuses a caller with no user id', async () => {

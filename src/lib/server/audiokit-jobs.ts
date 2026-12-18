@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { ApiErrorCode, Job, Operation } from './audio/contract';
 import { OPERATIONS, PARAMS_SCHEMAS } from './audio/contract';
@@ -8,7 +8,7 @@ import { type Actor, type Database, recordSystemAudit, withAudit } from './audit
 import { audiokitJobs, masters, recordings, type Role } from './db/schema';
 import { uuidv7 } from './db/uuidv7';
 import { hasScope } from './rbac';
-import type { MasterStorage } from './storage/r2';
+import { CREATE_ONCE_HEADERS, type MasterStorage } from './storage/r2';
 
 /**
  * AudioKit job submission (EPSILON-30). Users queue analysis jobs for a recording's master;
@@ -187,35 +187,58 @@ export async function queueJobForLatestMaster(
 	return { jobId: id, status: 'queued' as const, operation };
 }
 
-/**
- * Queued jobs the worker should try now: never tried, or last tried at least `retryDelayMs` ago.
- * Fewest attempts first, so jobs that keep failing (a label with no AudioKit client,
- * EPSILON-135) cannot fill every batch ahead of jobs that can run.
- */
+export const MIN_RETRY_DELAY_MS = 60_000;
+export const MAX_ATTEMPTS = 5;
+
+/** One timer for the entire ordered batch. Allow five seconds for the final
+ * database write and response, and don't start a submission with less than five. */
+export function submissionBudget(request: Request) {
+	const now = Date.now();
+	const callerDeadline = Number(request.headers.get('x-worker-deadline-ms') ?? now + 25_000);
+	const deadline =
+		Math.min(now + 25_000, Number.isSafeInteger(callerDeadline) ? callerDeadline : now) - 5_000;
+	const signal = AbortSignal.any([
+		request.signal,
+		AbortSignal.timeout(Math.max(0, deadline - now))
+	]);
+	return { signal, canStart: () => !signal.aborted && deadline - Date.now() >= 5_000 };
+}
+
+function due(now: Date, retryDelayMs: number) {
+	return and(
+		eq(audiokitJobs.status, 'queued'),
+		or(
+			isNull(audiokitJobs.lastAttemptAt),
+			lte(audiokitJobs.lastAttemptAt, new Date(now.getTime() - retryDelayMs))
+		)
+	);
+}
+
+/** One due job per org before any org gets a second turn. Within each org prefer
+ * fresh work to retries. Spare slots stay available to a single busy org. */
 export function dueQueuedJobs(db: Database, now: Date, retryDelayMs: number, limit: number) {
-	const minRetryTime = new Date(now.getTime() - retryDelayMs);
 	return db
 		.select({ id: audiokitJobs.id, attempts: audiokitJobs.attempts, orgId: audiokitJobs.orgId })
 		.from(audiokitJobs)
-		.where(
-			and(
-				eq(audiokitJobs.status, 'queued'),
-				or(isNull(audiokitJobs.lastAttemptAt), lte(audiokitJobs.lastAttemptAt, minRetryTime))
-			)
+		.where(due(now, retryDelayMs))
+		.orderBy(
+			sql`row_number() over (partition by ${audiokitJobs.orgId}
+				order by ${audiokitJobs.attempts}, ${audiokitJobs.requestedAt}, ${audiokitJobs.id})`,
+			asc(audiokitJobs.requestedAt),
+			asc(audiokitJobs.id)
 		)
-		.orderBy(asc(audiokitJobs.attempts), asc(audiokitJobs.requestedAt))
 		.limit(limit);
 }
 
 /**
- * AudioKit's plan refusals (`402` from `POST /v1/jobs`), with the reason a label member sees on
- * the failed job. Nothing was queued, and the same request gets the same answer until the plan
- * changes, so the job fails at once instead of being retried. (`503 entitlement_unavailable`
- * is not here: the plan couldn't be checked, and a later try can succeed.) The two allowance
+ * AudioKit stores plan and fair-use refusals against the job ID. A replay gets
+ * the same refusal even after a reset. Transport throttling and unavailable
+ * entitlements can succeed later and stay retryable. The two allowance
  * codes are deprecated in AudioKit's contract and no longer returned; they stay mapped so an
  * older AudioKit deploy still fails the job cleanly.
  */
 export const PLAN_REFUSALS: Partial<Record<ApiErrorCode, string>> = {
+	fair_use_exceeded: 'AudioKit refused the job: an account or service fair-use limit was reached.',
 	job_allowance_exhausted:
 		'AudioKit refused the job: the plan’s job allowance for this billing period is used up.',
 	stem_allowance_exhausted:
@@ -225,7 +248,8 @@ export const PLAN_REFUSALS: Partial<Record<ApiErrorCode, string>> = {
 		'AudioKit refused the job: the AudioKit account’s prepaid credits don’t cover it.'
 };
 
-export type SubmitOutcome = { status: 'submitted' } | { status: 'failed'; code: ApiErrorCode };
+export type SubmitOutcome =
+	{ status: 'skipped' } | { status: 'submitted' } | { status: 'failed'; code: ApiErrorCode };
 
 /**
  * Submit a queued job to AudioKit. Called by the background worker. Issues presigned URLs
@@ -239,8 +263,33 @@ export async function submitQueuedJob(
 	storage: MasterStorage,
 	providers: Pick<ReturnType<typeof providerResolver>, 'forSubmission' | 'forClient'>,
 	jobId: string,
-	webhookBase: string
+	webhookBase: string,
+	now = new Date(),
+	budget?: ReturnType<typeof submissionBudget>
 ): Promise<SubmitOutcome> {
+	// Claim before resolving credentials or doing network I/O, including on stamped
+	// retries. Postgres rechecks the predicate after waiting for a competing update.
+	const [claim] = await db
+		.update(audiokitJobs)
+		.set({ attempts: sql`${audiokitJobs.attempts} + 1`, lastAttemptAt: now })
+		.where(
+			and(
+				eq(audiokitJobs.id, jobId),
+				due(now, MIN_RETRY_DELAY_MS),
+				lt(audiokitJobs.attempts, MAX_ATTEMPTS)
+			)
+		)
+		.returning({ attempts: audiokitJobs.attempts });
+	if (!claim) return { status: 'skipped' };
+	// A slow response must not overwrite a newer attempt or a terminal state.
+	const owned = and(
+		eq(audiokitJobs.id, jobId),
+		eq(audiokitJobs.status, 'queued'),
+		eq(audiokitJobs.attempts, claim.attempts),
+		// Unsent attempts can be returned. Their claim timestamps are never reused.
+		eq(audiokitJobs.lastAttemptAt, now)
+	);
+
 	const [job] = await db
 		.select({
 			id: audiokitJobs.id,
@@ -251,29 +300,40 @@ export async function submitQueuedJob(
 			operation: audiokitJobs.operation,
 			params: audiokitJobs.params,
 			status: audiokitJobs.status,
-			attempts: audiokitJobs.attempts,
 			masterKey: masters.objectKey,
 			masterSha256: masters.sha256,
 			masterFileName: masters.fileName
 		})
 		.from(audiokitJobs)
-		.innerJoin(masters, eq(audiokitJobs.masterId, masters.id))
-		.where(eq(audiokitJobs.id, jobId))
-		.for('update');
+		.innerJoin(
+			masters,
+			and(
+				eq(audiokitJobs.masterId, masters.id),
+				eq(audiokitJobs.orgId, masters.orgId),
+				eq(audiokitJobs.recordingId, masters.recordingId)
+			)
+		)
+		.where(owned);
 
 	if (!job) throw new Error(`Job ${jobId} not found`);
 	if (job.status !== 'queued') throw new Error(`Job ${jobId} is ${job.status}, not queued`);
 	if (!job.masterSha256) throw new Error(`Master ${job.masterId} has no sha256`);
 
 	// The org comes from the job row, which was written from the signed-in member's membership; it
-	// is never read from a request. A retry stays under the client the job was first tried with
-	// (AudioKit's idempotency is per client), unless that client is gone.
-	const stamped = job.clientId ? await providers.forClient(job.clientId) : null;
-	const { provider: audiokit, clientId } = stamped
-		? { provider: stamped, clientId: job.clientId }
+	// is never read from a request.
+	// AudioKit idempotency is per client. Never retry a stamped job under a different key.
+	const { provider: audiokit, clientId } = job.clientId
+		? { provider: await providers.forClient(job.orgId, job.clientId), clientId: job.clientId }
 		: await providers.forSubmission(job.orgId);
+	if (!audiokit) throw new Error('AudioKit client unavailable for this job.');
 	if (clientId !== job.clientId) {
-		await db.update(audiokitJobs).set({ clientId }).where(eq(audiokitJobs.id, job.id));
+		// Keep the stamp durable even when the provider response is lost.
+		const [stamped] = await db
+			.update(audiokitJobs)
+			.set({ clientId })
+			.where(and(owned, eq(audiokitJobs.orgId, job.orgId), isNull(audiokitJobs.clientId)))
+			.returning({ id: audiokitJobs.id });
+		if (!stamped) throw new Error('AudioKit job already claimed.');
 	}
 	const webhookUrl = webhookUrlFor(webhookBase, clientId);
 
@@ -284,30 +344,46 @@ export async function submitQueuedJob(
 	const inputUrl = await storage.presignGet(job.masterKey, 3600);
 
 	// Issue presigned PUT URLs for outputs (if any)
-	const outputsMap: Record<string, { url: string }> = {};
+	// `presignPut` signs the create-once header into the URL, so storage refuses a PUT that lacks it.
+	// AudioKit's output target carries the headers its signature needs; send them (A-31).
+	const outputsMap: Record<string, { url: string; headers: Record<string, string> }> = {};
 	for (const outputName of opDef.outputs) {
 		// Outputs go in R2 under orgs/{orgId}/recordings/{recordingId}/audiokit/{jobId}/{outputName}
 		const outputKey = `orgs/${job.orgId}/recordings/${job.recordingId}/audiokit/${job.id}/${outputName}`;
 		outputsMap[outputName] = {
-			url: await storage.presignPut(outputKey, 3600)
+			url: await storage.presignPut(outputKey, 3600),
+			headers: { ...CREATE_ONCE_HEADERS }
 		};
+	}
+
+	// A lock wait or signing may have spent the remaining budget. No POST was
+	// attempted, so return this attempt while retaining the stamp and backoff.
+	if (budget && !budget.canStart()) {
+		await db
+			.update(audiokitJobs)
+			.set({ attempts: claim.attempts - 1 })
+			.where(owned);
+		return { status: 'skipped' };
 	}
 
 	// Submit to AudioKit
 	let audiokitJob: Job;
 	try {
-		audiokitJob = await audiokit.submit({
-			job_id: job.id,
-			operation,
-			input: {
-				url: inputUrl,
-				sha256: job.masterSha256,
-				filename: job.masterFileName
+		audiokitJob = await audiokit.submit(
+			{
+				job_id: job.id,
+				operation,
+				input: {
+					url: inputUrl,
+					sha256: job.masterSha256,
+					filename: job.masterFileName
+				},
+				params: job.params as Record<string, unknown> | null | undefined,
+				outputs: Object.keys(outputsMap).length > 0 ? outputsMap : undefined,
+				webhook: { url: webhookUrl }
 			},
-			params: job.params as Record<string, unknown> | null | undefined,
-			outputs: Object.keys(outputsMap).length > 0 ? outputsMap : undefined,
-			webhook: { url: webhookUrl }
-		});
+			budget?.signal
+		);
 	} catch (err) {
 		const message =
 			err instanceof AudioProviderError && Object.hasOwn(PLAN_REFUSALS, err.code)
@@ -318,16 +394,16 @@ export async function submitQueuedJob(
 		const now = new Date();
 		// Machine write: the terminal status change and its audit row together (decision 0014).
 		await db.transaction(async (tx) => {
-			await tx
+			const [updated] = await tx
 				.update(audiokitJobs)
 				.set({
 					status: 'failed',
 					error: { code, message },
-					finishedAt: now,
-					attempts: job.attempts + 1,
-					lastAttemptAt: now
+					finishedAt: now
 				})
-				.where(eq(audiokitJobs.id, job.id));
+				.where(owned)
+				.returning({ id: audiokitJobs.id });
+			if (!updated) throw new Error('AudioKit attempt superseded');
 			await recordSystemAudit(tx, {
 				orgId: job.orgId,
 				entity: 'audiokit_job',
@@ -341,16 +417,16 @@ export async function submitQueuedJob(
 
 	// Store provider_job_id and mark as submitted, with an audit entry (decision 0014).
 	await db.transaction(async (tx) => {
-		await tx
+		const [updated] = await tx
 			.update(audiokitJobs)
 			.set({
 				providerJobId: audiokitJob.provider_job_id,
 				status: 'submitted',
-				submittedAt: new Date(),
-				attempts: job.attempts + 1,
-				lastAttemptAt: new Date()
+				submittedAt: new Date()
 			})
-			.where(eq(audiokitJobs.id, job.id));
+			.where(owned)
+			.returning({ id: audiokitJobs.id });
+		if (!updated) throw new Error('AudioKit attempt superseded');
 		await recordSystemAudit(tx, {
 			orgId: job.orgId,
 			entity: 'audiokit_job',
@@ -362,14 +438,8 @@ export async function submitQueuedJob(
 	return { status: 'submitted' };
 }
 
-/**
- * Where AudioKit posts a job's webhook: a per-client URL for a label's own client, so the secret is
- * picked by the URL before the body is parsed; the original URL for the deployment-wide fallback.
- */
-export function webhookUrlFor(base: string, clientId: string | null) {
-	const url = new URL('/api/audiokit/webhook', base);
-	if (clientId) url.pathname += `/${clientId}`;
-	return url.toString();
+export function webhookUrlFor(base: string, clientId: string) {
+	return new URL('/api/audiokit/webhook/' + clientId, base).toString();
 }
 
 /**
@@ -430,7 +500,7 @@ export async function reconcileJobs(
 		try {
 			// Poll with the key of the client the job was submitted under. A revoked client's key is
 			// gone (and would answer 401), so its jobs are left alone rather than retried in a loop.
-			const audiokit = await providers.forClient(job.clientId);
+			const audiokit = await providers.forClient(job.orgId, job.clientId);
 			if (!audiokit) continue;
 			checked++;
 			// Poll AudioKit for the current job status
@@ -478,9 +548,9 @@ export async function reconcileJobs(
 
 				updated++;
 			}
-		} catch (err) {
+		} catch {
 			// Log but don't fail the reconciliation for a single job
-			console.error(`Failed to reconcile job ${job.id}:`, err);
+			console.error(`Failed to reconcile job ${job.id}`);
 		}
 	}
 

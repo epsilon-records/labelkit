@@ -136,6 +136,7 @@
 				<input type="hidden" name="sha256" value={form.sha256} />
 				<input type="hidden" name="orgId" value={form.orgId} />
 				{#if form.format === 'ern'}
+					<input type="hidden" name="fingerprint" value={form.fingerprint} />
 					<label for="confirm-file">Select the same file to confirm</label>
 					<Input id="confirm-file" type="file" name="file" accept=".xml,.zip" required />
 				{:else}

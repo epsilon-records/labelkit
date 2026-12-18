@@ -41,7 +41,8 @@ vi.mock('#lib/server/db/client.js', () => ({
 	db: vi.fn(() => {
 		throw new Error('owner DB forbidden');
 	}),
-	metricsRunner: spies.runner
+	metricsRunner: spies.runner,
+	hitRateLimit: vi.fn()
 }));
 import { handle, handleError } from './hooks.server';
 function event(path: string, authorization?: string) {

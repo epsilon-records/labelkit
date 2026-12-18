@@ -1,0 +1,111 @@
+# Publishes a LabelKit desktop release that installed apps update to (decision 0069).
+#
+# To release: set the same version in desktop/src-tauri/tauri.conf.json, desktop/Cargo.toml and
+# desktop/package.json, merge, then push a tag `desktop-v<version>` on main. The tag must match.
+#
+# Only desktop releases are published in this repo: installed apps read the latest release.
+#
+# Secrets, set by Nate (agents never handle them):
+#   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD  update signing (required)
+#   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY   code signing (optional
+#   until the Apple developer account exists; without them the app is ad-hoc signed)
+#   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID   notarization (with the signing secrets)
+name: Desktop release
+
+on:
+  push:
+    tags: ['desktop-v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: pnpm install --frozen-lockfile
+
+      - name: The tag matches the app's version
+        id: version
+        working-directory: desktop
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          test "$TAG" = "desktop-v$version" || { echo "::error::Tag $TAG does not match version $version"; exit 1; }
+          grep -q "^version = \"$version\"" Cargo.toml || { echo "::error::desktop/Cargo.toml is not $version"; exit 1; }
+          test "$(node -p "require('./package.json').version")" = "$version" || { echo "::error::desktop/package.json is not $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Update signing is set up
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: test -n "$KEY" || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set; installed apps couldn't verify this release"; exit 1; }
+
+      - name: Build, sign and notarize (Apple silicon)
+        working-directory: desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            overrides=$(node -e 'console.log(JSON.stringify({bundle:{createUpdaterArtifacts:true,macOS:{signingIdentity:process.env.APPLE_SIGNING_IDENTITY}}}))')
+          else
+            echo "::warning::No Apple signing secrets yet: this release is ad-hoc signed, and macOS will warn when it's installed"
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            overrides='{"bundle":{"createUpdaterArtifacts":true}}'
+          fi
+          pnpm tauri build --bundles app,dmg --config "$overrides" -- --locked
+
+      - name: Write the update manifest
+        working-directory: desktop/target/release/bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mv macos/LabelKit.app.tar.gz macos/LabelKit-mac-apple-silicon.app.tar.gz
+          mv macos/LabelKit.app.tar.gz.sig macos/LabelKit-mac-apple-silicon.app.tar.gz.sig
+          node -e '
+            const fs = require("fs");
+            const sig = fs.readFileSync("macos/LabelKit-mac-apple-silicon.app.tar.gz.sig", "utf8").trim();
+            const url = `https://github.com/${process.env.REPO}/releases/download/${process.env.TAG}/LabelKit-mac-apple-silicon.app.tar.gz`;
+            fs.writeFileSync("latest.json", JSON.stringify({
+              version: process.env.VERSION,
+              pub_date: new Date().toISOString(),
+              platforms: { "darwin-aarch64": { signature: sig, url } }
+            }, null, 2));
+          '
+          cat latest.json
+
+      - name: Publish the release
+        working-directory: desktop/target/release/bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "LabelKit $VERSION" \
+            --notes "LabelKit for Mac $VERSION. Installed apps update to it on their own." \
+            dmg/*.dmg macos/LabelKit-mac-apple-silicon.app.tar.gz macos/LabelKit-mac-apple-silicon.app.tar.gz.sig latest.json

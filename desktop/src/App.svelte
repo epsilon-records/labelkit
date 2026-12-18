@@ -4,6 +4,7 @@
 	import { onMount, tick } from 'svelte';
 	import ReleaseView from './lib/ReleaseView.svelte';
 	import RoyaltiesView from './lib/RoyaltiesView.svelte';
+	import PromoteView from './lib/PromoteView.svelte';
 	import {
 		api,
 		euDate,
@@ -13,6 +14,17 @@
 		type ReleaseDetail,
 		type ReleaseSummary
 	} from './lib/api';
+
+	type Props = { account: string | null; offline: boolean; onsignout: () => Promise<void> };
+	let { account, offline, onsignout }: Props = $props();
+
+	async function signOut() {
+		try {
+			await onsignout();
+		} catch (e) {
+			toast(`Couldn't sign out: ${e}. Try again.`);
+		}
+	}
 
 	let info = $state<Info | null>(null);
 	let query = $state('');
@@ -25,7 +37,7 @@
 	let theme = $state(localStorage.getItem('theme') ?? 'light');
 	let searchEl = $state<HTMLInputElement>();
 	let listEl = $state<HTMLElement>();
-	let mode = $state<'catalogue' | 'royalties'>('catalogue');
+	let mode = $state<'catalogue' | 'royalties' | 'promote'>('catalogue');
 
 	$effect(() => {
 		if (theme === 'light') document.documentElement.removeAttribute('data-theme');
@@ -264,6 +276,9 @@
 		} else if (mod && event.key === '2') {
 			event.preventDefault();
 			mode = 'royalties';
+		} else if (mod && event.key === '3') {
+			event.preventDefault();
+			mode = 'promote';
 		} else if (mod && event.key.toLowerCase() === 'l') {
 			event.preventDefault();
 			listEl?.focus();
@@ -275,12 +290,14 @@
 
 	onMount(() => {
 		let unlisten: (() => void) | undefined;
+		// Signing out can unmount the app before the listener is registered; drop it then too.
+		let disposed = false;
 		(async () => {
 			try {
 				info = await api.info();
 				await loadList();
 				await loadDetail();
-				unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+				const stop = await getCurrentWebview().onDragDropEvent((event) => {
 					const p = event.payload;
 					if (p.type === 'enter' || p.type === 'over') dragging = true;
 					else if (p.type === 'leave') dragging = false;
@@ -289,11 +306,16 @@
 						dropped(p.paths);
 					}
 				});
+				if (disposed) stop();
+				else unlisten = stop;
 			} catch (e) {
 				toast(String(e));
 			}
 		})();
-		return () => unlisten?.();
+		return () => {
+			disposed = true;
+			unlisten?.();
+		};
 	});
 </script>
 
@@ -321,6 +343,15 @@
 			>
 				Royalties <kbd>⌘2</kbd>
 			</button>
+			<button
+				type="button"
+				role="tab"
+				aria-selected={mode === 'promote'}
+				class:on={mode === 'promote'}
+				onclick={() => (mode = 'promote')}
+			>
+				Promote <kbd>⌘3</kbd>
+			</button>
 		</div>
 		<input
 			class="search"
@@ -346,11 +377,25 @@
 			<option value="dark">Dark</option>
 			<option value="system">System</option>
 		</select>
+		<div class="account">
+			{#if offline}<span
+					class="offline"
+					title="Signed in on this computer; LabelKit reconnects to your account when you're back online"
+				>
+					Offline
+				</span>{/if}
+			<span class="who" title={account ?? ''}>{account}</span>
+			<button class="btn small" type="button" onclick={signOut}>Sign out</button>
+		</div>
 	</header>
 
 	{#if mode === 'royalties'}
 		<main class="full">
 			<RoyaltiesView onerror={(m) => toast(m)} onok={(m) => toast(m, 'ok')} />
+		</main>
+	{:else if mode === 'promote'}
+		<main class="full">
+			<PromoteView onerror={(m) => toast(m)} onok={(m) => toast(m, 'ok')} />
 		</main>
 	{:else}
 		<nav class="list" aria-label="Releases">
@@ -623,9 +668,11 @@
 	}
 	.search {
 		flex: 1;
+		min-width: 6rem;
 	}
 	.modes {
 		display: flex;
+		flex-shrink: 0;
 		border: var(--border-width) solid var(--line);
 		border-radius: var(--radius-sm);
 		overflow: hidden;
@@ -638,10 +685,35 @@
 		border: 0;
 		padding: 4px var(--space-3);
 		cursor: pointer;
+		white-space: nowrap;
 	}
 	.modes button.on {
 		background: var(--accent);
 		color: var(--on-accent);
+	}
+	.account {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-size: var(--step--1);
+		min-width: 0;
+		flex-shrink: 1;
+	}
+	.account .who {
+		max-width: 180px;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.account .btn {
+		flex-shrink: 0;
+	}
+	.account .offline {
+		border: var(--border-width) solid var(--line);
+		border-radius: var(--radius-sm);
+		padding: 0 var(--space-1);
+		font-weight: var(--weight-heading);
 	}
 	main.full {
 		grid-column: 1 / -1;
