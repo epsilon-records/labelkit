@@ -33,5 +33,6 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 	if (!job) error(404, 'No preview available.');
 
 	const key = `orgs/${m.orgId}/recordings/${params.id}/audiokit/${job.id}/audio`;
-	throw redirect(302, await storage.presignGet(key, 900));
+	// The signer builds the destination from the configured R2 account.
+	redirect(302, await storage.presignGet(key, 900), { external: true });
 };

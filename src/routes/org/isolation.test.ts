@@ -1,12 +1,13 @@
 import { and, eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { getRecording } from '#lib/server/catalog.js';
-import { masters, memberships, orgs, recordings } from '#lib/server/db/schema.js';
+import { audiokitJobs, masters, memberships, orgs, recordings } from '#lib/server/db/schema.js';
 import { scopedTo } from '#lib/server/db/scoped.js';
 import { uuidv7 } from '#lib/server/db/uuidv7.js';
 import { listMasters, masterKey } from '#lib/server/masters.js';
 import { type Membership, pickMembership } from '#lib/server/org.js';
 import { createTestDb } from '#lib/server/test-db.js';
+import { GET as preview } from '../recordings/[id]/analysis/audio/+server';
 import { POST } from './+server';
 import { GET } from './export/masters/[masterId]/+server';
 
@@ -75,7 +76,21 @@ it('isolates recordings and signed exports across switches, pinned sessions and 
 			completedAt: new Date(),
 			sha256: 'a'.repeat(64)
 		});
-		return { orgId, recording, id, objectKey };
+		const jobId = uuidv7();
+		await db.insert(audiokitJobs).values({
+			id: jobId,
+			orgId,
+			recordingId: recording.id,
+			masterId: id,
+			operation: 'preview',
+			status: 'succeeded',
+			requestedBy: userId,
+			providerJobId: uuidv7(),
+			submittedAt: new Date(),
+			finishedAt: new Date(),
+			result: {}
+		});
+		return { orgId, recording, id, objectKey, jobId };
 	}
 	const a = await seed('label-a');
 	const b = await seed('label-b');
@@ -92,6 +107,10 @@ it('isolates recordings and signed exports across switches, pinned sessions and 
 	const download = (membership: Membership | null, masterId: string) =>
 		GET({ locals: { membership, db: run }, params: { masterId } } as never);
 
+	const play = (membership: Membership | null, id: string) =>
+		preview({ locals: { membership, db: run }, params: { id } } as never);
+	const signedRedirect = { status: 302, location: 'https://storage.example.test/signed' };
+
 	// Standard sessions can see both labels under RLS. The selected label must still constrain each read.
 	for (const [active, other] of [
 		[a, b],
@@ -106,9 +125,15 @@ it('isolates recordings and signed exports across switches, pinned sessions and 
 		expect(await run((tx) => listMasters(tx, active.orgId, other.recording.id))).toEqual([]);
 		presignGet.mockClear();
 		await expect(download(selected, other.id)).rejects.toMatchObject({ status: 404 });
+		await expect(play(selected, other.recording.id)).rejects.toMatchObject({ status: 404 });
 		expect(presignGet).not.toHaveBeenCalled();
-		await expect(download(selected, active.id)).rejects.toMatchObject({ status: 302 });
+		await expect(download(selected, active.id)).rejects.toMatchObject(signedRedirect);
 		expect(presignGet).toHaveBeenCalledWith(active.objectKey, 900);
+		await expect(play(selected, active.recording.id)).rejects.toMatchObject(signedRedirect);
+		expect(presignGet).toHaveBeenCalledWith(
+			`orgs/${active.orgId}/recordings/${active.recording.id}/audiokit/${active.jobId}/audio`,
+			900
+		);
 	}
 
 	// No application filters here. RLS alone must hide the other label.
