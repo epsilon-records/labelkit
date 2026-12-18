@@ -2,6 +2,66 @@ import { describe, expect, it, vi } from 'vitest';
 import { AudioKitClient } from './client';
 import { AudioProviderError } from './provider';
 
+it.each(['headers', 'body'])(
+	'aborts a stalled submission during %s without replaying it',
+	async (stage) => {
+		const controller = new AbortController();
+		const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+		try {
+			const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+				const signal = init!.signal!;
+				const stalled = <T>() =>
+					new Promise<T>((_, reject) => {
+						signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+						controller.abort(new DOMException('Timed out', 'TimeoutError'));
+					});
+				if (stage === 'headers') return stalled<Response>();
+				const response = new Response();
+				response.text = () => stalled<string>();
+				return response;
+			});
+			const client = new AudioKitClient(
+				'https://api.example',
+				'test-key',
+				'test-secret',
+				fetchImpl
+			);
+			const pending = client.submit({
+				job_id: 'test-job',
+				operation: 'probe',
+				input: { url: 'https://input.example/audio.wav', sha256: 'a'.repeat(64) }
+			});
+			expect(timeout).toHaveBeenCalledWith(20_000);
+			expect(fetchImpl.mock.calls[0][1]?.signal).toBe(controller.signal);
+			await expect(pending).rejects.toMatchObject({ name: 'TimeoutError' });
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+		} finally {
+			timeout.mockRestore();
+		}
+	}
+);
+
+it('honours the earlier batch cancellation without retrying', async () => {
+	const batch = new AbortController();
+	const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+		batch.abort();
+		init?.signal?.throwIfAborted();
+		return Response.json({});
+	});
+	const client = new AudioKitClient('https://api.example', 'test-key', 'test-secret', fetchImpl);
+	await expect(
+		client.submit(
+			{
+				job_id: 'test-job',
+				operation: 'probe',
+				input: { url: 'https://input.example/audio.wav', sha256: 'a'.repeat(64) }
+			},
+			batch.signal
+		)
+	).rejects.toMatchObject({ name: 'AbortError' });
+	expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
 function limitedClient(retryAfter?: string, status = 429) {
 	const fetchImpl = vi
 		.fn<typeof fetch>()

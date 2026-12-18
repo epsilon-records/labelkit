@@ -4,6 +4,7 @@ import { providerResolver } from '#lib/server/audiokit-clients.js';
 import { audiokitClientEnv } from '#lib/server/audiokit-env.js';
 import {
 	dueQueuedJobs,
+	submissionBudget,
 	submitQueuedJob,
 	MAX_ATTEMPTS,
 	MIN_RETRY_DELAY_MS
@@ -31,6 +32,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		throw error(401, 'Unauthorized');
 	}
 
+	const budget = submissionBudget(request);
 	const storage = masterStorage();
 	if (!storage) {
 		throw error(503, 'Storage not configured');
@@ -49,6 +51,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const results = [];
 	for (const job of queuedJobs) {
+		if (!budget.canStart()) break;
 		// Skip if too many attempts
 		if (job.attempts >= MAX_ATTEMPTS) {
 			// Machine write: audit the terminal status change in the same transaction (0014).
@@ -82,7 +85,15 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 
 		try {
-			const outcome = await submitQueuedJob(db, storage, providers, job.id, request.url);
+			const outcome = await submitQueuedJob(
+				db,
+				storage,
+				providers,
+				job.id,
+				request.url,
+				new Date(),
+				budget
+			);
 
 			results.push(
 				outcome.status !== 'failed'
