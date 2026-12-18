@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Database } from '#lib/server/audit.js';
-import { apiKeys, orgs } from '#lib/server/db/schema.js';
+import { apiKeys, memberships, orgs } from '#lib/server/db/schema.js';
 import type { Scope } from '#lib/server/rbac.js';
 
 /**
@@ -153,6 +153,14 @@ export async function resolveApiKey(
 		})
 		.from(apiKeys)
 		.innerJoin(orgs, eq(orgs.id, apiKeys.orgId))
+		.innerJoin(
+			memberships,
+			and(
+				eq(memberships.orgId, apiKeys.orgId),
+				eq(memberships.userId, apiKeys.actorId),
+				eq(memberships.role, 'agent')
+			)
+		)
 		.where(
 			and(eq(apiKeys.keySha256, sha256(key)), isNull(apiKeys.revokedAt), isNull(orgs.closedAt))
 		);

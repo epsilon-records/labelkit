@@ -42,7 +42,8 @@ export function v1<E extends { locals: App.Locals }>(
 		try {
 			const key = event.locals.apiKey;
 			const m = event.locals.membership;
-			if (!key || !m) throw new ApiError(401, 'unauthorized', 'Missing or invalid API key.');
+			if (!key || m?.role !== 'agent')
+				throw new ApiError(401, 'unauthorized', 'Missing or invalid API key.');
 			if (!key.scopes.includes(scope)) {
 				throw new ApiError(403, 'insufficient_scope', `This key lacks the ${scope} scope.`);
 			}

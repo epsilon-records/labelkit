@@ -57,7 +57,7 @@ describe('/v1 reads (database)', () => {
 			locals: {
 				apiKey: { id: key.id, scopes: key.scopes },
 				membership: { orgId: key.orgId, orgName: key.orgName, role: 'agent' },
-				db: scopedTo(db, key.actorId)
+				db: scopedTo(db, key.actorId, { pinOrgId: key.orgId })
 			}
 		} as never)) as Response;
 		return { status: response.status, body: await response.json() };

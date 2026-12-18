@@ -396,7 +396,7 @@ const apiHandle: Handle = async ({ event, resolve }) => {
 	event.locals.membership = { orgId: resolved.orgId, orgName: resolved.orgName, role: 'agent' };
 	event.locals.memberships = [event.locals.membership];
 	event.locals.apiKey = { id: resolved.id, actorId: resolved.actorId, scopes: resolved.scopes };
-	event.locals.db = scopedTo(db(), resolved.actorId);
+	event.locals.db = scopedTo(db(), resolved.actorId, { pinOrgId: resolved.orgId });
 	const response = await resolve(event);
 	for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(name, value);
 	return response;

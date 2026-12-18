@@ -67,7 +67,7 @@ function call(
 		locals: {
 			apiKey: { id: key.id, actorId: key.actorId, scopes: key.scopes },
 			membership: { orgId: key.orgId, orgName: 'Test', role: 'agent' },
-			db: scopedTo(db, key.actorId)
+			db: scopedTo(db, key.actorId, { pinOrgId: key.orgId })
 		} as App.Locals
 	});
 }

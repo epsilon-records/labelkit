@@ -314,6 +314,7 @@ describe('rights and contracts', () => {
 
 			await as(rightsAdmin, (tx) => revokeConsent(tx, ctx(rightsAdmin), c.id));
 			expect((await as(owner, (tx) => authorize(tx, orgId, neonSun, 'voice'))).allowed).toBe(false);
+			expect((await as(agent, (tx) => authorize(tx, orgId, neonSun, 'voice'))).allowed).toBe(false);
 		});
 
 		it('expired and future consents do not count', async () => {

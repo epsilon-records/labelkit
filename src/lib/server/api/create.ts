@@ -172,7 +172,11 @@ export function createEndpoint(operation: Operation) {
 						event.request.headers.get('idempotency-key'),
 						body,
 						async () => {
-							const ctx = { orgId, actor: { id: actorId, kind: 'agent' as const } };
+							const ctx = {
+								orgId,
+								apiKey: event.locals.apiKey,
+								actor: { id: actorId, kind: 'agent' as const }
+							};
 							const result =
 								operation === 'release'
 									? await createRelease(tx, ctx, fields)

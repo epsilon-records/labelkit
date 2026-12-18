@@ -35,6 +35,11 @@ export class EditError extends Error {
 	}
 }
 
+export function assertNonAgent(ctx: EditCtx) {
+	if (ctx.actor.kind === 'agent')
+		throw new EditError({ form: 'Agents cannot perform this action.' });
+}
+
 const optionalText = z
 	.string()
 	.trim()
@@ -102,6 +107,7 @@ export async function updateRelease(
 	input: Record<string, unknown>,
 	expectedUpdatedAt: string | null
 ) {
+	assertNonAgent(ctx);
 	const parsed = ReleaseForm.safeParse(input);
 	if (!parsed.success) throw new EditError(issuesToFields(parsed.error));
 	const next = parsed.data;
@@ -178,6 +184,7 @@ export async function updateRecording(
 	input: Record<string, unknown>,
 	expectedUpdatedAt: string | null
 ) {
+	assertNonAgent(ctx);
 	const parsed = RecordingForm.safeParse(input);
 	if (!parsed.success) throw new EditError(issuesToFields(parsed.error));
 	const ai = parseAiUse(input);
@@ -240,6 +247,7 @@ export async function addCredit(
 	target: { recordingId: string } | { releaseId: string },
 	input: Record<string, unknown>
 ) {
+	assertNonAgent(ctx);
 	const parsed = CreditForm.safeParse(input);
 	if (!parsed.success) throw new EditError(issuesToFields(parsed.error));
 	const { name, role } = parsed.data;
@@ -326,6 +334,7 @@ async function loadCredit(
 }
 
 export async function approveCredit(db: Database, ctx: EditCtx, id: string) {
+	assertNonAgent(ctx);
 	return withAudit(db, ctx, async (tx, audit) => {
 		const credit = await loadCredit(tx, ctx, id);
 		if (credit.approvedAt) throw new EditError({ form: 'Credit is already approved' });
@@ -345,6 +354,7 @@ export async function approveCredit(db: Database, ctx: EditCtx, id: string) {
 }
 
 export async function removeCredit(db: Database, ctx: EditCtx, id: string) {
+	assertNonAgent(ctx);
 	return withAudit(db, ctx, async (tx, audit) => {
 		const credit = await loadCredit(tx, ctx, id);
 		if (credit.releaseId && credit.role === 'main') {
@@ -382,6 +392,7 @@ export async function renameParty(
 	id: string,
 	input: Record<string, unknown>
 ) {
+	assertNonAgent(ctx);
 	const parsed = ArtistForm.safeParse(input);
 	if (!parsed.success) throw new EditError(issuesToFields(parsed.error));
 	const displayName = parsed.data.displayName.replace(/\s+/g, ' ');

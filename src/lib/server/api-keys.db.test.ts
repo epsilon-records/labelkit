@@ -1,10 +1,10 @@
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createApiKey, listApiKeys, resolveApiKey, revokeApiKey } from './api-keys';
 import { listMembers } from './members';
 import { closeOrg, reopenOrg } from './purge';
 import { labels, memberships, orgs } from './db/schema';
-import { asUser } from './db/scoped';
+import { asUser, scopedTo } from './db/scoped';
 import { createTestDb } from './test-db';
 
 const ownerA = '00000000-0000-7000-8000-0000000000f1';
@@ -44,6 +44,20 @@ describe('API keys (database)', () => {
 		expect(members.map((m) => m.role)).not.toContain('agent');
 	});
 
+	it('pins even a multi-label actor and rejects a key whose original agent role changed', async () => {
+		const { key } = await asUser(db, ownerA, (tx) =>
+			createApiKey(tx, orgA, { name: 'Pinned', scopes: ['catalog:read'] })
+		);
+		const actorId = (await resolveApiKey(db, key))!.actorId;
+		await db.insert(memberships).values({ orgId: orgB, userId: actorId, role: 'catalog_manager' });
+		const seen = await scopedTo(db, actorId, { pinOrgId: orgA })((tx) => tx.select().from(labels));
+		expect(seen.map((l) => l.name)).toEqual(['Imprint A']);
+		await db
+			.update(memberships)
+			.set({ role: 'catalog_manager' })
+			.where(and(eq(memberships.orgId, orgA), eq(memberships.userId, actorId)));
+		expect(await resolveApiKey(db, key)).toBeNull();
+	});
 	it('only owners create keys, and only for their own label', async () => {
 		await expect(
 			asUser(db, viewerA, (tx) => createApiKey(tx, orgA, { name: 'x', scopes: ['catalog:read'] }))
