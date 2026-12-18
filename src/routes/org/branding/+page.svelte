@@ -359,11 +359,10 @@
 		{/if}
 	</section>
 	<section class="stack" aria-labelledby="sender-title">
-		<h2 id="sender-title" class="h2">Sign-in email preview</h2>
+		<h2 id="sender-title" class="h2">Sign-in sender preview</h2>
 		<p class="soft">
-			See how a sender address would look. This checks the format only. It won’t save changes or
-			send email. Setup requires proof that your label controls the domain and verification by the
-			email provider.
+			This preview checks the address format only. It doesn’t verify the domain, activate a sender,
+			save changes or send email. Your current sender stays the same.
 		</p>
 		<form method="POST" action="?/previewSender" class="stack" use:enhance={submit}>
 			<input type="hidden" name="orgId" value={data.orgId} />

@@ -52,7 +52,9 @@ it('only previews for the current owner and ignores submitted proof and secrets'
 		const locals = { membership: { role, orgId: 'active' }, db };
 		return actions.previewSender({ request, locals } as never);
 	}
-	await expect(preview('viewer', 'active')).rejects.toMatchObject({ status: 403 });
+	for (const role of ['viewer', 'catalog_manager', 'rights_admin', 'agent']) {
+		await expect(preview(role, 'active')).rejects.toMatchObject({ status: 403 });
+	}
 	await expect(preview('owner', 'other')).resolves.toMatchObject({ status: 409 });
 	await expect(preview('owner', 'active', 'auth.labelkit.co')).resolves.toMatchObject({
 		status: 400
