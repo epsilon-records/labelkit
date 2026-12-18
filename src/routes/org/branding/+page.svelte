@@ -389,6 +389,96 @@
 			</div>
 		</form>
 	</section>
+	{#if data.senderSetup}
+		{@const setup = data.senderSetup}
+		<section class="stack wrap-anywhere" id="sender-setup" aria-labelledby="setup-title">
+			<h2 class="h2" id="setup-title">Sign-in sender setup</h2>
+			<p>
+				{setup.active
+					? 'Configured sender: no-reply@' + setup.active
+					: 'No custom sender configured.'} Email delivery also depends on whether branded sign-in email
+				is enabled for your label.
+			</p>
+			{#if form && 'setupError' in form}<p role="alert">{form.setupError}</p>{/if}
+			{#if setup.active && !setup.managed}
+				<p>Contact support to manage this sender.</p>
+			{:else}
+				<form class="stack" method="POST" action="?/changeSender">
+					<input type="hidden" name="orgId" value={data.orgId} />
+					<input type="hidden" name="revision" value={setup.revision ?? ''} />
+					{#if setup.pending}
+						<p>
+							Requested domain <strong>{setup.pending}</strong>. Your current sender stays in place
+							until verification succeeds.
+						</p>
+						{#if setup.expired || setup.phase === 'blocked'}
+							<p>This request has expired or cannot be completed. Cancel it and start again.</p>
+						{:else}
+							<p>Add this TXT record within 48 hours and keep it until setup finishes.</p>
+							<code>_labelkit-sender.{setup.pending}</code>
+							<code>labelkit-sender={setup.challenge}</code>
+							{#if setup.records.length}
+								<p>
+									Add these provider records for {setup.pending}. Check whether your DNS host adds
+									the zone name automatically.
+								</p>
+								{#each setup.records as record (record)}
+									<p>
+										<strong>{record.type}</strong>
+										{record.name}
+										{record.priority === undefined ? '' : 'priority ' + record.priority}<br /><code>
+											{record.value}
+										</code>
+									</p>
+								{/each}
+							{/if}
+							{#if setup.phase === 'queued'}
+								<p role="status">Verification queued. Reload to see progress.</p>
+							{:else}
+								{#if setup.phase === 'retry'}<p role="alert">
+										Verification did not finish. Check your DNS records and retry.
+									</p>{/if}
+								<p>
+									Once both checks pass, LabelKit activates this sender and retires your previous
+									sending key.
+								</p>
+								<div>
+									<Button type="submit" name="operation" value="check">Verify and activate</Button>
+								</div>
+							{/if}
+						{/if}
+						<div><Button type="submit" name="operation" value="cancel">Cancel request</Button></div>
+					{:else}
+						<Field.Field class="max-w-[480px]">
+							<Field.Label for="setup-domain">Domain to verify</Field.Label>
+							<Input
+								id="setup-domain"
+								name="senderDomain"
+								maxlength={253}
+								value={setup.active ?? ''}
+								placeholder="auth.yourlabel.com"
+							/>
+						</Field.Field>
+						{#if setup.active}<p>
+								Verify the same domain again to rotate its key, or enter a new domain to replace it.
+							</p>{/if}
+						<div><Button type="submit" name="operation" value="start">Start DNS setup</Button></div>
+					{/if}
+					{#if setup.managed}
+						<p>
+							Removing this sender cancels pending requests and immediately restores the default
+							branded sender. Key revocation runs separately.
+						</p>
+						<div>
+							<Button type="submit" name="operation" value="remove" variant="link">
+								Remove custom sender
+							</Button>
+						</div>
+					{/if}
+				</form>
+			{/if}
+		</section>
+	{/if}
 </div>
 
 <style>

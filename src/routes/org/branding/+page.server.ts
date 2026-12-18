@@ -1,3 +1,6 @@
+import { SENDER_SETUP_ENABLED } from '$app/env/private';
+import { sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { senderDomain } from '#lib/server/auth-email/sender-settings.js';
 import { clearBrandCache } from '#lib/server/branding.js';
@@ -37,12 +40,31 @@ import type { Actions, PageServerLoad } from './$types';
  * Branding for the label's owners: display name, accent colour, tab icon and the label's own
  * domain. The same settings for every label (knowledge labelkit 0034, 0036).
  */
+type SenderSettings = {
+	revision: string | null;
+	active: string | null;
+	managed: boolean;
+	pending: string | null;
+	challenge: string | null;
+	expired: boolean;
+	phase: 'idle' | 'proof' | 'queued' | 'dns' | 'retry' | 'blocked';
+	records: { name: string; type: string; value: string; priority?: number }[];
+};
+
 export const load: PageServerLoad = async ({ locals, url }) => {
 	const m = requireScope(locals, 'roles:manage');
 	const b = await locals.db((tx) => loadBranding(tx, m.orgId));
 	if (!b) error(404, 'Label not found.');
 	const pending = b.domainRequested && b.domainToken ? b.domainRequested : null;
 	return {
+		senderSetup: SENDER_SETUP_ENABLED
+			? await locals.db(async (tx) => {
+					const [row] = (await tx.execute(
+						sql`select app.sender_settings(${m.orgId}::uuid) as settings`
+					)) as { settings: SenderSettings | null }[];
+					return row.settings;
+				})
+			: null,
 		onboarding: !m.onboardedAt,
 		orgName: m.orgName,
 		orgId: m.orgId,
@@ -82,6 +104,37 @@ const domainFail = (e: unknown) => {
 };
 
 export const actions: Actions = {
+	changeSender: async ({ locals, request }) => {
+		const m = requireScope(locals, 'roles:manage');
+		if (!SENDER_SETUP_ENABLED) error(404);
+		const form = await request.formData();
+		if (form.get('orgId') !== m.orgId)
+			return fail(409, { setupError: 'The active label changed. Reload before continuing.' });
+		const op = form.get('operation');
+		const revision = form.get('revision');
+		if (
+			typeof op !== 'string' ||
+			!['start', 'check', 'cancel', 'remove'].includes(op) ||
+			(revision !== '' && !z.uuid().safeParse(revision).success)
+		)
+			return fail(400, { setupError: 'Reload the page and try again.' });
+		const input = form.get('senderDomain');
+		const domain = op === 'start' && typeof input === 'string' ? senderDomain(input) : null;
+		if (op === 'start' && !domain)
+			return fail(400, { setupError: 'Enter a sender domain such as auth.yourlabel.com.' });
+		const changed = await locals.db(async (tx) => {
+			const [row] = (await tx.execute(
+				sql`select app.change_sender(${m.orgId}::uuid,${revision || null}::uuid,${op},${domain}) as changed`
+			)) as { changed: boolean }[];
+			return row.changed;
+		});
+		if (!changed)
+			return fail(409, {
+				setupError:
+					'The request changed or expired, or another request just started. Wait 30 seconds and reload.'
+			});
+		redirect(303, '/org/branding#sender-setup');
+	},
 	previewSender: async ({ request, locals }) => {
 		const m = requireScope(locals, 'roles:manage');
 		const form = await request.formData();

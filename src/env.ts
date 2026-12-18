@@ -6,6 +6,10 @@ import { z } from 'zod';
  * Public ones come from `$app/env/public`, private ones from `$app/env/private`.
  */
 export const variables = defineEnvVars({
+	SENDER_SETUP_ENABLED: {
+		schema: (value) => value === 'true',
+		description: 'Expose owner sender setup only after the isolated worker is ready'
+	},
 	APP_METRICS_ENABLED: {
 		schema: z
 			.string()

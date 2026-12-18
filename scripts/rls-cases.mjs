@@ -1316,7 +1316,7 @@ RLS_CASES.push(
 			FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 			WHERE n.nspname = 'app' AND p.prokind = 'f' AND p.prosrc ILIKE '%memberships%'`,
 		expect:
-			'accept_org_invitation,authorize,complete_onboarding,create_api_key,create_org,end_label_access,has_role,is_member,is_member_of_org_as,keep_one_owner,purge_org,revoke_api_key'
+			'accept_org_invitation,authorize,change_sender,complete_onboarding,create_api_key,create_org,end_label_access,has_role,is_member,is_member_of_org_as,keep_one_owner,purge_org,revoke_api_key'
 	}
 );
 

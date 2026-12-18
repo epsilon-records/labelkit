@@ -407,6 +407,13 @@
       "when": 1797624931822,
       "tag": "0057_owner_integration_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797627771243,
+      "tag": "0058_managed_auth_senders",
+      "breakpoints": true
     }
   ]
 }

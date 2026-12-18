@@ -62,3 +62,29 @@ it('keeps the sender preview separate from portal provisioning', () => {
 	expect(new FormData(input.form!).get('orgId')).toBe('active');
 	expect(screen.getByText('Preview only · no-reply@auth.example.com')).toBeTruthy();
 });
+
+it('shows only DNS instructions and submits the current revision for activation', () => {
+	render(Branding, {
+		data: {
+			orgId: 'active',
+			domain: { retired: [] },
+			senderSetup: {
+				pending: 'auth.example.com',
+				phase: 'dns',
+				challenge: 'nonce',
+				revision: 'current',
+				records: [{ name: 'send', type: 'MX', priority: 10, value: 'mx.example.com' }]
+			}
+		},
+		form: null
+	} as unknown as PageProps);
+	expect(screen.getByText('labelkit-sender=nonce')).toBeTruthy();
+	expect(screen.getByText('mx.example.com')).toBeTruthy();
+	const submit = screen.getByRole('button', { name: 'Verify and activate' }) as HTMLButtonElement;
+	expect(submit.form?.getAttribute('action')).toBe('?/changeSender');
+	expect(Object.fromEntries(new FormData(submit.form!, submit))).toEqual({
+		operation: 'check',
+		orgId: 'active',
+		revision: 'current'
+	});
+});
