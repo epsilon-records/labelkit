@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { ApiErrorCode, Job, Operation } from './audio/contract';
 import { OPERATIONS, PARAMS_SCHEMAS } from './audio/contract';
@@ -187,35 +187,44 @@ export async function queueJobForLatestMaster(
 	return { jobId: id, status: 'queued' as const, operation };
 }
 
-/**
- * Queued jobs the worker should try now: never tried, or last tried at least `retryDelayMs` ago.
- * Fewest attempts first, so jobs that keep failing (a label with no AudioKit client,
- * EPSILON-135) cannot fill every batch ahead of jobs that can run.
- */
+export const MIN_RETRY_DELAY_MS = 60_000;
+export const MAX_ATTEMPTS = 5;
+
+function due(now: Date, retryDelayMs: number) {
+	return and(
+		eq(audiokitJobs.status, 'queued'),
+		or(
+			isNull(audiokitJobs.lastAttemptAt),
+			lte(audiokitJobs.lastAttemptAt, new Date(now.getTime() - retryDelayMs))
+		)
+	);
+}
+
+/** One due job per org before any org gets a second turn. Within each org prefer
+ * fresh work to retries. Spare slots stay available to a single busy org. */
 export function dueQueuedJobs(db: Database, now: Date, retryDelayMs: number, limit: number) {
-	const minRetryTime = new Date(now.getTime() - retryDelayMs);
 	return db
 		.select({ id: audiokitJobs.id, attempts: audiokitJobs.attempts, orgId: audiokitJobs.orgId })
 		.from(audiokitJobs)
-		.where(
-			and(
-				eq(audiokitJobs.status, 'queued'),
-				or(isNull(audiokitJobs.lastAttemptAt), lte(audiokitJobs.lastAttemptAt, minRetryTime))
-			)
+		.where(due(now, retryDelayMs))
+		.orderBy(
+			sql`row_number() over (partition by ${audiokitJobs.orgId}
+				order by ${audiokitJobs.attempts}, ${audiokitJobs.requestedAt}, ${audiokitJobs.id})`,
+			asc(audiokitJobs.requestedAt),
+			asc(audiokitJobs.id)
 		)
-		.orderBy(asc(audiokitJobs.attempts), asc(audiokitJobs.requestedAt))
 		.limit(limit);
 }
 
 /**
- * AudioKit's plan refusals (`402` from `POST /v1/jobs`), with the reason a label member sees on
- * the failed job. Nothing was queued, and the same request gets the same answer until the plan
- * changes, so the job fails at once instead of being retried. (`503 entitlement_unavailable`
- * is not here: the plan couldn't be checked, and a later try can succeed.) The two allowance
+ * AudioKit stores plan and fair-use refusals against the job ID. A replay gets
+ * the same refusal even after a reset. Transport throttling and unavailable
+ * entitlements can succeed later and stay retryable. The two allowance
  * codes are deprecated in AudioKit's contract and no longer returned; they stay mapped so an
  * older AudioKit deploy still fails the job cleanly.
  */
 export const PLAN_REFUSALS: Partial<Record<ApiErrorCode, string>> = {
+	fair_use_exceeded: 'AudioKit refused the job: an account or service fair-use limit was reached.',
 	job_allowance_exhausted:
 		'AudioKit refused the job: the plan’s job allowance for this billing period is used up.',
 	stem_allowance_exhausted:
@@ -225,7 +234,8 @@ export const PLAN_REFUSALS: Partial<Record<ApiErrorCode, string>> = {
 		'AudioKit refused the job: the AudioKit account’s prepaid credits don’t cover it.'
 };
 
-export type SubmitOutcome = { status: 'submitted' } | { status: 'failed'; code: ApiErrorCode };
+export type SubmitOutcome =
+	{ status: 'skipped' } | { status: 'submitted' } | { status: 'failed'; code: ApiErrorCode };
 
 /**
  * Submit a queued job to AudioKit. Called by the background worker. Issues presigned URLs
@@ -239,8 +249,30 @@ export async function submitQueuedJob(
 	storage: MasterStorage,
 	providers: Pick<ReturnType<typeof providerResolver>, 'forSubmission' | 'forClient'>,
 	jobId: string,
-	webhookBase: string
+	webhookBase: string,
+	now = new Date()
 ): Promise<SubmitOutcome> {
+	// Claim before resolving credentials or doing network I/O, including on stamped
+	// retries. Postgres rechecks the predicate after waiting for a competing update.
+	const [claim] = await db
+		.update(audiokitJobs)
+		.set({ attempts: sql`${audiokitJobs.attempts} + 1`, lastAttemptAt: now })
+		.where(
+			and(
+				eq(audiokitJobs.id, jobId),
+				due(now, MIN_RETRY_DELAY_MS),
+				lt(audiokitJobs.attempts, MAX_ATTEMPTS)
+			)
+		)
+		.returning({ attempts: audiokitJobs.attempts });
+	if (!claim) return { status: 'skipped' };
+	// A slow response must not overwrite a newer attempt or a terminal state.
+	const owned = and(
+		eq(audiokitJobs.id, jobId),
+		eq(audiokitJobs.status, 'queued'),
+		eq(audiokitJobs.attempts, claim.attempts)
+	);
+
 	const [job] = await db
 		.select({
 			id: audiokitJobs.id,
@@ -251,7 +283,6 @@ export async function submitQueuedJob(
 			operation: audiokitJobs.operation,
 			params: audiokitJobs.params,
 			status: audiokitJobs.status,
-			attempts: audiokitJobs.attempts,
 			masterKey: masters.objectKey,
 			masterSha256: masters.sha256,
 			masterFileName: masters.fileName
@@ -265,8 +296,7 @@ export async function submitQueuedJob(
 				eq(audiokitJobs.recordingId, masters.recordingId)
 			)
 		)
-		.where(eq(audiokitJobs.id, jobId))
-		.for('update');
+		.where(owned);
 
 	if (!job) throw new Error(`Job ${jobId} not found`);
 	if (job.status !== 'queued') throw new Error(`Job ${jobId} is ${job.status}, not queued`);
@@ -280,19 +310,11 @@ export async function submitQueuedJob(
 		: await providers.forSubmission(job.orgId);
 	if (!audiokit) throw new Error('AudioKit client unavailable for this job.');
 	if (clientId !== job.clientId) {
-		// The initial SELECT lock ends before this write. A concurrent worker may have stamped
-		// the job during a rotation. Only the winner can submit it.
+		// Keep the stamp durable even when the provider response is lost.
 		const [stamped] = await db
 			.update(audiokitJobs)
 			.set({ clientId })
-			.where(
-				and(
-					eq(audiokitJobs.id, job.id),
-					eq(audiokitJobs.orgId, job.orgId),
-					eq(audiokitJobs.status, 'queued'),
-					isNull(audiokitJobs.clientId)
-				)
-			)
+			.where(and(owned, eq(audiokitJobs.orgId, job.orgId), isNull(audiokitJobs.clientId)))
 			.returning({ id: audiokitJobs.id });
 		if (!stamped) throw new Error('AudioKit job already claimed.');
 	}
@@ -342,16 +364,16 @@ export async function submitQueuedJob(
 		const now = new Date();
 		// Machine write: the terminal status change and its audit row together (decision 0014).
 		await db.transaction(async (tx) => {
-			await tx
+			const [updated] = await tx
 				.update(audiokitJobs)
 				.set({
 					status: 'failed',
 					error: { code, message },
-					finishedAt: now,
-					attempts: job.attempts + 1,
-					lastAttemptAt: now
+					finishedAt: now
 				})
-				.where(eq(audiokitJobs.id, job.id));
+				.where(owned)
+				.returning({ id: audiokitJobs.id });
+			if (!updated) throw new Error('AudioKit attempt superseded');
 			await recordSystemAudit(tx, {
 				orgId: job.orgId,
 				entity: 'audiokit_job',
@@ -365,16 +387,16 @@ export async function submitQueuedJob(
 
 	// Store provider_job_id and mark as submitted, with an audit entry (decision 0014).
 	await db.transaction(async (tx) => {
-		await tx
+		const [updated] = await tx
 			.update(audiokitJobs)
 			.set({
 				providerJobId: audiokitJob.provider_job_id,
 				status: 'submitted',
-				submittedAt: new Date(),
-				attempts: job.attempts + 1,
-				lastAttemptAt: new Date()
+				submittedAt: new Date()
 			})
-			.where(eq(audiokitJobs.id, job.id));
+			.where(owned)
+			.returning({ id: audiokitJobs.id });
+		if (!updated) throw new Error('AudioKit attempt superseded');
 		await recordSystemAudit(tx, {
 			orgId: job.orgId,
 			entity: 'audiokit_job',
