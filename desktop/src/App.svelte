@@ -3,6 +3,8 @@
 	import { open, save } from '@tauri-apps/plugin-dialog';
 	import { onMount, tick } from 'svelte';
 	import ReleaseView from './lib/ReleaseView.svelte';
+	import Uploads from './lib/Uploads.svelte';
+	import { worker, list, type Transfer } from './lib/uploads';
 	import RoyaltiesView from './lib/RoyaltiesView.svelte';
 	import PromoteView from './lib/PromoteView.svelte';
 	import {
@@ -34,6 +36,13 @@
 	let selectedTrack = $state(0);
 	let toasts = $state<{ id: number; text: string; kind: 'error' | 'ok' }[]>([]);
 	let dragging = $state(false);
+	let transfers = $state<Transfer[]>([]);
+	onMount(() =>
+		worker(
+			(rows) => (transfers = rows),
+			(msg) => toast(msg)
+		)
+	);
 	let theme = $state(localStorage.getItem('theme') ?? 'light');
 	let searchEl = $state<HTMLInputElement>();
 	let listEl = $state<HTMLElement>();
@@ -230,7 +239,11 @@
 					// A file named after a track's ISRC goes to that track; otherwise the selected one.
 					const compact = name.toUpperCase().replace(/[-\s]/g, '');
 					const byIsrc = target.tracks.find((t) => compact.includes(t.recording.isrc));
-					const track = byIsrc ?? (files.length === 1 ? target.tracks[trackIndex] : undefined);
+					const track =
+						byIsrc ??
+						(files.filter((f) => /\.wave?$/i.test(f)).length === 1
+							? target.tracks[trackIndex]
+							: undefined);
 					if (!track) {
 						toast(`${name}: name the file with the track's ISRC, or drop masters one at a time.`);
 						continue;
@@ -456,6 +469,14 @@
 			{#if detail && info}
 				<!-- A new view per release, so nothing typed for one carries over to the next. -->
 				{#key detail.release.id}
+					<Uploads
+						{detail}
+						rows={transfers}
+						onerror={(msg) => toast(msg)}
+						refresh={async () => {
+							transfers = await list();
+						}}
+					/>
 					<ReleaseView
 						{detail}
 						{info}

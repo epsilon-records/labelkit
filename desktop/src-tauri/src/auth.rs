@@ -12,6 +12,9 @@ use crate::{CmdResult, err};
 
 pub(crate) const SUPABASE_URL: &str = "https://efalpthvvmvpaikuxymd.supabase.co";
 pub(crate) const PUBLISHABLE_KEY: &str = "sb_publishable_Kho0UjxPnJe5uDk128oMMA_JMewD0NE";
+// The uploader and Promote can refresh concurrently. Serialize rotation with
+// sign-out so an older response cannot restore a session after it was cleared.
+static SESSION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const KEYCHAIN_SERVICE: &str = "co.labelkit.desktop";
 const KEYCHAIN_ACCOUNT: &str = "session";
 
@@ -321,12 +324,13 @@ pub async fn current(store: &dyn Store, client: &Client) -> AuthState {
 
 /// The signed-in session with a token good for the next minute, for calls made as the user.
 pub(crate) async fn session() -> Result<Session, String> {
+    let _guard = SESSION_LOCK.lock().await;
     let state = current(&Keychain, &Client::default()).await;
     if !state.signed_in {
         return Err("Sign in to LabelKit again.".into());
     }
     if state.offline {
-        return Err("You're offline. Promote needs a connection to LabelKit's servers.".into());
+        return Err("You're offline. This needs a connection to LabelKit's servers.".into());
     }
     Keychain
         .load()
@@ -337,6 +341,7 @@ pub(crate) async fn session() -> Result<Session, String> {
 
 #[tauri::command]
 pub async fn auth_state() -> AuthState {
+    let _guard = SESSION_LOCK.lock().await;
     current(&Keychain, &Client::default()).await
 }
 
@@ -347,6 +352,7 @@ pub async fn auth_send_code(email: String) -> CmdResult<()> {
 
 #[tauri::command]
 pub async fn auth_verify(email: String, code: String) -> CmdResult<AuthState> {
+    let _guard = SESSION_LOCK.lock().await;
     let mut s = Client::default().verify(&email, &code).await?;
     if s.email.is_empty() {
         s.email = email.trim().to_lowercase();
@@ -361,6 +367,7 @@ pub async fn auth_verify(email: String, code: String) -> CmdResult<AuthState> {
 
 #[tauri::command]
 pub async fn auth_sign_out() -> CmdResult<()> {
+    let _guard = SESSION_LOCK.lock().await;
     if let Some(s) = Keychain.load() {
         // Best effort: end the session on the server too; signing out works offline.
         let _ = reqwest::Client::new()

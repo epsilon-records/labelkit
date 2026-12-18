@@ -126,7 +126,10 @@ export async function startMasterUpload(
 			.select({ open: count() })
 			.from(masters)
 			.where(and(eq(masters.orgId, ctx.orgId), eq(masters.status, 'pending')));
-		if (open >= REQUEST_LIMITS.open_uploads_per_label) {
+		const [desktop] = (await tx.execute(
+			sql`select count(*)::int as pending from app.desktop_uploads where org_id = ${ctx.orgId}::uuid and status in ('pending','verifying')`
+		)) as { pending: number }[];
+		if (open + desktop.pending >= REQUEST_LIMITS.open_uploads_per_label) {
 			throw new MasterError(
 				429,
 				'This label has too many open uploads. Try again after finishing or cancelling one.'
