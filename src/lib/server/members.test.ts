@@ -1,11 +1,13 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { actions } from '../../routes/members/+page.server';
+import * as auth from './auth-admin';
+import * as plansEnv from './plans-env';
 import type { Database } from './audit';
 import { EditError } from './catalog-edit';
 import { auditLog, memberships, orgs } from './db/schema';
-import { asUser } from './db/scoped';
+import { asUser, scopedTo } from './db/scoped';
 import { addMember, canManageMembers, changeRole, listMembers, removeMember } from './members';
-import { LIMIT_MESSAGES } from './plans';
 import { createTestDb } from './test-db';
 
 // Invented labels and people. ownerA owns A; viewerA is a viewer there. ownerB owns B.
@@ -105,27 +107,84 @@ describe('member management (EPSILON-87)', () => {
 	}
 
 	describe('coordinated concurrent changes', () => {
-		it('awards the last seat once and leaves the other label independent', async () => {
-			const invite = (tx: Database, orgId: string, owner: string, userId: string) =>
-				asUser(tx, owner, (scoped) =>
-					addMember(
-						scoped,
-						{ orgId, actor: actor(owner) },
-						{ userId, role: 'viewer', emailed: false, seatLimit: 3 }
-					)
-				);
+		afterEach(() => {
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+		});
+
+		it('sends only the winning final-seat invitation, including after retries', async () => {
+			vi.spyOn(plansEnv, 'plansConfig').mockReturnValue({
+				enabled: true,
+				billingUrl: 'https://billing.example',
+				adminToken: 'test',
+				exemptOrgIds: []
+			});
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (url: string) =>
+					Response.json({
+						label_plan: {
+							erms_org_id: url.includes(orgA) ? orgA : orgB,
+							plan: 'free',
+							status: null,
+							current_period_end: null,
+							cancel_at_period_end: false,
+							limits: { tracks: 100, seats: 3, analysisJobsPerMonth: 25 }
+						}
+					})
+				)
+			);
+			const users: { id: string; email: string }[] = [];
+			const inviteUserByEmail = vi.fn(async (email: string) => {
+				const user = { id: invitee, email };
+				users.push(user);
+				return { data: { user }, error: null };
+			});
+			const admin = {
+				listUsers: async () => ({ data: { users }, error: null }),
+				inviteUserByEmail
+			};
+			vi.spyOn(auth, 'authAdmin').mockReturnValue(
+				auth.supabaseAuthAdmin({ auth: { admin } } as unknown as Parameters<
+					typeof auth.supabaseAuthAdmin
+				>[0])
+			);
+
+			const invite = (tx: Database, email: string, orgId = orgA, owner = ownerA) =>
+				actions.invite({
+					locals: {
+						user: { id: owner },
+						membership: { role: 'owner', orgId, orgName: orgId },
+						db: scopedTo(tx, owner)
+					},
+					request: new Request('https://labelkit.co/members?/invite', {
+						method: 'POST',
+						body: new URLSearchParams({ email, role: 'viewer' })
+					})
+				} as Parameters<typeof actions.invite>[0]);
+			const first = 'first@example.test';
+			const second = 'second@example.test';
 			const results = await interleave(
-				(tx) => invite(tx, orgA, ownerA, invitee),
-				(tx) => invite(tx, orgA, ownerA, ownerB)
+				(tx) => invite(tx, first),
+				(tx) => invite(tx, second)
 			);
 			expect(results).toMatchObject([
-				{ status: 'fulfilled', value: 'added' },
-				{ status: 'rejected', reason: { fields: { form: LIMIT_MESSAGES.seats(3) } } }
+				{ status: 'fulfilled', value: { ok: true, result: { outcome: 'added' } } },
+				{ status: 'fulfilled', value: { status: 402 } }
 			]);
+			await expect(invite(db, first)).resolves.toMatchObject({ status: 402 });
+			await expect(invite(db, second)).resolves.toMatchObject({ status: 402 });
 			expect(await membersOf(orgA)).toHaveLength(3);
 			expect(await auditOf(orgA)).toHaveLength(1);
-			await expect(invite(db, orgB, ownerB, invitee)).resolves.toBe('added');
+			// A second label can reuse the pending account without resending the first invitation.
+			await expect(invite(db, first, orgB, ownerB)).resolves.toMatchObject({
+				ok: true,
+				result: { outcome: 'added' }
+			});
 			expect(await membersOf(orgB)).toHaveLength(2);
+			expect(inviteUserByEmail).toHaveBeenCalledExactlyOnceWith(first, {
+				data: { invited_org_name: orgA, invited_org_id: orgA }
+			});
 		});
 
 		it.each(['rights_admin', 'catalog_manager', 'remove'] as const)(

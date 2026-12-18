@@ -2,7 +2,6 @@ import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { NoChange, withAudit, type Actor, type Database } from './audit';
 import { EditError } from './catalog-edit';
-import { countMembers, LIMIT_MESSAGES, lockLimit } from './plans';
 import { memberships, type Role } from './db/schema';
 
 /**
@@ -103,19 +102,11 @@ export async function canManageMembers(db: Database, orgId: string): Promise<boo
 export async function addMember(
 	db: Database,
 	ctx: Ctx,
-	input: { userId: string; role: string; emailed: boolean; seatLimit?: number }
+	input: { userId: string; role: string; emailed: boolean }
 ): Promise<'added' | 'already'> {
 	const role = roleSchema.parse(input.role);
 	return withAudit(db, ctx, (tx, audit) =>
 		refusals(async () => {
-			// Another invite can claim the last seat during the Auth call. Keep network
-			// I/O outside this lock and serialize the final count through commit.
-			if (input.seatLimit !== undefined) {
-				await lockLimit(tx, ctx.orgId, 'seats');
-				if ((await countMembers(tx, ctx.orgId)) >= input.seatLimit) {
-					throw new EditError({ form: LIMIT_MESSAGES.seats(input.seatLimit) });
-				}
-			}
 			const inserted = await tx
 				.insert(memberships)
 				.values({ orgId: ctx.orgId, userId: input.userId, role })

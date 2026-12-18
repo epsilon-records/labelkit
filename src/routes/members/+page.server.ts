@@ -1,9 +1,10 @@
 import { requireRemovalConfirmation } from '#lib/server/removal-confirmation.js';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { authAdmin, InviteRefused, type MemberAccount } from '#lib/server/auth-admin.js';
+import type { Scoped } from '#lib/server/db/scoped.js';
 import { editAction, formFields } from '#lib/server/form.js';
 import { requireScope } from '#lib/server/guard.js';
-import { countMembers, LIMIT_MESSAGES, limitsFor } from '#lib/server/plans.js';
+import { countMembers, LIMIT_MESSAGES, limitsFor, lockLimit } from '#lib/server/plans.js';
 import { plansConfig } from '#lib/server/plans-env.js';
 import {
 	addMember,
@@ -83,47 +84,56 @@ export const actions: Actions = {
 			});
 		}
 
-		// Ask the database, not the session, before any email goes out. The insert below is refused
-		// by RLS anyway; this check only keeps a refused invite from sending mail first.
-		if (!(await locals.db((tx) => canManageMembers(tx, m.orgId)))) {
-			error(403, 'Only an owner of this label can invite members.');
-		}
-
 		const limits = await limitsFor(plansConfig(), m.orgId);
-		if (limits && (await locals.db((tx) => countMembers(tx, m.orgId))) >= limits.seats) {
-			return fail(402, {
-				action: 'invite',
-				ok: false as const,
-				errors: { form: LIMIT_MESSAGES.seats(limits.seats) },
-				values: f
-			});
-		}
+		const invite = async (db: Scoped) => {
+			// Ask the database, not the session, before any email goes out. The insert below is refused
+			// by RLS anyway; this check only keeps a refused invite from sending mail first.
+			if (!(await db((tx) => canManageMembers(tx, m.orgId)))) {
+				error(403, 'Only an owner of this label can invite members.');
+			}
 
-		let invited;
-		try {
-			invited = await admin.invite(parsed.data.email, m.orgName, m.orgId);
-		} catch (e) {
-			if (e instanceof InviteRefused) {
-				return fail(400, {
+			if (limits && (await db((tx) => countMembers(tx, m.orgId))) >= limits.seats) {
+				return fail(402, {
 					action: 'invite',
 					ok: false as const,
-					errors: { email: e.message },
+					errors: { form: LIMIT_MESSAGES.seats(limits.seats) },
 					values: f
 				});
 			}
-			throw e;
-		}
 
-		return editAction('invite', f, async () => {
-			const outcome = await locals.db((tx) =>
-				addMember(tx, ctx, {
-					userId: invited.userId,
-					role: parsed.data.role,
-					emailed: invited.emailed,
-					seatLimit: limits?.seats
-				})
-			);
-			return { outcome, email: parsed.data.email };
+			let invited;
+			try {
+				invited = await admin.invite(parsed.data.email, m.orgName, m.orgId);
+			} catch (e) {
+				if (e instanceof InviteRefused) {
+					return fail(400, {
+						action: 'invite',
+						ok: false as const,
+						errors: { email: e.message },
+						values: f
+					});
+				}
+				throw e;
+			}
+
+			return editAction('invite', f, async () => {
+				const outcome = await db((tx) =>
+					addMember(tx, ctx, {
+						userId: invited.userId,
+						role: parsed.data.role,
+						emailed: invited.emailed
+					})
+				);
+				return { outcome, email: parsed.data.email };
+			});
+		};
+
+		if (!limits) return invite(locals.db);
+		// Auth creates the account and sends its email in one call. Serialize before
+		// checking ownership and capacity, and retain the seat until the insert commits.
+		return locals.db(async (tx) => {
+			await lockLimit(tx, m.orgId, 'seats');
+			return invite((run) => run(tx));
 		});
 	},
 
