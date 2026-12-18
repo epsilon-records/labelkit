@@ -341,6 +341,54 @@ describe('queueing analysis from the recording page', () => {
 		return { queue, revoke, grant, rec };
 	}
 
+	it('preserves the full ownership basis and prevents old workers from claiming gated work', async () => {
+		const rec = await addRecording(orgId, 'Fully controlled');
+		await addMaster(rec, 'ready', new Date());
+		const [label] = await db.insert(labels).values({ orgId, name: randomUUID() }).returning();
+		await db
+			.insert(rightsShares)
+			.values({ orgId, recordingId: rec, holderLabelId: label.id, right: 'master', share: '100' });
+		const { jobId } = await asUser(db, manager, (tx) =>
+			queueJobForLatestMaster(tx, ctx(), rec, { operation: 'stems' })
+		);
+		const legacyClaim = await db
+			.update(audiokitJobs)
+			.set({ attempts: 1, lastAttemptAt: new Date() })
+			.where(eq(audiokitJobs.id, jobId))
+			.returning();
+		expect(legacyClaim).toEqual([]);
+		const { calls, providers } = refusingProviders(new Error('mock POST'));
+		await expect(
+			submitQueuedJob(db, storage as never, providers, jobId, 'https://labelkit.example/x')
+		).rejects.toThrow('mock POST');
+		expect(calls).toEqual([jobId]);
+	});
+
+	it('cancels a pre-upgrade retry without inventing a decision or contacting storage', async () => {
+		const [job] = await db
+			.insert(audiokitJobs)
+			.values({
+				orgId,
+				recordingId,
+				masterId: newest,
+				operation: 'stems',
+				requestedBy: manager,
+				attempts: 1
+			})
+			.returning();
+		const { calls, providers } = refusingProviders(new Error('unexpected POST'));
+		expect(
+			await submitQueuedJob(db, {} as never, providers, job.id, 'https://labelkit.example/x')
+		).toEqual({ status: 'skipped' });
+		expect(calls).toEqual([]);
+		const [after] = await db.select().from(audiokitJobs).where(eq(audiokitJobs.id, job.id));
+		expect(after).toMatchObject({
+			status: 'canceled',
+			authorizationId: null,
+			error: { code: 'authorization_invalid' }
+		});
+	});
+
 	it('withdrawal during signing blocks the POST, cancels queued jobs and prevents reuse', async () => {
 		const { queue, revoke } = await gatedFixture();
 		const { jobId } = await queue();

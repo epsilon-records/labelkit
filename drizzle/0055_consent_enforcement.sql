@@ -70,6 +70,11 @@ BEGIN
  RETURN jsonb_build_object(
   'master_complete', EXISTS (SELECT FROM rights_shares WHERE org_id = target_org
     AND recording_id = target_recording AND "right" = 'master' AND territory = 'WW'),
+  -- Full ownership is an independent basis (0010), never a way around withdrawal.
+  'withdrawn', EXISTS (SELECT FROM consents w WHERE w.org_id = target_org
+    AND w.purpose = wanted AND w.party_id = ANY(artists) AND w.revoked_at IS NOT NULL
+    AND (w.recording_id IS NULL OR w.recording_id = target_recording)
+    AND NOT (w.party_id = ANY(coalesce(consenting,'{}')))),
   'label_share', trim_scale(coalesce(controlled,0)),
   'consents', coalesce(grants,'{}'),
   'main_artists', coalesce(artists,'{}'),
@@ -108,7 +113,12 @@ BEGIN
  IF (facts->>'label_share')::numeric = 0 THEN
   reasons := array_append(reasons,'not_controlled');
  END IF;
- IF wanted IN ('voice','generation','stem_separation','mastering') THEN
+ IF wanted IN ('stem_separation','mastering') THEN
+  IF (facts->>'withdrawn')::boolean OR
+     ((facts->>'label_share')::numeric < 100 AND facts->'consents' = '[]') THEN
+   reasons := array_append(reasons,'consent_missing');
+  END IF;
+ ELSIF wanted IN ('voice','generation') THEN
   IF facts->'main_artists' = '[]' THEN
    reasons := array_append(reasons,'no_main_artist');
   ELSIF facts->'missing_consent' <> '[]' THEN
@@ -131,11 +141,15 @@ BEGIN
  WITH canceled AS (
   UPDATE audiokit_jobs j SET status = 'canceled', finished_at = clock_timestamp(),
    error = jsonb_build_object('code','consent_withdrawn','cancelPending',j.provider_job_id IS NOT NULL)
-  FROM authorization_decisions d
   WHERE j.org_id = OLD.org_id AND j.status IN ('queued','submitted')
-   AND d.org_id = j.org_id AND d.recording_id = j.recording_id AND d.id = j.authorization_id
-   AND d.purpose = OLD.purpose AND (OLD.recording_id IS NULL OR j.recording_id = OLD.recording_id)
-   AND (d.basis->'consents' ? OLD.id::text OR d.basis->'main_artists' ? OLD.party_id::text)
+   AND (OLD.recording_id IS NULL OR j.recording_id = OLD.recording_id)
+   AND (EXISTS (SELECT FROM authorization_decisions d
+    WHERE d.org_id = j.org_id AND d.recording_id = j.recording_id AND d.id = j.authorization_id
+     AND d.purpose = OLD.purpose
+     AND (d.basis->'consents' ? OLD.id::text OR d.basis->'main_artists' ? OLD.party_id::text))
+    OR (j.authorization_id IS NULL AND j.operation = 'stems' AND OLD.purpose = 'stem_separation'
+     AND EXISTS (SELECT FROM credits c WHERE c.org_id = j.org_id AND c.recording_id = j.recording_id
+      AND c.role = 'main' AND c.party_id = OLD.party_id)))
   RETURNING j.id,j.error
  )
  INSERT INTO audit_log (id,org_id,actor_id,actor_kind,entity,entity_id,action,after)
@@ -160,3 +174,25 @@ REVOKE ALL ON FUNCTION app.cancel_withdrawn_jobs() FROM PUBLIC;
 CREATE TRIGGER cancel_withdrawn_jobs AFTER UPDATE OF revoked_at ON consents
  FOR EACH ROW WHEN (OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL)
  EXECUTE FUNCTION app.cancel_withdrawn_jobs();
+
+--> statement-breakpoint
+-- Rolling upgrade interlock, not an authorization credential. Old workers do
+-- not send a decision reference. Their UPDATE ... RETURNING must claim nothing.
+-- Old webhooks and reconcilers must also leave withdrawn jobs terminal.
+CREATE FUNCTION app.guard_consent_dispatch() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, public AS $$
+BEGIN
+ IF OLD.operation = 'stems' AND OLD.status = 'queued' AND NEW.attempts > OLD.attempts
+  AND current_setting('app.consent_dispatch',true) IS DISTINCT FROM OLD.id::text THEN
+  RETURN NULL;
+ END IF;
+ IF OLD.status = 'canceled' AND OLD.error->>'code' IN ('consent_withdrawn','authorization_invalid')
+  AND NEW.status <> OLD.status THEN
+  RAISE EXCEPTION 'a withdrawn job cannot be reopened';
+ END IF;
+ RETURN NEW;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION app.guard_consent_dispatch() FROM PUBLIC;
+CREATE TRIGGER guard_consent_dispatch BEFORE UPDATE OF attempts,status ON audiokit_jobs
+ FOR EACH ROW EXECUTE FUNCTION app.guard_consent_dispatch();

@@ -74,9 +74,10 @@
 		</div>
 	</section>
 	<p class="soft">
-		Voice, generation, stem separation and mastering need consent from every main artist. For voice
-		and generation, link an active worldwide agreement signed by the artist. Leave the recording
-		blank to cover all their main artist credits.
+		Voice and generation need consent from every main artist and an active worldwide agreement
+		signed by each artist. Stem separation and mastering need consent unless your labels own the
+		whole master. Withdrawal blocks further use until a new grant. Leave the recording blank to
+		cover all the artist’s main credits.
 	</p>
 
 	{#if data.consents.length}

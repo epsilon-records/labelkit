@@ -135,7 +135,16 @@ export async function queueAudioKitJob(
 
 		const purpose = gatedPurpose[operation];
 		const decision = purpose ? await authorize(tx, ctx.orgId, recordingId, purpose) : null;
-		if (purpose && !decision?.allowed)
+		// The application may arrive before migration 0055. Older decisions
+		// cannot establish whether a withdrawal superseded the ownership basis.
+		if (
+			purpose &&
+			(!decision?.allowed ||
+				!decision.basis ||
+				typeof decision.basis !== 'object' ||
+				!('withdrawn' in decision.basis) ||
+				decision.basis.withdrawn !== false)
+		)
 			throw new JobError(403, 'Processing requires current artist consent and master rights.');
 		// Create queued job
 		const id = uuidv7();
@@ -320,7 +329,12 @@ export async function submitQueuedJob(
 			and(
 				eq(audiokitJobs.id, jobId),
 				due(now, MIN_RETRY_DELAY_MS),
-				lt(audiokitJobs.attempts, MAX_ATTEMPTS)
+				lt(audiokitJobs.attempts, MAX_ATTEMPTS),
+				// Version marker for migration 0055. Older workers cannot send a decision.
+				sql`case when ${audiokitJobs.operation} = 'stems'
+					then to_regprocedure('app.guard_consent_dispatch()') is not null
+					and set_config('app.consent_dispatch', ${audiokitJobs.id}::text, true) is not null
+					else true end`
 			)
 		)
 		.returning({ attempts: audiokitJobs.attempts });
@@ -371,8 +385,29 @@ export async function submitQueuedJob(
 	const purpose = gatedPurpose[operation];
 	const authorization =
 		purpose && job.authorizationId ? { decision_id: job.authorizationId, purpose } : undefined;
-	if (Boolean(purpose) !== Boolean(job.authorizationId))
-		throw new Error('Missing or unexpected authorization');
+	if (Boolean(purpose) !== Boolean(job.authorizationId)) {
+		// Pre-upgrade jobs have no decision. Never invent one on retry.
+		await db.transaction(async (tx) => {
+			const [changed] = await tx
+				.update(audiokitJobs)
+				.set({
+					status: 'canceled',
+					finishedAt: new Date(),
+					error: { code: 'authorization_invalid' }
+				})
+				.where(owned)
+				.returning({ id: audiokitJobs.id });
+			if (changed)
+				await recordSystemAudit(tx, {
+					orgId: job.orgId,
+					entity: 'audiokit_job',
+					entityId: job.id,
+					action: 'authorization_invalid',
+					after: { status: 'canceled' }
+				});
+		});
+		return { status: 'skipped' };
+	}
 	// The org comes from the job row, which was written from the signed-in member's membership; it
 	// is never read from a request.
 	// AudioKit idempotency is per client. Never retry a stamped job under a different key.
@@ -501,8 +536,9 @@ export async function submitQueuedJob(
 			and d.org_id=${job.orgId}::uuid and d.recording_id=${job.recordingId}::uuid
 			and d.actor_kind='user' and d.actor_id=${job.requestedBy}
 			and d.purpose=${authorization.purpose}::processing_purpose
-			and jsonb_array_length(d.basis->'consents')>0
-			and d.basis->'missing_consent'='[]'::jsonb
+			and d.basis->'withdrawn'='false'::jsonb
+			and (jsonb_array_length(d.basis->'consents')>0
+				or (d.purpose in ('stem_separation','mastering') and d.basis->'label_share'='100'::jsonb))
 			and d.basis=app.processing_basis(d.org_id,d.recording_id,d.purpose)
 		`)) as unknown as { id: string }[];
 		const [current] = await tx
