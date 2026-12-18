@@ -32,6 +32,8 @@ pub struct RecordingFacts {
 
 impl DeliveryFacts {
     fn complete(&self, mut source: Value, tenant: &str) -> Result<ern::Snapshot, StorageError> {
+        crate::media::manifest(&source)?;
+        source.as_object_mut().unwrap().remove("media");
         let r = &mut source["release"];
         r["metadataLanguage"] = self.metadata_language.clone().into();
         r["parentalWarning"] = self.parental_warning.clone().into();
@@ -59,6 +61,7 @@ impl DeliveryFacts {
 
 #[derive(PartialEq)]
 struct Approval {
+    actor: String,
     version: u32,
     source: Value,
     facts: DeliveryFacts,
@@ -108,13 +111,14 @@ impl CatalogueDraft {
         let release: String = row.try_get(2)?;
         let latest = tx
             .query_opt(
-                "SELECT version, source, facts FROM delivery.versions
+                "SELECT version, source, facts, approved_by::text FROM delivery.versions
              WHERE tenant=$1::text::uuid AND release=$2::text::uuid
              ORDER BY version DESC LIMIT 1",
                 &[&tenant, &release],
             )?
             .map(|r| -> Result<_, StorageError> {
                 Ok(Approval {
+                    actor: r.try_get(3)?,
                     version: u32::try_from(r.try_get::<_, i64>(0)?)
                         .map_err(|_| StorageError::Catalogue)?,
                     source: r.try_get::<_, Json<Value>>(1)?.0,
@@ -143,6 +147,7 @@ impl CatalogueDraft {
         }
         facts.complete(self.source.clone(), &self.tenant)?;
         if let Some(a) = &self.latest
+            && a.actor == self.actor
             && a.source == self.source
             && &a.facts == facts
         {
@@ -240,7 +245,7 @@ impl CatalogueRelease {
             action: Action::NewRelease,
             stores,
             ern_xml: self.parse()?.generate(&self.tenant, header)?,
-            assets: vec![],
+            assets: crate::media::assets(&self.source)?,
         };
         let id = DurableQueue::insert(&mut tx, &mut history, delivery, now)?;
         // Match withAudit: write as the pinned user in the job transaction.

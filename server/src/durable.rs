@@ -53,6 +53,17 @@ fn next_id(tx: &mut Transaction<'_>) -> Result<i64, StorageError> {
         .try_get(0)?)
 }
 
+fn locked_job(tx: &mut Transaction<'_>, tenant: &str, id: JobId) -> Result<Job, StorageError> {
+    Ok(tx
+        .query_opt(
+            "SELECT payload FROM delivery.jobs WHERE tenant=$1 AND id=$2 FOR UPDATE",
+            &[&tenant, &id.0],
+        )?
+        .ok_or(StorageError::UnknownJob)?
+        .try_get::<_, Json<Job>>(0)?
+        .0)
+}
+
 fn save(tx: &mut Transaction<'_>, job: &Job) -> Result<(), StorageError> {
     let n = tx.execute(
         "UPDATE delivery.jobs SET payload=$1 WHERE tenant=$2 AND id=$3",
@@ -139,6 +150,10 @@ impl DurableQueue {
     }
 
     pub fn enqueue(&mut self, delivery: Delivery, now: SystemTime) -> Result<JobId, StorageError> {
+        // Only the approved catalogue path may persist media references.
+        if !delivery.assets.is_empty() {
+            return Err(StorageError::Catalogue);
+        }
         if delivery.tenant_id != self.tenant {
             return Err(StorageError::UnknownJob);
         }
@@ -258,14 +273,7 @@ impl DurableQueue {
     ) -> Result<T, StorageError> {
         let tenant = self.tenant.clone();
         let mut tx = self.transaction()?;
-        let mut job = tx
-            .query_opt(
-                "SELECT payload FROM delivery.jobs WHERE tenant=$1 AND id=$2 FOR UPDATE",
-                &[&tenant, &id.0],
-            )?
-            .ok_or(StorageError::UnknownJob)?
-            .try_get::<_, Json<Job>>(0)?
-            .0;
+        let mut job = locked_job(&mut tx, &tenant, id)?;
         let result = edit(&mut job)?;
         save(&mut tx, &job)?;
         tx.commit()?;
@@ -280,22 +288,108 @@ impl DurableQueue {
         partner: &impl PartnerClient,
         now: SystemTime,
     ) -> Result<JobId, StorageError> {
+        self.send_claim(claim, partner, || now, None)
+    }
+
+    /// Stage only immutable, verified bytes. A reclaimed lease can repeat
+    /// staging but only the winning claim can cross the submit boundary.
+    /// Supply a trusted clock, sampled again after staging and lock waits.
+    pub fn submit_test_media(
+        &mut self,
+        claim: Claim,
+        fake: &impl TestStorage,
+        clock: impl Fn() -> SystemTime,
+    ) -> Result<JobId, StorageError> {
+        let job = self.job(claim.id)?;
+        Self::check_claim(&job, &claim, clock())?;
+        let submission = job.submission();
+        if submission.assets.is_empty() {
+            return Err(StorageError::Catalogue);
+        }
+        let files = {
+            let mut tx = self.transaction()?;
+            Self::lock_release(&mut tx, &submission.tenant_id, &submission.release_id)?;
+            media::current(&mut tx, submission)
+        };
+        let staged = match files {
+            Ok(files) => media::transfer(fake, submission, files),
+            Err(StorageError::Catalogue | StorageError::Metadata(_)) => Err(TransferError::Invalid),
+            Err(error) => return Err(error),
+        };
+        self.send_claim(claim, fake, clock, Some((submission, staged)))
+    }
+
+    fn check_claim(job: &Job, claim: &Claim, now: SystemTime) -> Result<(), StorageError> {
+        if matches!(job.state, JobState::Claimed {token,until} if token==claim.token && now < until)
+        {
+            Ok(())
+        } else {
+            Err(StorageError::Stale)
+        }
+    }
+
+    fn send_claim(
+        &mut self,
+        claim: Claim,
+        partner: &impl PartnerClient,
+        clock: impl Fn() -> SystemTime,
+        prepared: Option<(&Submission, Result<(), TransferError>)>,
+    ) -> Result<JobId, StorageError> {
         let Claim { id, token } = claim;
-        let submission = self.change(id, |job| {
-            if !matches!(job.state, JobState::Claimed {token:t,until} if t==token && now < until) {
+        let policy = self.policy;
+        let tenant = self.tenant.clone();
+        let mut tx = self.transaction()?;
+        // Use the same lock order as enqueue. No locks span fake I/O.
+        if let Some((submission, _)) = &prepared {
+            Self::lock_release(&mut tx, &submission.tenant_id, &submission.release_id)?;
+        }
+        let mut job = locked_job(&mut tx, &tenant, id)?;
+        Self::check_claim(&job, &claim, clock())?;
+        let submission = job.submission().clone();
+        job.attempts += 1;
+        if let Some((expected, staged)) = prepared {
+            if expected != &submission {
                 return Err(StorageError::Stale);
             }
-            job.state = JobState::Unconfirmed { token };
-            job.attempts += 1;
-            Ok(job.submission().clone())
-        })?;
+            let failure = match staged {
+                Err(TransferError::Temporary) => {
+                    Some(PartnerError::Temporary("test staging unavailable".into()))
+                }
+                Err(TransferError::Invalid) => {
+                    Some(PartnerError::Rejected("invalid test media".into()))
+                }
+                Ok(()) => match media::current(&mut tx, &submission) {
+                    Ok(_) => None,
+                    Err(StorageError::Catalogue | StorageError::Metadata(_)) => {
+                        Some(PartnerError::Rejected("test approval changed".into()))
+                    }
+                    Err(error) => return Err(error),
+                },
+            };
+            if let Some(error) = failure {
+                job.finish(Err(error), clock(), policy, token);
+                save(&mut tx, &job)?;
+                tx.commit()?;
+                return Ok(id);
+            }
+        } else if !submission.assets.is_empty() {
+            return Err(StorageError::Catalogue);
+        }
+        Self::check_claim(&job, &claim, clock())?;
+        job.state = JobState::Unconfirmed { token };
+        save(&mut tx, &job)?;
+        tx.commit()?;
         let result = partner.submit(&submission);
-        let policy = self.policy;
+        let result = if submission.assets.is_empty() {
+            result
+        } else {
+            media::safe_reply(result)
+        };
         self.change(id, |job| {
             if job.state != (JobState::Unconfirmed { token }) {
                 return Err(StorageError::Stale);
             }
-            job.finish(result, now, policy, token);
+            job.finish(result, clock(), policy, token);
             Ok(id)
         })
     }

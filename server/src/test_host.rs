@@ -1,6 +1,8 @@
 //! In-process adapter for private test hosts only (feature `test-host`).
 //! Use a disposable migrated database with a queue drained exclusively by a fake
 //! partner. A TestMessage is still a queued job. Never share a live worker.
+//! Start a fresh queue for this worker version. Never attach older consumers
+//! or import pending legacy jobs with arbitrary asset locations.
 //!
 //! The caller owns session issuance, cookie transport, request integrity and
 //! server-side retention of the opaque review between the two operations.

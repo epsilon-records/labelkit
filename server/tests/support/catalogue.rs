@@ -1,3 +1,5 @@
+#[path = "media.rs"]
+mod media;
 use super::*;
 
 const ORG: &str = "20000000-0000-7000-8000-000000000001";
@@ -10,6 +12,15 @@ fn scoped<'a>(db: &'a mut Client, pin: &str) -> postgres::Transaction<'a> {
         "SELECT set_config('app.pinned_org',$1,true),
                 set_config('request.jwt.claim.sub','10000000-0000-7000-8000-000000000001',true)",
         &[&pin],
+    )
+    .unwrap();
+    tx
+}
+
+fn second_owner(db: &mut Client) -> postgres::Transaction<'_> {
+    let mut tx = scoped(db, ORG);
+    tx.batch_execute(
+        "SELECT set_config('request.jwt.claim.sub','10000000-0000-7000-8000-000000000002',true)",
     )
     .unwrap();
     tx
@@ -80,6 +91,7 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
             )
             .unwrap();
     }
+    media::seed(&mut admin);
     let mut db = connection();
     assert!(CatalogueRelease::load(&mut db.transaction().unwrap(), RELEASE).is_err());
     assert!(CatalogueRelease::load(&mut scoped(&mut db, OTHER), RELEASE).is_err());
@@ -184,6 +196,22 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
 
     for (change, restore) in [
         (
+            "UPDATE masters SET status='verifying'",
+            "UPDATE masters SET status='ready'",
+        ),
+        (
+            "UPDATE masters SET claimed_sha256=NULL",
+            "UPDATE masters SET claimed_sha256=sha256",
+        ),
+        (
+            "UPDATE masters SET size_bytes=size_bytes+1",
+            "UPDATE masters SET size_bytes=size_bytes-1",
+        ),
+        (
+            "UPDATE masters SET org_id='30000000-0000-7000-8000-000000000001',recording_id='30000000-0000-7000-8000-000000000004',object_key=replace(object_key,'20000000-','30000000-')",
+            "UPDATE masters SET org_id='20000000-0000-7000-8000-000000000001',recording_id='20000000-0000-7000-8000-000000000004',object_key=replace(object_key,'30000000-','20000000-')",
+        ),
+        (
             "UPDATE memberships SET role='catalog_manager' WHERE user_id='10000000-0000-7000-8000-000000000001'",
             "UPDATE memberships SET role='owner'",
         ),
@@ -246,8 +274,16 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
     assert!(queue(OTHER).claim(at(0), LEASE).unwrap().is_none());
 
     assert!(CatalogueRelease::load(&mut scoped(&mut db, ORG), RELEASE).is_err());
-    let edited = CatalogueDraft::load(&mut scoped(&mut db, ORG), RELEASE).unwrap();
-    assert_eq!(edited.approve(scoped(&mut db, ORG), &facts).unwrap(), 3);
+    let edited = CatalogueDraft::load(&mut second_owner(&mut db), RELEASE).unwrap();
+    assert_eq!(edited.approve(second_owner(&mut db), &facts).unwrap(), 3);
+    // Identical facts, different authority. The worker must check the new
+    // approval, even after the previous owner has lost access.
+    admin.batch_execute("UPDATE memberships SET role='catalog_manager' WHERE user_id='10000000-0000-7000-8000-000000000002'").unwrap();
+    let replacement = CatalogueDraft::load(&mut scoped(&mut db, ORG), RELEASE).unwrap();
+    assert_eq!(
+        replacement.approve(scoped(&mut db, ORG), &facts).unwrap(),
+        4
+    );
     let current = CatalogueRelease::load(&mut scoped(&mut db, ORG), RELEASE).unwrap();
     // Force a change between the pre-insert read and commit. Both the job
     // and this disposable trigger's edit must roll back together.
@@ -280,7 +316,7 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
     assert!(host.review(&"x".repeat(43), RELEASE).is_err());
     let review = host.review(&cookie, RELEASE).unwrap();
     let (version, source, approved) = review.inputs();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert_eq!(source["release"]["id"], RELEASE);
     assert_eq!(approved, &facts);
     assert!(
@@ -290,13 +326,22 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
     host.domain = "two.invalid";
     assert!(host.review(&other_cookie, RELEASE).is_err());
     assert!(
-        host.confirm_test_enqueue(&other_cookie, &review, 3, at(0))
+        host.confirm_test_enqueue(&other_cookie, &review, 4, at(0))
             .is_err()
     );
     host.domain = "one.invalid";
+    // Exercise a different valid session owner and demote the reviewing
+    // owner below without reinstating the revoked version 3 approver.
+    admin
+        .batch_execute(
+            "INSERT INTO memberships(org_id,user_id,role,onboarded_at)
+        SELECT org_id,'10000000-0000-7000-8000-000000000003','owner',now()
+        FROM memberships WHERE user_id='10000000-0000-7000-8000-000000000001'",
+        )
+        .unwrap();
     for (deny, restore) in [
         (
-            "UPDATE label_sessions SET user_id='10000000-0000-7000-8000-000000000002'",
+            "UPDATE label_sessions SET user_id='10000000-0000-7000-8000-000000000003'",
             "UPDATE label_sessions SET user_id='10000000-0000-7000-8000-000000000001'",
         ),
         (
@@ -309,7 +354,7 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
         ),
         (
             "UPDATE memberships SET role='catalog_manager' WHERE user_id='10000000-0000-7000-8000-000000000001'",
-            "UPDATE memberships SET role='owner'",
+            "UPDATE memberships SET role='owner' WHERE user_id='10000000-0000-7000-8000-000000000001'",
         ),
         (
             "UPDATE recordings SET title='stale' WHERE org_id='20000000-0000-7000-8000-000000000001'",
@@ -318,7 +363,7 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
     ] {
         admin.batch_execute(deny).unwrap();
         assert!(matches!(
-            host.confirm_test_enqueue(&cookie, &review, 3, at(0)),
+            host.confirm_test_enqueue(&cookie, &review, 4, at(0)),
             Err(StorageError::Catalogue)
         ));
         admin.batch_execute(restore).unwrap();
@@ -344,15 +389,6 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
         "10000000-0000-7000-8000-000000000001"
     );
     assert_eq!(audit.get::<_, String>(2), RELEASE);
-    assert_eq!(audit.get::<_, String>(3), "3");
-    let partner = FakePartner::default();
-    partner.fail_next(PartnerError::Unknown("reply lost".into()));
-    assert_eq!(send(&mut queue(ORG), &partner, 0), id);
-    let sent = partner.sent.borrow();
-    assert_eq!(sent[0].tenant_id, ORG);
-    assert_eq!(sent[0].version, 3);
-    assert!(sent[0].ern_xml.contains("Edited"));
-    assert!(queue(ORG).retry(id, at(9999)).is_err());
-    assert!(queue(ORG).claim(at(9999), LEASE).unwrap().is_none());
-    assert!(enqueue(&current, scoped(&mut db, ORG)).is_err());
+    assert_eq!(audit.get::<_, String>(3), "4");
+    media::exercise(id, &current, &mut db, &mut admin);
 }
