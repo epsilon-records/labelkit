@@ -83,7 +83,7 @@
 			{terms.rate}% · {terms.advance}
 			{terms.currency} · {terms.term_months} months · {terms.territory}
 		</p>
-		{#each p.snapshot.lines as line}
+		{#each p.snapshot.lines as line, index (index)}
 			{#if line.heading}
 				<div role="heading" aria-level={line.heading + 3} class="heading">{line.text}</div>
 			{:else}

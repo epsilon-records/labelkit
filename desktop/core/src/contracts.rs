@@ -3,6 +3,7 @@ use crate::{Catalogue, Error, Result, db};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 
 pub(crate) const MIGRATION: &str = r#"
 -- Local administrator grants only. No first-reader ownership.
@@ -246,12 +247,11 @@ fn build(
         params![label, release],
         |r| r.get(0),
     )?;
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(
-            user, label, release, version, &snapshot
-        ))?)
-    );
+    let bytes = serde_json::to_vec(&(user, label, release, version, &snapshot))?;
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(&mut digest, "{byte:02x}").expect("writing to a String cannot fail");
+    }
     Ok(Preview {
         version,
         snapshot,
