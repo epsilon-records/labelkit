@@ -54,7 +54,7 @@ pub(super) fn restore_cover(admin: &mut Client) {
 
 type Staged = BTreeMap<(String, String), Arc<[u8]>>;
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     partner: FakePartner,
     staged: RefCell<Staged>,
     fault: Cell<Option<Fault>>,
