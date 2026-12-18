@@ -5,6 +5,7 @@ use crate::{
 use postgres::Transaction;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::fmt::Write;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -82,6 +83,14 @@ pub(crate) fn current(
     manifest(source)
 }
 
+fn digest_hex(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(hex, "{byte:02x}").expect("writing to a String");
+    }
+    hex
+}
+
 pub(crate) fn transfer(
     storage: &impl TestStorage,
     job: &Submission,
@@ -99,8 +108,7 @@ pub(crate) fn transfer(
             ),
         };
         let bytes = storage.read(&key)?;
-        if bytes.len() as u64 != file.size || format!("{:x}", Sha256::digest(&bytes)) != file.digest
-        {
+        if bytes.len() as u64 != file.size || digest_hex(&bytes) != file.digest {
             return Err(TransferError::Invalid);
         }
         storage.stage(&job.idempotency_key, &asset.file_name, bytes)?;
