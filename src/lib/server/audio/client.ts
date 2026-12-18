@@ -32,7 +32,8 @@ export class AudioKitClient implements AudioProvider {
 	private async request<T>(
 		method: string,
 		path: string,
-		body?: unknown
+		body?: unknown,
+		signal?: AbortSignal
 	): Promise<{ data: T; status: number }> {
 		const url = `${this.baseUrl}${path}`;
 		const headers: Record<string, string> = {
@@ -40,12 +41,13 @@ export class AudioKitClient implements AudioProvider {
 			'Content-Type': 'application/json'
 		};
 
+		// Both scheduled callers stop waiting at 25 s. Cover the body read too.
+		// A timeout leaves acceptance unknown. Only the queue may retry a submit.
+		const timeout = AbortSignal.timeout(20_000);
 		const res = await this.fetchImpl(url, {
 			method,
 			headers,
-			// Both scheduled callers stop waiting at 25 s. Cover the body read too.
-			// A timeout leaves acceptance unknown. Only the queue may retry a submit.
-			signal: AbortSignal.timeout(20_000),
+			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 			body: body ? JSON.stringify(body) : undefined
 		});
 
@@ -84,8 +86,8 @@ export class AudioKitClient implements AudioProvider {
 		return data.operations;
 	}
 
-	async submit(request: JobRequest): Promise<Job> {
-		const { data } = await this.request<Job>('POST', '/v1/jobs', request);
+	async submit(request: JobRequest, signal?: AbortSignal): Promise<Job> {
+		const { data } = await this.request<Job>('POST', '/v1/jobs', request, signal);
 		return data;
 	}
 

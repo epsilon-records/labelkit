@@ -42,7 +42,11 @@ describe('AudioKit scheduled functions', () => {
 
 	it('sends the bearer secret and a same-origin header to the worker route', async () => {
 		const calls = captureRequests();
+		const start = Date.now();
 		await worker();
+		const deadline = Number(headersOf(calls[0])['x-worker-deadline-ms']);
+		expect(deadline).toBeGreaterThanOrEqual(start + 25_000);
+		expect(deadline).toBeLessThanOrEqual(Date.now() + 25_000);
 
 		expect(calls).toHaveLength(1);
 		expect(calls[0].url.pathname).toBe('/api/audiokit/worker');

@@ -41,6 +41,27 @@ it.each(['headers', 'body'])(
 	}
 );
 
+it('honours the earlier batch cancellation without retrying', async () => {
+	const batch = new AbortController();
+	const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+		batch.abort();
+		init?.signal?.throwIfAborted();
+		return Response.json({});
+	});
+	const client = new AudioKitClient('https://api.example', 'test-key', 'test-secret', fetchImpl);
+	await expect(
+		client.submit(
+			{
+				job_id: 'test-job',
+				operation: 'probe',
+				input: { url: 'https://input.example/audio.wav', sha256: 'a'.repeat(64) }
+			},
+			batch.signal
+		)
+	).rejects.toMatchObject({ name: 'AbortError' });
+	expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
 function limitedClient(retryAfter?: string, status = 429) {
 	const fetchImpl = vi
 		.fn<typeof fetch>()

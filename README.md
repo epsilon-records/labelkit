@@ -138,8 +138,10 @@ neither a same-origin `origin` header nor a JSON `content-type` with 403 _Cross-
 submissions are forbidden_, before the route's own bearer check runs; a bare scheduled-function POST
 has neither, so the schedule silently 403s without it.
 
-Each AudioKit HTTP request has a 20-second timeout, including reading the body. The scheduled
-caller waits 25 seconds for the whole batch. A timeout can leave a submission's outcome unknown.
+Each AudioKit HTTP request has a 20-second timeout, including reading the body. The submission
+worker also shares its caller's 25-second deadline across the batch. It reserves five seconds
+to record outcomes and respond, and defers new claims when less than five seconds remain before
+that reserve. A timeout can leave a submission's outcome unknown.
 Retries keep the original client and job ID. Refreshed signed URLs can cause a 409 even when the
 original job was refused. A conflict proves neither acceptance nor refusal.
 

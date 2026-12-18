@@ -190,6 +190,20 @@ export async function queueJobForLatestMaster(
 export const MIN_RETRY_DELAY_MS = 60_000;
 export const MAX_ATTEMPTS = 5;
 
+/** One timer for the entire ordered batch. Allow five seconds for the final
+ * database write and response, and don't start a submission with less than five. */
+export function submissionBudget(request: Request) {
+	const now = Date.now();
+	const callerDeadline = Number(request.headers.get('x-worker-deadline-ms') ?? now + 25_000);
+	const deadline =
+		Math.min(now + 25_000, Number.isSafeInteger(callerDeadline) ? callerDeadline : now) - 5_000;
+	const signal = AbortSignal.any([
+		request.signal,
+		AbortSignal.timeout(Math.max(0, deadline - now))
+	]);
+	return { signal, canStart: () => !signal.aborted && deadline - Date.now() >= 5_000 };
+}
+
 function due(now: Date, retryDelayMs: number) {
 	return and(
 		eq(audiokitJobs.status, 'queued'),
@@ -250,7 +264,8 @@ export async function submitQueuedJob(
 	providers: Pick<ReturnType<typeof providerResolver>, 'forSubmission' | 'forClient'>,
 	jobId: string,
 	webhookBase: string,
-	now = new Date()
+	now = new Date(),
+	budget?: ReturnType<typeof submissionBudget>
 ): Promise<SubmitOutcome> {
 	// Claim before resolving credentials or doing network I/O, including on stamped
 	// retries. Postgres rechecks the predicate after waiting for a competing update.
@@ -270,7 +285,9 @@ export async function submitQueuedJob(
 	const owned = and(
 		eq(audiokitJobs.id, jobId),
 		eq(audiokitJobs.status, 'queued'),
-		eq(audiokitJobs.attempts, claim.attempts)
+		eq(audiokitJobs.attempts, claim.attempts),
+		// Unsent attempts can be returned. Their claim timestamps are never reused.
+		eq(audiokitJobs.lastAttemptAt, now)
 	);
 
 	const [job] = await db
@@ -339,21 +356,34 @@ export async function submitQueuedJob(
 		};
 	}
 
+	// A lock wait or signing may have spent the remaining budget. No POST was
+	// attempted, so return this attempt while retaining the stamp and backoff.
+	if (budget && !budget.canStart()) {
+		await db
+			.update(audiokitJobs)
+			.set({ attempts: claim.attempts - 1 })
+			.where(owned);
+		return { status: 'skipped' };
+	}
+
 	// Submit to AudioKit
 	let audiokitJob: Job;
 	try {
-		audiokitJob = await audiokit.submit({
-			job_id: job.id,
-			operation,
-			input: {
-				url: inputUrl,
-				sha256: job.masterSha256,
-				filename: job.masterFileName
+		audiokitJob = await audiokit.submit(
+			{
+				job_id: job.id,
+				operation,
+				input: {
+					url: inputUrl,
+					sha256: job.masterSha256,
+					filename: job.masterFileName
+				},
+				params: job.params as Record<string, unknown> | null | undefined,
+				outputs: Object.keys(outputsMap).length > 0 ? outputsMap : undefined,
+				webhook: { url: webhookUrl }
 			},
-			params: job.params as Record<string, unknown> | null | undefined,
-			outputs: Object.keys(outputsMap).length > 0 ? outputsMap : undefined,
-			webhook: { url: webhookUrl }
-		});
+			budget?.signal
+		);
 	} catch (err) {
 		const message =
 			err instanceof AudioProviderError && Object.hasOwn(PLAN_REFUSALS, err.code)
