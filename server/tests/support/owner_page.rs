@@ -313,7 +313,7 @@ pub(super) fn statuses(
         assert_eq!(job.submission().stores, stores);
         let claim = q.claim(at(101), LEASE).unwrap().unwrap();
         assert_eq!(
-            q.submit_test_media(claim, &media::Fake::default(), || at(101))
+            q.submit_test_media(claim, &media::accepting(action), || at(101))
                 .unwrap(),
             id
         );

@@ -54,7 +54,7 @@ pub(super) fn restore_cover(admin: &mut Client) {
 
 type Staged = BTreeMap<(String, String), Arc<[u8]>>;
 #[derive(Default)]
-pub(super) struct Fake {
+struct Fake {
     partner: FakePartner,
     staged: RefCell<Staged>,
     fault: Cell<Option<Fault>>,
@@ -67,6 +67,13 @@ enum Fault {
     Corrupt,
     Replace,
     Temporary,
+}
+
+#[cfg(feature = "test-host")]
+pub(super) fn accepting(action: Action) -> impl TestStorage {
+    let mut fake = Fake::default();
+    fake.partner.fixed_reference = Some(PartnerRef(format!("simulated-{action:?}")));
+    fake
 }
 
 impl TestStorage for Fake {
