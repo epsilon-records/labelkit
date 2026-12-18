@@ -74,16 +74,6 @@ export const actions: Actions = {
 			return fail(400, { action: 'invite', ok: false as const, errors, values: f });
 		}
 
-		const admin = authAdmin();
-		if (!admin) {
-			return fail(503, {
-				action: 'invite',
-				ok: false as const,
-				errors: { form: 'Invites are off on this deploy: the Supabase secret key is not set.' },
-				values: f
-			});
-		}
-
 		const limits = await limitsFor(plansConfig(), m.orgId);
 		const invite = async (db: Scoped) => {
 			// Ask the database, not the session, before any email goes out. The insert below is refused
@@ -101,10 +91,30 @@ export const actions: Actions = {
 				});
 			}
 
+			// Bound the entire account scan and invite, including the Send Email hook.
+			const signal = limits ? AbortSignal.timeout(10_000) : undefined;
+			const admin = authAdmin(signal);
+			if (!admin) {
+				return fail(503, {
+					action: 'invite',
+					ok: false as const,
+					errors: { form: 'Invites are off on this deploy: the Supabase secret key is not set.' },
+					values: f
+				});
+			}
+
 			let invited;
 			try {
 				invited = await admin.invite(parsed.data.email, m.orgName, m.orgId);
 			} catch (e) {
+				if (signal?.aborted) {
+					return fail(503, {
+						action: 'invite',
+						ok: false as const,
+						errors: { form: 'The invitation timed out. Try again in a minute.' },
+						values: f
+					});
+				}
 				if (e instanceof InviteRefused) {
 					return fail(400, {
 						action: 'invite',
