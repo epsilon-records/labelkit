@@ -102,6 +102,17 @@ describe('R2 storage', () => {
 		expect(calls[0].headers.get('range')).toBe('bytes=0-0');
 	});
 
+	it('requires a confirmed abort or an explicit NoSuchUpload', async () => {
+		for (const status of [200, 202, 404, 503]) {
+			const { fetchImpl } = recorder(() => new Response(null, { status }));
+			await expect(createR2Storage(config, fetchImpl).abortMultipart(key, 'id')).rejects.toThrow();
+		}
+		const { fetchImpl } = recorder(() => new Response(null, { status: 204 }));
+		await expect(
+			createR2Storage(config, fetchImpl).abortMultipart(key, 'id')
+		).resolves.toBeUndefined();
+	});
+
 	it('fails a delete or list against a missing bucket, but not a delete of a missing key', async () => {
 		const answer = (code: string) =>
 			recorder(() => new Response(`<Error><Code>${code}</Code></Error>`, { status: 404 }))
@@ -109,6 +120,12 @@ describe('R2 storage', () => {
 		await expect(createR2Storage(config, answer('NoSuchBucket')).remove(key)).rejects.toThrow(
 			/NoSuchBucket/
 		);
+		await expect(
+			createR2Storage(config, answer('NoSuchUpload')).abortMultipart(key, 'id')
+		).resolves.toBeUndefined();
+		await expect(
+			createR2Storage(config, answer('NoSuchBucket')).abortMultipart(key, 'id')
+		).rejects.toThrow();
 		await expect(createR2Storage(config, answer('NoSuchKey')).remove(key)).resolves.toBeUndefined();
 		const gone = recorder(() => new Response(null, { status: 204 })).fetchImpl;
 		await expect(createR2Storage(config, gone).remove(key)).resolves.toBeUndefined();

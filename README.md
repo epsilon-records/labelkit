@@ -540,6 +540,16 @@ A recording page uploads a WAV master straight from the browser to R2. ERMS neve
 
 Only `ready` masters are used: analysis jobs, the export and master downloads all require it.
 
+### Open upload limits and manual cleanup
+
+Each label can have **10 pending uploads** across all recordings. A new start returns HTTP 429 at capacity. Finish or cancel an upload to free a slot. Existing uploads can still request part URLs and complete. The defaults live in `src/lib/server/request-limits.ts`.
+
+**Wait at least 24 hours after every instance starts recording part signatures before the first sweep.** Earlier resumes have no activity record. Cleanup is manual. The scheduled verifier never requests it.
+
+An authorised operator can send a worker-authenticated `POST /api/internal/verify-masters` with only `{"sweepOrgId":"<label UUID>"}`. Confirm the label and storage configuration first. This deletes data. Each request considers up to 10 pending uploads idle for at least 24 hours since creation or the last successful part signing, whichever is later. Direct browser transfers do not send progress updates to the server.
+
+Check the returned `removed`, `skipped` and `failed` counts. Busy rows can be retried later. Cleanup excludes referenced and finalised masters. It deletes expired single PUT objects and aborts unfinished multipart uploads. If the key cannot be confirmed absent, the row stays pending. Investigate storage failures before retrying. An assembled multipart object can indicate a lost completion response and should be recovered by retrying completion.
+
 ### The background check (EPSILON-120)
 
 A master can be up to 4 GiB, which is too much to read inside a request. So:
