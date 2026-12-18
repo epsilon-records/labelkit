@@ -308,7 +308,7 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
             "UPDATE label_sessions SET last_used_at=now()",
         ),
         (
-            "UPDATE memberships SET role='catalog_manager'",
+            "UPDATE memberships SET role='catalog_manager' WHERE user_id='10000000-0000-7000-8000-000000000001'",
             "UPDATE memberships SET role='owner'",
         ),
         (
