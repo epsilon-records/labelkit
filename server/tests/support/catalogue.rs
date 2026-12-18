@@ -380,9 +380,18 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
             .is_err()
     );
     host.domain = "one.invalid";
+    // Exercise a different valid session owner and demote the reviewing
+    // owner below without reinstating the revoked version 3 approver.
+    admin
+        .batch_execute(
+            "INSERT INTO memberships(org_id,user_id,role,onboarded_at)
+        SELECT org_id,'10000000-0000-7000-8000-000000000003','owner',now()
+        FROM memberships WHERE user_id='10000000-0000-7000-8000-000000000001'",
+        )
+        .unwrap();
     for (deny, restore) in [
         (
-            "UPDATE label_sessions SET user_id='10000000-0000-7000-8000-000000000002'",
+            "UPDATE label_sessions SET user_id='10000000-0000-7000-8000-000000000003'",
             "UPDATE label_sessions SET user_id='10000000-0000-7000-8000-000000000001'",
         ),
         (
@@ -395,7 +404,7 @@ fn pinned_owner_and_current_catalogue_required_until_enqueue() {
         ),
         (
             "UPDATE memberships SET role='catalog_manager' WHERE user_id='10000000-0000-7000-8000-000000000001'",
-            "UPDATE memberships SET role='owner'",
+            "UPDATE memberships SET role='owner' WHERE user_id='10000000-0000-7000-8000-000000000001'",
         ),
         (
             "UPDATE recordings SET title='stale' WHERE org_id='20000000-0000-7000-8000-000000000001'",
