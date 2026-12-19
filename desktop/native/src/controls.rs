@@ -149,11 +149,7 @@ impl Session {
         if s.revoked.load(std::sync::atomic::Ordering::Acquire) {
             // Detach both channels before accepting another event. Even a late
             // reply from an old worker can no longer reach the new form.
-            *s = Screen::new();
-            #[cfg(not(test))]
-            start(s, false);
-            s.select(Action::Send);
-            s.message = "Session changed or expired. Check your session or sign in again.".into();
+            lock_session(s);
         } else if input.is_empty() {
             if !poll(s) && self.revision != 0 {
                 return None;
@@ -347,7 +343,8 @@ mod tests {
         host.screen.render = json!({"name":"private-media"});
         host.screen.result = json!({"token":"private-review"});
         host.screen.consent = true;
-        tx.send(Ok(json!({"title":"private-late"}))).unwrap();
+        tx.send((None, Ok(json!({"title":"private-late"}))))
+            .unwrap();
         host.screen
             .revoked
             .store(true, std::sync::atomic::Ordering::Release);
@@ -359,6 +356,6 @@ mod tests {
         assert!(!answer.contains("private-") && !answer.contains("ConfirmTerms"));
         assert!(!host.screen.signed_in && !host.screen.consent && host.screen.paths.is_empty());
         assert!(host.screen.render.is_null() && host.screen.result.is_null());
-        assert!(jobs.try_recv().is_err() && tx.send(Ok(Value::Null)).is_err());
+        assert!(jobs.try_recv().is_err() && tx.send((None, Ok(Value::Null))).is_err());
     }
 }

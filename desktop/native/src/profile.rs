@@ -2,13 +2,16 @@ use super::*;
 use rusqlite::{Connection, OpenFlags};
 
 pub(super) fn private_dir(path: &Path) -> CmdResult<()> {
+    create_dir(path).map_err(err)
+}
+fn create_dir(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(path).map_err(err)
+    builder.create(path)
 }
 
 /// Never migrate the shipping profile in place. Copy SQLite through the backup API
@@ -178,8 +181,10 @@ pub(super) fn root() -> CmdResult<PathBuf> {
 }
 
 fn ensure_directory(path: &Path) -> CmdResult<()> {
-    if !path.try_exists().map_err(err)? {
-        private_dir(path)?;
+    match create_dir(path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(err(e)),
     }
     if !path.symlink_metadata().map_err(err)?.is_dir() {
         return Err("Cannot verify the workspace directory.".into());
@@ -381,6 +386,53 @@ mod continuity {
             *self.0.lock().unwrap() = None;
             Ok(())
         }
+    }
+
+    #[test]
+    fn expired_or_replaced_after_enqueue_never_reaches_screen() {
+        for (user, expires_at) in [("a", auth::now() - 1), ("b", auth::now() + 3600)] {
+            let store = Account::default();
+            let (tx, rx) = mpsc::channel();
+            let mut screen = Screen::new();
+            screen.replies = Some(rx);
+            screen.signed_in = true;
+            screen.select(Action::Overview);
+            tx.send((
+                Some("a".into()),
+                Ok(serde_json::json!({"payees":["private"]})),
+            ))
+            .unwrap();
+            store
+                .save(&Session {
+                    email: "a@example.invalid".into(),
+                    user_id: user.into(),
+                    expires_at,
+                    access_token: String::new(),
+                    refresh_token: String::new(),
+                })
+                .unwrap();
+            assert!(poll_from(&mut screen, &store));
+            assert!(!screen.signed_in && screen.result.is_null());
+            assert_eq!(screen.action, Action::Send);
+        }
+    }
+
+    #[test]
+    fn locked_profile_allows_only_account_recovery() {
+        let (sender, jobs) = mpsc::channel();
+        let mut screen = Screen::new();
+        screen.sender = Some(sender);
+        screen.receive(Ok(
+            serde_json::json!({"signed_in":false,"locked":"Recovery required"}),
+        ));
+        assert_eq!(screen.action, Action::Logout);
+        assert!(screen.locked && !screen.signed_in);
+        screen.submit(Action::Overview);
+        assert!(jobs.try_recv().is_err());
+        screen.submit(Action::Logout);
+        assert_eq!(jobs.try_recv().unwrap().action, Action::Logout);
+        screen.receive(Ok(Value::Null));
+        assert!(!screen.locked);
     }
 
     #[tokio::test]

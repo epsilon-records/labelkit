@@ -28,11 +28,14 @@ pub(crate) const PRODUCTION: bool = !cfg!(debug_assertions)
     && option_env!("LABELKIT_NATIVE_CHANNEL").is_some()
     && (!cfg!(target_os = "macos") || option_env!("LABELKIT_NATIVE_TEAM").is_some());
 
+type Reply = (Option<String>, CmdResult<Value>);
+
 struct Screen {
+    locked: bool,
     revoked: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sheet: sheet::Panel,
     sender: Option<Sender<Job>>,
-    replies: Option<Receiver<CmdResult<Value>>>,
+    replies: Option<Receiver<Reply>>,
     action: Action,
     fields: Vec<Field>,
     busy: bool,
@@ -58,6 +61,7 @@ struct Screen {
 impl Screen {
     fn new() -> Self {
         Self {
+            locked: false,
             revoked: Default::default(),
             sheet: Default::default(),
             sender: None,
@@ -136,7 +140,10 @@ impl Screen {
         if self.busy || self.smoke || (!self.sheet.invite.is_empty() && action != Sheet) {
             return;
         }
-        if !self.signed_in && !matches!(action, Session | Send | Verify | Request) {
+        if !(self.signed_in
+            || matches!(action, Session | Send | Verify | Request)
+            || (self.locked && action == Logout))
+        {
             return;
         }
         if action == ConfirmTerms
@@ -245,7 +252,7 @@ impl Screen {
                     self.clear_selection();
                     self.signed_in = false;
                     self.account.clear();
-                    self.select(Send);
+                    self.select(if self.locked { Logout } else { Send });
                 }
                 self.message = e;
                 return;
@@ -256,6 +263,7 @@ impl Screen {
                 // A refresh may return a different account. Never carry the previous
                 // release, draft or rendered media into a newly loaded session.
                 self.clear_selection();
+                self.locked = result["locked"].is_string();
                 self.signed_in = result["signed_in"] == true;
                 self.account = string(&result, "email");
                 if self.signed_in && result["offline"] == true {
@@ -265,8 +273,10 @@ impl Screen {
                     self.select(Search);
                     self.submit(Search);
                 } else {
-                    self.select(Send);
-                    if result["offline"] == true {
+                    self.select(if self.locked { Logout } else { Send });
+                    if self.locked {
+                        self.message = string(&result, "locked");
+                    } else if result["offline"] == true {
                         self.message = "Session expired. Connect and sign in again.".into();
                     }
                 }
@@ -279,6 +289,7 @@ impl Screen {
                 return;
             }
             Logout => {
+                self.locked = false;
                 self.clear_selection();
                 self.account.clear();
                 self.signed_in = false;
@@ -474,10 +485,10 @@ fn menu(s: &Screen) -> Form {
             ) {
                 continue;
             }
-            if matches!(action, Send | Verify | Request) && s.signed_in {
+            if matches!(action, Send | Verify | Request) && (s.signed_in || s.locked) {
                 continue;
             }
-            if action == Logout && !s.signed_in {
+            if action == Logout && !(s.signed_in || s.locked) {
                 continue;
             }
             if matches!(action, Campaign | Upload | Splits | Split | RemoveSplit)
@@ -857,12 +868,12 @@ fn start(s: &mut Screen, check: bool) {
         #[cfg(feature = "rehearsal")]
         if !smoke {
             rehearsal::serve(requests, |result| {
-                let _ = reply.send(result);
+                let _ = reply.send((None, result));
             });
             return;
         }
         if let Err(message) = workspace::serve(requests, &reply, revoked, smoke) {
-            let _ = reply.send(Err(message));
+            let _ = reply.send((None, Err(message)));
         }
     });
     if smoke {
@@ -871,10 +882,31 @@ fn start(s: &mut Screen, check: bool) {
         s.submit(Action::Session);
     }
 }
+fn lock_session(s: &mut Screen) {
+    *s = Screen::new();
+    #[cfg(not(test))]
+    start(s, false);
+    s.select(Action::Send);
+    s.message = "Session changed or expired. Check your session or sign in again.".into();
+}
+
 fn poll(s: &mut Screen) -> bool {
+    poll_from(s, &auth::Keychain)
+}
+fn poll_from(s: &mut Screen, store: &impl auth::Store) -> bool {
     if let Some(rx) = &s.replies {
         match rx.try_recv() {
-            Ok(reply) => {
+            Ok((identity, reply)) => {
+                if identity
+                    .as_ref()
+                    .is_some_and(|expected| auth::checked_user(store).as_ref() != Ok(expected))
+                {
+                    lock_session(s);
+                    return true;
+                }
+                if s.action == Action::Logout {
+                    s.locked = identity.is_some();
+                }
                 if s.smoke {
                     s.sender = None;
                     s.replies = None;

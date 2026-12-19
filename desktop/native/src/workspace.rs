@@ -85,7 +85,7 @@ impl Workspace {
 
 pub(super) fn serve(
     requests: Receiver<Job>,
-    reply: &Sender<CmdResult<Value>>,
+    reply: &Sender<Reply>,
     revoked: Arc<AtomicBool>,
     smoke: bool,
 ) -> CmdResult<()> {
@@ -101,7 +101,7 @@ pub(super) fn serve(
     ));
     if smoke {
         rt.block_on(info(&scratch))?;
-        let _ = reply.send(Ok(Value::Null));
+        let _ = reply.send((None, Ok(Value::Null)));
         return Ok(());
     }
     let root = profile::root()?;
@@ -114,50 +114,55 @@ pub(super) fn serve(
         });
     }
     let mut active: Option<Workspace> = None;
+    let mut identity: Option<String> = None;
     for job in requests {
         use Action::*;
         let action = job.action;
         // This includes Logout: a stale window cannot clear the replacement
         // account's credentials, even between two idle monitor ticks.
         if revoked.load(Ordering::Acquire)
-            || active
+            || identity
                 .as_ref()
-                .is_some_and(|space| !matches_user(&auth::Keychain, &space.user))
+                .is_some_and(|user| !matches_user(&auth::Keychain, user))
         {
             revoked.store(true, Ordering::Release);
             break;
         }
         let result = match action {
             Session | Verify | Logout => {
-                let previous = active.as_ref().map(|space| space.user.clone());
-                if let Some(old) = active.take() {
-                    if action == Logout {
-                        let _ = rt.block_on(transfers::dispatch(
-                            &old.db,
-                            &old.resume,
-                            Logout,
-                            None,
-                            &Value::Null,
-                        ));
-                    }
-                    drop(old);
-                }
+                let previous = identity.take();
+                let previous_db = active.take().map(|old| old.db.clone());
                 let response = match (action, previous) {
                     (Logout, Some(user)) => {
-                        rt.block_on(auth::WORKSPACE.scope(user, job.execute(&scratch)))
+                        let outcome =
+                            rt.block_on(auth::WORKSPACE.scope(user.clone(), job.execute(&scratch)));
+                        if outcome.is_ok() {
+                            if let Some(db) = previous_db {
+                                transfers::signed_out(&db.path)?;
+                            }
+                        } else if matches_user(&auth::Keychain, &user) {
+                            identity = Some(user);
+                        }
+                        outcome
                     }
                     (Logout, None) => Err("Check your account before signing out.".into()),
                     _ => rt.block_on(job.execute(&scratch)),
                 };
-                response.and_then(|answer| {
+                response.and_then(|mut answer| {
                     if answer["signed_in"] == true {
-                        active =
-                            Some(rt.block_on(Workspace::open(&root, &answer, revoked.clone()))?);
+                        identity = Some(string(&answer, "user_id"));
+                        match rt.block_on(Workspace::open(&root, &answer, revoked.clone())) {
+                            Ok(space) => active = Some(space),
+                            Err(message) => {
+                                answer["signed_in"] = Value::Bool(false);
+                                answer["locked"] = Value::String(message);
+                            }
+                        }
                     }
                     Ok(answer)
                 })
             }
-            Send | Request if active.is_none() => rt.block_on(job.execute(&scratch)),
+            Send | Request if identity.is_none() => rt.block_on(job.execute(&scratch)),
             _ => {
                 let Some(space) = active.as_ref() else {
                     revoked.store(true, Ordering::Release);
@@ -166,14 +171,14 @@ pub(super) fn serve(
                 rt.block_on(auth::WORKSPACE.scope(space.user.clone(), space.execute(job)))
             }
         };
-        if active
+        if identity
             .as_ref()
-            .is_some_and(|space| !matches_user(&auth::Keychain, &space.user))
+            .is_some_and(|user| !matches_user(&auth::Keychain, user))
         {
             revoked.store(true, Ordering::Release);
             break;
         }
-        if revoked.load(Ordering::Acquire) || reply.send(result).is_err() {
+        if revoked.load(Ordering::Acquire) || reply.send((identity.clone(), result)).is_err() {
             break;
         }
     }

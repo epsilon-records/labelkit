@@ -64,3 +64,5 @@ The remaining checks require separate environments.
 - **Installed identities** — Verify OS credential access across signed upgrades, including Keychain access controls, Windows Credential Manager and Linux Secret Service. A disposable credential test cannot prove access to a prior signed installation.
 - **Providers** — Verify token rotation, upload storage, account linking and post scheduling with authorised test accounts.
 - **Distribution** — Validate Developer ID, notarisation, Windows signing, production update channels, launcher replacement and trust-root rotation separately. Release remains disabled.
+
+Credential writes by these native builds use an OS file lock around the final comparison and Keychain mutation. That lock coordinates cooperating LabelKit processes only. Older builds, Keychain tools and external writers do not take it. Quit other versions before account changes.

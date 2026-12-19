@@ -57,6 +57,10 @@ fn pending(path: &Path, list: &[labelkit_uploads::Progress]) -> CmdResult<Vec<St
     Ok(ids)
 }
 
+pub(super) fn signed_out(path: &Path) -> CmdResult<()> {
+    forget(path, None)
+}
+
 pub(super) async fn dispatch(
     db: &AppState,
     sender: &tokio::sync::mpsc::UnboundedSender<Option<String>>,
