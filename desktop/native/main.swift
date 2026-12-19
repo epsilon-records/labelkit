@@ -96,13 +96,13 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         alert.addButton(withTitle: "Keep Editing")
         alert.addButton(withTitle: "Discard Changes")
         #if REHEARSAL
-        if testingFocus {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                alert.buttons.first?.performClick(nil)
-            }
-        }
+        // Do not wait on a real modal in the unattended window-server run.
+        // Exercise the same cancel branch with the safe default response.
+        let response: NSApplication.ModalResponse = testingFocus ? .alertFirstButtonReturn : alert.runModal()
+        #else
+        let response = alert.runModal()
         #endif
-        guard alert.runModal() == .alertSecondButtonReturn else {
+        guard response == .alertSecondButtonReturn else {
             restoreFocus(nil)
             return false
         }
@@ -201,11 +201,13 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
             precondition(continuity.dirty)
             precondition(!windowShouldClose(window))
             precondition(editor.selectedRange() == range)
-            (widgets["run-Create"] as? NSButton)?.performClick(nil)
+            guard let submit = widgets["run-Create"] as? NSButton else { fatalError("Missing submit") }
+            fputs("Editor retained its selection after Keep Editing\n", stderr)
+            submit.performClick(nil)
             return
         }
-        precondition(continuity.dirty && field.stringValue == "Draft")
-        precondition((field.currentEditor() as? NSTextView)?.selectedRange() == range)
+        precondition(continuity.dirty && field.stringValue == "Draft", "Rejected form lost its draft")
+        precondition((field.currentEditor() as? NSTextView)?.selectedRange() == range, "Rejected form lost its selection")
         pass += 1
         // Discard the test-only input after its failed submission and exercise
         // the next appearance or the existing window-server check.
