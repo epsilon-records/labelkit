@@ -76,7 +76,13 @@ export const KNOWN_API_ERROR_CODES = [
 	'no_active_plan',
 	'insufficient_credits',
 	'entitlement_unavailable',
-	'fair_use_exceeded'
+	'fair_use_exceeded',
+	'files_unavailable',
+	'file_too_large',
+	'storage_quota_exceeded',
+	'file_not_ready',
+	'file_in_use',
+	'file_hash_mismatch'
 ] as const;
 /** Codes AudioKit's contract marks deprecated: no longer returned, still recognised. */
 export const DEPRECATED_API_ERROR_CODES = [
