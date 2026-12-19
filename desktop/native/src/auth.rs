@@ -439,7 +439,9 @@ pub async fn auth_verify(email: String, code: String) -> CmdResult<AuthState> {
 
 pub async fn auth_sign_out() -> CmdResult<()> {
     let _guard = SESSION_LOCK.lock().await;
-    if let Some(s) = Keychain.load() {
+    let user = checked_user(&Keychain)?;
+    let original = Keychain.load().filter(|s| s.user_id == user);
+    if let Some(s) = &original {
         // Best effort: end the session on the server too; signing out works offline.
         let _ = reqwest::Client::new()
             .post(format!("{SUPABASE_URL}/auth/v1/logout"))
@@ -448,6 +450,9 @@ pub async fn auth_sign_out() -> CmdResult<()> {
             .timeout(std::time::Duration::from_secs(5))
             .send()
             .await;
+    }
+    if original.is_none() || Keychain.load() != original {
+        return Err("The session changed. Check your account again.".into());
     }
     Keychain.clear()
 }

@@ -117,11 +117,19 @@ pub(super) fn serve(
     for job in requests {
         use Action::*;
         let action = job.action;
-        if revoked.load(Ordering::Acquire) {
+        // This includes Logout: a stale window cannot clear the replacement
+        // account's credentials, even between two idle monitor ticks.
+        if revoked.load(Ordering::Acquire)
+            || active
+                .as_ref()
+                .is_some_and(|space| !matches_user(&auth::Keychain, &space.user))
+        {
+            revoked.store(true, Ordering::Release);
             break;
         }
         let result = match action {
             Session | Verify | Logout => {
+                let previous = active.as_ref().map(|space| space.user.clone());
                 if let Some(old) = active.take() {
                     if action == Logout {
                         let _ = rt.block_on(transfers::dispatch(
@@ -134,7 +142,14 @@ pub(super) fn serve(
                     }
                     drop(old);
                 }
-                rt.block_on(job.execute(&scratch)).and_then(|answer| {
+                let response = match (action, previous) {
+                    (Logout, Some(user)) => {
+                        rt.block_on(auth::WORKSPACE.scope(user, job.execute(&scratch)))
+                    }
+                    (Logout, None) => Err("Check your account before signing out.".into()),
+                    _ => rt.block_on(job.execute(&scratch)),
+                };
+                response.and_then(|answer| {
                     if answer["signed_in"] == true {
                         active =
                             Some(rt.block_on(Workspace::open(&root, &answer, revoked.clone()))?);
@@ -148,10 +163,6 @@ pub(super) fn serve(
                     revoked.store(true, Ordering::Release);
                     break;
                 };
-                if !matches_user(&auth::Keychain, &space.user) {
-                    revoked.store(true, Ordering::Release);
-                    break;
-                }
                 rt.block_on(auth::WORKSPACE.scope(space.user.clone(), space.execute(job)))
             }
         };
