@@ -223,7 +223,7 @@ impl Session {
         let test_press = rehearsal::next(s);
         #[cfg(not(feature = "rehearsal"))]
         let test_press: Option<&str> = None;
-        let state = json!({"testPress":test_press,"revision":self.revision,"controls":self.form,"sidebar":sidebar,"action":format!("{:?}",s.action),
+        let state = json!({"formId":s.form_id.to_string(),"failed":s.failed,"testPress":test_press,"revision":self.revision,"controls":self.form,"sidebar":sidebar,"action":format!("{:?}",s.action),
        "account":s.account,"effect":effect,"busy":s.busy,"message":s.message,"production":PRODUCTION});
         self.buffer = CString::new(state.to_string()).ok()?;
         Some(&self.buffer)
@@ -282,6 +282,23 @@ mod tests {
         session.handle(b"").unwrap();
         (session, jobs)
     }
+    #[test]
+    fn redraw_identity_survives_validation_but_not_reselection() {
+        let (mut host, jobs) = session(Action::Edit);
+        let token = host.screen.form_id;
+        host.screen.fields[1] = Field::new("edited");
+        host.screen.submit(Action::Edit);
+        assert_eq!(jobs.try_recv().unwrap().fields[1], "edited");
+        host.screen.receive(Err("invalid".into()));
+        assert!(host.screen.failed);
+        assert_eq!(host.screen.form_id, token);
+        assert_eq!(host.screen.fields[1].text, "edited");
+        host.screen.select(Action::Edit);
+        assert_ne!(host.screen.form_id, token);
+        assert!(host.screen.fields[1].text.is_empty());
+        assert!(!host.screen.failed);
+    }
+
     #[test]
     fn host_can_only_activate_a_current_control_with_its_current_fields() {
         let (mut host, jobs) = session(Action::Search);

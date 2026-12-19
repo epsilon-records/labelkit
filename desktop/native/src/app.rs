@@ -57,6 +57,8 @@ struct Screen {
     stage: String,
     selection: String,
     choices: Vec<(String, String)>,
+    form_id: uuid::Uuid,
+    failed: bool,
 }
 
 impl Screen {
@@ -87,6 +89,8 @@ impl Screen {
             stage: String::new(),
             selection: String::new(),
             choices: Vec::new(),
+            form_id: uuid::Uuid::now_v7(),
+            failed: false,
             smoke: std::env::var_os("LABELKIT_NATIVE_SMOKE").is_some(),
         }
     }
@@ -95,6 +99,8 @@ impl Screen {
         if self.busy || !self.sheet.invite.is_empty() {
             return;
         }
+        self.form_id = uuid::Uuid::now_v7();
+        self.failed = false;
         self.selection.clear();
         self.choices.clear();
         self.sheet = Default::default();
@@ -185,6 +191,7 @@ impl Screen {
             .any(|(name, input)| *name == "Save file" && input.text.is_empty())
             && action != Export
         {
+            self.failed = true;
             self.message = "Choose a destination first.".into();
             return;
         }
@@ -215,6 +222,7 @@ impl Screen {
         };
         if let Some(sender) = &self.sender {
             if sender.send(job).is_ok() {
+                self.failed = false;
                 self.busy = true;
                 self.message.clear();
                 self.action = action;
@@ -233,6 +241,7 @@ impl Screen {
                     self.consent = false;
                 }
             } else {
+                self.failed = true;
                 self.message = "Restart LabelKit to reconnect to the catalogue.".into();
             }
         }
@@ -241,6 +250,7 @@ impl Screen {
     fn receive(&mut self, reply: CmdResult<Value>) {
         use Action::*;
         self.busy = false;
+        self.failed = reply.is_err();
         if self.action == Sheet {
             self.sheet_reply(reply);
             return;

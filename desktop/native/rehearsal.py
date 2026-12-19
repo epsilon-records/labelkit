@@ -25,7 +25,10 @@ def window():
         try:
             subprocess.run(["swift", "window.swift", str(process.pid), str(log),
                             "Rehearsal About true"], check=True, timeout=120)
-            print("Visible bundle accepted the settings button and read the disposable catalogue")
+            print("Visible bundle passed light and dark focus, cancelled close, rejected submission and settings checks")
+        except subprocess.SubprocessError:
+            print(log.read_text(errors="replace")[-3500:], flush=True)
+            raise
         finally:
             process.kill()
             process.wait()
