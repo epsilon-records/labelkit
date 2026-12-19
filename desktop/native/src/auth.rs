@@ -37,6 +37,7 @@ pub struct Session {
 /// What the screen needs to know.
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthState {
+    pub user_id: Option<String>,
     pub signed_in: bool,
     pub email: Option<String>,
     /// Signed in from the stored session without reaching Supabase.
@@ -48,6 +49,19 @@ pub trait Store: Send + Sync {
     fn load(&self) -> Option<Session>;
     fn save(&self, s: &Session) -> Result<(), String>;
     fn clear(&self) -> Result<(), String>;
+    fn writer_lock(&self) -> CmdResult<Option<std::fs::File>> {
+        Ok(None)
+    }
+    fn commit(&self, expected: Option<&Session>, replacement: Option<&Session>) -> CmdResult<()> {
+        let _lock = self.writer_lock()?;
+        if self.load().as_ref() != expected {
+            return Err("The session changed. Check your account again.".into());
+        }
+        match replacement {
+            Some(next) => self.save(next),
+            None => self.clear(),
+        }
+    }
 }
 
 pub struct Keychain;
@@ -59,6 +73,20 @@ impl Keychain {
 }
 
 impl Store for Keychain {
+    fn writer_lock(&self) -> CmdResult<Option<std::fs::File>> {
+        let path = dirs::data_dir()
+            .ok_or("Missing application data directory.")?
+            .join(KEYCHAIN_SERVICE)
+            .join("credential.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(err)?;
+        file.lock().map_err(err)?;
+        Ok(Some(file))
+    }
     fn load(&self) -> Option<Session> {
         Self::entry().ok()?.load()
     }
@@ -87,7 +115,7 @@ impl Store for keyring::Entry {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -282,7 +310,10 @@ fn session_from(v: &serde_json::Value) -> Option<Session> {
     let expires_at = v["expires_at"].as_u64().unwrap_or(now() + expires_in);
     Some(Session {
         email: v["user"]["email"].as_str().unwrap_or("").to_string(),
-        user_id: v["user"]["id"].as_str().unwrap_or("").to_string(),
+        user_id: v["user"]["id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())?
+            .to_string(),
         access_token: access.to_string(),
         refresh_token: refresh.to_string(),
         expires_at,
@@ -292,9 +323,15 @@ fn session_from(v: &serde_json::Value) -> Option<Session> {
 /// The state at launch: a stored session counts as signed in; an expired one is refreshed when
 /// online and kept as it is when offline.
 pub async fn current(store: &dyn Store, client: &Client) -> AuthState {
-    let Some(s) = store.load() else {
+    let Some(s) = store.load().filter(|s| {
+        !s.user_id.trim().is_empty()
+            && WORKSPACE
+                .try_with(|expected| expected == &s.user_id)
+                .unwrap_or(true)
+    }) else {
         return AuthState {
             signed_in: false,
+            user_id: None,
             email: None,
             offline: false,
         };
@@ -302,6 +339,7 @@ pub async fn current(store: &dyn Store, client: &Client) -> AuthState {
     if s.expires_at > now() + 60 {
         return AuthState {
             signed_in: true,
+            user_id: Some(s.user_id.clone()),
             email: Some(s.email),
             offline: false,
         };
@@ -313,36 +351,99 @@ pub async fn current(store: &dyn Store, client: &Client) -> AuthState {
             } else {
                 fresh.email.clone()
             };
-            let _ = store.save(&Session {
-                email: email.clone(),
-                ..fresh
-            });
+            if fresh.user_id != s.user_id
+                || fresh.expires_at <= now()
+                || store
+                    .commit(
+                        Some(&s),
+                        Some(&Session {
+                            email: email.clone(),
+                            ..fresh
+                        }),
+                    )
+                    .is_err()
+            {
+                return AuthState {
+                    signed_in: false,
+                    user_id: None,
+                    email: None,
+                    offline: false,
+                };
+            }
             AuthState {
                 signed_in: true,
+                user_id: Some(s.user_id.clone()),
                 email: Some(email),
                 offline: false,
             }
         }
         Ok(None) => {
-            let _ = store.clear();
+            let _ = store.commit(Some(&s), None);
             AuthState {
                 signed_in: false,
+                user_id: None,
                 email: None,
                 offline: false,
             }
         }
+        Err(_) if store.load().as_ref() != Some(&s) => AuthState {
+            signed_in: false,
+            user_id: None,
+            email: None,
+            offline: false,
+        },
+        Err(_) if s.expires_at <= now() => AuthState {
+            signed_in: false,
+            // Only the worker gets the identity needed to discard the expired
+            // credential. It must not open a catalogue or expose the email.
+            user_id: Some(s.user_id),
+            email: None,
+            offline: true,
+        },
         Err(_) => AuthState {
             signed_in: true,
+            user_id: Some(s.user_id.clone()),
             email: Some(s.email),
             offline: true,
         },
     }
 }
 
+// All network and owner operations within a job must still belong to its workspace.
+tokio::task_local! {pub(crate) static WORKSPACE: String;}
+
+pub(crate) fn checked_user(store: &impl Store) -> CmdResult<String> {
+    let user = local_user(store, now())?;
+    check_scope(user)
+}
+
+// Only for credential refresh or disposal. Never grants local data access.
+pub(crate) fn stored_user(store: &impl Store) -> CmdResult<String> {
+    let user = store
+        .load()
+        .filter(|s| !s.user_id.trim().is_empty())
+        .ok_or("Missing session.")?
+        .user_id;
+    check_scope(user)
+}
+
+fn check_scope(user: String) -> CmdResult<String> {
+    if WORKSPACE
+        .try_with(|expected| expected != &user)
+        .unwrap_or(false)
+    {
+        return Err("Workspace changed. Check your session.".into());
+    }
+    Ok(user)
+}
+
 /// The signed-in session with a token good for the next minute, for calls made as the user.
 pub(crate) async fn session() -> Result<Session, String> {
     let _guard = SESSION_LOCK.lock().await;
-    let state = current(&Keychain, &Client::default()).await;
+    let expected = stored_user(&Keychain)?;
+    let state = WORKSPACE
+        .scope(expected.clone(), current(&Keychain, &Client::default()))
+        .await;
     if !state.signed_in {
         return Err("Sign in to LabelKit again.".into());
     }
@@ -351,13 +452,14 @@ pub(crate) async fn session() -> Result<Session, String> {
     }
     Keychain
         .load()
+        .filter(|s| s.user_id == expected && s.expires_at > now())
         .ok_or_else(|| "Sign in to LabelKit again.".to_string())
 }
 
 /// Serialize local owner operations with sign-out. Never refresh over the network here.
 pub(crate) async fn with_local_user<T>(f: impl FnOnce(&str) -> CmdResult<T>) -> CmdResult<T> {
     let _guard = SESSION_LOCK.lock().await;
-    f(&local_user(&Keychain, now())?)
+    f(&checked_user(&Keychain)?)
 }
 
 fn local_user(store: &impl Store, at: u64) -> CmdResult<String> {
@@ -365,7 +467,7 @@ fn local_user(store: &impl Store, at: u64) -> CmdResult<String> {
         .load()
         .filter(|s| s.expires_at > at && !s.user_id.trim().is_empty())
         .map(|s| s.user_id)
-        .ok_or_else(|| "Sign in again to open contract drafts.".to_string())
+        .ok_or_else(|| "Sign in again to open this workspace.".to_string())
 }
 
 // ---- commands
@@ -381,13 +483,15 @@ pub async fn auth_send_code(email: String) -> CmdResult<()> {
 
 pub async fn auth_verify(email: String, code: String) -> CmdResult<AuthState> {
     let _guard = SESSION_LOCK.lock().await;
+    let previous = Keychain.load();
     let mut s = Client::default().verify(&email, &code).await?;
     if s.email.is_empty() {
         s.email = email.trim().to_lowercase();
     }
-    Keychain.save(&s)?;
+    Keychain.commit(previous.as_ref(), Some(&s))?;
     Ok(AuthState {
         signed_in: true,
+        user_id: Some(s.user_id.clone()),
         email: Some(s.email),
         offline: false,
     })
@@ -395,7 +499,9 @@ pub async fn auth_verify(email: String, code: String) -> CmdResult<AuthState> {
 
 pub async fn auth_sign_out() -> CmdResult<()> {
     let _guard = SESSION_LOCK.lock().await;
-    if let Some(s) = Keychain.load() {
+    let user = stored_user(&Keychain)?;
+    let original = Keychain.load().filter(|s| s.user_id == user);
+    if let Some(s) = original.as_ref().filter(|s| s.expires_at > now()) {
         // Best effort: end the session on the server too; signing out works offline.
         let _ = reqwest::Client::new()
             .post(format!("{SUPABASE_URL}/auth/v1/logout"))
@@ -405,7 +511,10 @@ pub async fn auth_sign_out() -> CmdResult<()> {
             .send()
             .await;
     }
-    Keychain.clear()
+    if original.is_none() {
+        return Err("The session changed. Check your account again.".into());
+    }
+    Keychain.commit(original.as_ref(), None)
 }
 
 pub async fn auth_request_access(email: String, name: String, label: String) -> CmdResult<()> {
@@ -482,6 +591,11 @@ mod tests {
             "user": { "id": "u1", "email": "rook@example.test" }
         });
         assert_eq!(session_from(&v), Some(session(2_000_000_000)));
+        for id in [serde_json::Value::Null, serde_json::json!("   ")] {
+            let mut bad = v.clone();
+            bad["user"]["id"] = id;
+            assert!(session_from(&bad).is_none());
+        }
         assert_eq!(session_from(&serde_json::json!({ "user": {} })), None);
     }
 
@@ -521,13 +635,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_expired_session_stays_signed_in_offline() {
+    async fn an_expired_session_locks_offline() {
         // Port 9 (discard) refuses connections, as when the computer is offline.
         let client = Client::new("http://127.0.0.1:9");
         let store = Mem::default();
         store.save(&session(now() - 10)).unwrap();
         let st = current(&store, &client).await;
-        assert!(st.signed_in && st.offline);
+        assert!(!st.signed_in && st.offline && st.email.is_none());
+        assert_eq!(stored_user(&store).unwrap(), "u1");
+        assert!(checked_user(&store).is_err());
         assert!(store.load().is_some(), "the session is kept");
     }
 
@@ -548,5 +664,39 @@ mod tests {
                 .unwrap_err()
                 .contains("email")
         );
+    }
+
+    #[tokio::test]
+    async fn job_cannot_borrow_replacement_session() {
+        let store = Mem::default();
+        let mut first = session(now() + 3600);
+        store.save(&first).unwrap();
+        WORKSPACE
+            .scope(first.user_id.clone(), async {
+                assert!(checked_user(&store).is_ok());
+                first.user_id = "other".into();
+                store.save(&first).unwrap();
+                assert!(checked_user(&store).is_err());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn stale_refresh_and_signout_preserve_replacement() {
+        let store = Mem::default();
+        let original = session(now() + 3600);
+        let mut other = original.clone();
+        other.user_id = "other".into();
+        store.save(&other).unwrap();
+        assert!(store.commit(Some(&original), None).is_err());
+        assert!(store.commit(Some(&original), Some(&original)).is_err());
+        let client = Client::new("http://127.0.0.1:9");
+        let state = WORKSPACE
+            .scope(original.user_id.clone(), current(&store, &client))
+            .await;
+        assert!(!state.signed_in);
+        assert_eq!(store.load(), Some(other.clone()));
+        store.commit(Some(&other), None).unwrap();
+        assert!(store.load().is_none());
     }
 }

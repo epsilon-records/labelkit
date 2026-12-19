@@ -57,6 +57,31 @@ fn pending(path: &Path, list: &[labelkit_uploads::Progress]) -> CmdResult<Vec<St
     Ok(ids)
 }
 
+pub(super) fn signed_out(root: &Path, user: &str) -> CmdResult<()> {
+    // Cleanup also works after offline expiry, without reopening the catalogue.
+    let Ok(id) = uuid::Uuid::parse_str(user) else {
+        return Ok(());
+    };
+    if id.to_string() != user || id.is_nil() {
+        return Ok(());
+    }
+    let accounts = root.join("accounts");
+    let dir = accounts.join(user);
+    let journal = dir.join("native-resume.db");
+    for path in [&accounts, &dir, &journal] {
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Ok(meta)
+                if (path == &journal && meta.is_file()) || (path != &journal && meta.is_dir()) =>
+            {
+                ()
+            }
+            _ => return Err("Signed out. The transfer journal needs inspection.".into()),
+        }
+    }
+    forget(&journal, None)
+}
+
 pub(super) async fn dispatch(
     db: &AppState,
     sender: &tokio::sync::mpsc::UnboundedSender<Option<String>>,
