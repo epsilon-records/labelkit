@@ -88,6 +88,7 @@ pub(super) fn serve(
     reply: &Sender<Reply>,
     revoked: Arc<AtomicBool>,
     smoke: bool,
+    mut identity: Option<String>,
 ) -> CmdResult<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -114,16 +115,20 @@ pub(super) fn serve(
         });
     }
     let mut active: Option<Workspace> = None;
-    let mut identity: Option<String> = None;
+
     for job in requests {
         use Action::*;
         let action = job.action;
         // This includes Logout: a stale window cannot clear the replacement
         // account's credentials, even between two idle monitor ticks.
         if revoked.load(Ordering::Acquire)
-            || identity
-                .as_ref()
-                .is_some_and(|user| !matches_user(&auth::Keychain, user))
+            || identity.as_ref().is_some_and(|user| {
+                if matches!(action, Session | Logout) {
+                    auth::stored_user(&auth::Keychain).as_ref() != Ok(user)
+                } else {
+                    !matches_user(&auth::Keychain, user)
+                }
+            })
         {
             revoked.store(true, Ordering::Release);
             break;
@@ -131,19 +136,20 @@ pub(super) fn serve(
         let result = match action {
             Session | Verify | Logout => {
                 let previous = identity.take();
-                let previous_db = active.take().map(|old| old.db.clone());
+                drop(active.take());
                 let response = match (action, previous) {
                     (Logout, Some(user)) => {
                         let outcome =
                             rt.block_on(auth::WORKSPACE.scope(user.clone(), job.execute(&scratch)));
                         if outcome.is_ok() {
-                            if let Some(db) = previous_db {
-                                transfers::signed_out(&db.path)?;
-                            }
+                            transfers::signed_out(&root, &user)?;
                         } else if matches_user(&auth::Keychain, &user) {
                             identity = Some(user);
                         }
                         outcome
+                    }
+                    (Session, Some(user)) => {
+                        rt.block_on(auth::WORKSPACE.scope(user, job.execute(&scratch)))
                     }
                     (Logout, None) => Err("Check your account before signing out.".into()),
                     _ => rt.block_on(job.execute(&scratch)),
@@ -159,6 +165,13 @@ pub(super) fn serve(
                             }
                         }
                     }
+                    if answer["signed_in"] == false
+                        && answer["offline"] == true
+                        && answer["user_id"].is_string()
+                    {
+                        identity = Some(string(&answer, "user_id"));
+                        answer["locked"] = Value::String("Session expired. Check your session online or sign out to remove the saved credential.".into());
+                    }
                     Ok(answer)
                 })
             }
@@ -171,10 +184,13 @@ pub(super) fn serve(
                 rt.block_on(auth::WORKSPACE.scope(space.user.clone(), space.execute(job)))
             }
         };
-        if identity
-            .as_ref()
-            .is_some_and(|user| !matches_user(&auth::Keychain, user))
-        {
+        if identity.as_ref().is_some_and(|user| {
+            if active.is_none() {
+                auth::stored_user(&auth::Keychain).as_ref() != Ok(user)
+            } else {
+                !matches_user(&auth::Keychain, user)
+            }
+        }) {
             revoked.store(true, Ordering::Release);
             break;
         }

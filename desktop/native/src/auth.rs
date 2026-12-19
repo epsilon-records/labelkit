@@ -386,9 +386,17 @@ pub async fn current(store: &dyn Store, client: &Client) -> AuthState {
                 offline: false,
             }
         }
-        Err(_) if store.load().as_ref() != Some(&s) || s.expires_at <= now() => AuthState {
+        Err(_) if store.load().as_ref() != Some(&s) => AuthState {
             signed_in: false,
             user_id: None,
+            email: None,
+            offline: false,
+        },
+        Err(_) if s.expires_at <= now() => AuthState {
+            signed_in: false,
+            // Only the worker gets the identity needed to discard the expired
+            // credential. It must not open a catalogue or expose the email.
+            user_id: Some(s.user_id),
             email: None,
             offline: true,
         },
@@ -406,6 +414,20 @@ tokio::task_local! {pub(crate) static WORKSPACE: String;}
 
 pub(crate) fn checked_user(store: &impl Store) -> CmdResult<String> {
     let user = local_user(store, now())?;
+    check_scope(user)
+}
+
+// Only for credential refresh or disposal. Never grants local data access.
+pub(crate) fn stored_user(store: &impl Store) -> CmdResult<String> {
+    let user = store
+        .load()
+        .filter(|s| !s.user_id.trim().is_empty())
+        .ok_or("Missing session.")?
+        .user_id;
+    check_scope(user)
+}
+
+fn check_scope(user: String) -> CmdResult<String> {
     if WORKSPACE
         .try_with(|expected| expected != &user)
         .unwrap_or(false)
@@ -418,7 +440,7 @@ pub(crate) fn checked_user(store: &impl Store) -> CmdResult<String> {
 /// The signed-in session with a token good for the next minute, for calls made as the user.
 pub(crate) async fn session() -> Result<Session, String> {
     let _guard = SESSION_LOCK.lock().await;
-    let expected = checked_user(&Keychain)?;
+    let expected = stored_user(&Keychain)?;
     let state = WORKSPACE
         .scope(expected.clone(), current(&Keychain, &Client::default()))
         .await;
@@ -477,9 +499,9 @@ pub async fn auth_verify(email: String, code: String) -> CmdResult<AuthState> {
 
 pub async fn auth_sign_out() -> CmdResult<()> {
     let _guard = SESSION_LOCK.lock().await;
-    let user = checked_user(&Keychain)?;
+    let user = stored_user(&Keychain)?;
     let original = Keychain.load().filter(|s| s.user_id == user);
-    if let Some(s) = &original {
+    if let Some(s) = original.as_ref().filter(|s| s.expires_at > now()) {
         // Best effort: end the session on the server too; signing out works offline.
         let _ = reqwest::Client::new()
             .post(format!("{SUPABASE_URL}/auth/v1/logout"))
@@ -620,6 +642,8 @@ mod tests {
         store.save(&session(now() - 10)).unwrap();
         let st = current(&store, &client).await;
         assert!(!st.signed_in && st.offline && st.email.is_none());
+        assert_eq!(stored_user(&store).unwrap(), "u1");
+        assert!(checked_user(&store).is_err());
         assert!(store.load().is_some(), "the session is kept");
     }
 

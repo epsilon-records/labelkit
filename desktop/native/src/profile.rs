@@ -395,6 +395,7 @@ mod continuity {
             let (tx, rx) = mpsc::channel();
             let mut screen = Screen::new();
             screen.replies = Some(rx);
+            screen.identity = Some("a".into());
             screen.signed_in = true;
             screen.select(Action::Overview);
             tx.send((
@@ -413,7 +414,14 @@ mod continuity {
                 .unwrap();
             assert!(poll_from(&mut screen, &store));
             assert!(!screen.signed_in && screen.result.is_null());
-            assert_eq!(screen.action, Action::Send);
+            assert_eq!(
+                screen.action,
+                if user == "a" {
+                    Action::Logout
+                } else {
+                    Action::Send
+                }
+            );
         }
     }
 

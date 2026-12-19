@@ -149,7 +149,7 @@ impl Session {
         if s.revoked.load(std::sync::atomic::Ordering::Acquire) {
             // Detach both channels before accepting another event. Even a late
             // reply from an old worker can no longer reach the new form.
-            lock_session(s);
+            lock_session(s, &auth::Keychain);
         } else if input.is_empty() {
             if !poll(s) && self.revision != 0 {
                 return None;

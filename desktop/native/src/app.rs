@@ -32,6 +32,7 @@ type Reply = (Option<String>, CmdResult<Value>);
 
 struct Screen {
     locked: bool,
+    identity: Option<String>,
     revoked: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sheet: sheet::Panel,
     sender: Option<Sender<Job>>,
@@ -62,6 +63,7 @@ impl Screen {
     fn new() -> Self {
         Self {
             locked: false,
+            identity: None,
             revoked: Default::default(),
             sheet: Default::default(),
             sender: None,
@@ -864,6 +866,7 @@ fn start(s: &mut Screen, check: bool) {
     s.replies = Some(replies);
     let smoke = s.smoke;
     let revoked = s.revoked.clone();
+    let identity = s.identity.clone();
     std::thread::spawn(move || {
         #[cfg(feature = "rehearsal")]
         if !smoke {
@@ -872,7 +875,7 @@ fn start(s: &mut Screen, check: bool) {
             });
             return;
         }
-        if let Err(message) = workspace::serve(requests, &reply, revoked, smoke) {
+        if let Err(message) = workspace::serve(requests, &reply, revoked, smoke, identity) {
             let _ = reply.send((None, Err(message)));
         }
     });
@@ -882,11 +885,20 @@ fn start(s: &mut Screen, check: bool) {
         s.submit(Action::Session);
     }
 }
-fn lock_session(s: &mut Screen) {
+fn lock_session(s: &mut Screen, store: &impl auth::Store) {
+    let expired = s.identity.take().filter(|id| {
+        auth::stored_user(store).as_ref() == Ok(id) && auth::checked_user(store).is_err()
+    });
     *s = Screen::new();
+    s.locked = expired.is_some();
+    s.identity = expired;
     #[cfg(not(test))]
     start(s, false);
-    s.select(Action::Send);
+    s.select(if s.locked {
+        Action::Logout
+    } else {
+        Action::Send
+    });
     s.message = "Session changed or expired. Check your session or sign in again.".into();
 }
 
@@ -897,13 +909,19 @@ fn poll_from(s: &mut Screen, store: &impl auth::Store) -> bool {
     if let Some(rx) = &s.replies {
         match rx.try_recv() {
             Ok((identity, reply)) => {
-                if identity
-                    .as_ref()
-                    .is_some_and(|expected| auth::checked_user(store).as_ref() != Ok(expected))
-                {
-                    lock_session(s);
+                let locked = reply.as_ref().is_ok_and(|v| v["locked"].is_string());
+                if identity.as_ref().is_some_and(|expected| {
+                    let actual = if locked {
+                        auth::stored_user(store)
+                    } else {
+                        auth::checked_user(store)
+                    };
+                    actual.as_ref() != Ok(expected)
+                }) {
+                    lock_session(s, store);
                     return true;
                 }
+                s.identity = identity.clone();
                 if s.action == Action::Logout {
                     s.locked = identity.is_some();
                 }
