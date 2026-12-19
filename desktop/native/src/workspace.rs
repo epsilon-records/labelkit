@@ -1,0 +1,170 @@
+//! One set of pending reviews, media, listeners and jobs per authenticated workspace.
+use super::*;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::task::JoinHandle;
+
+struct Workspace {
+    user: String,
+    db: Arc<AppState>,
+    resume: UnboundedSender<Option<String>>,
+    worker: JoinHandle<()>,
+    monitor: JoinHandle<()>,
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        self.monitor.abort();
+        self.worker.abort();
+        self.db.invitations.clear();
+    }
+}
+
+fn matches_user(store: &impl auth::Store, user: &str) -> bool {
+    auth::checked_user(store).is_ok_and(|id| id == user)
+}
+
+impl Workspace {
+    async fn open(root: &Path, answer: &Value, revoked: Arc<AtomicBool>) -> CmdResult<Self> {
+        let user = string(answer, "user_id");
+        if !matches_user(&auth::Keychain, &user) {
+            return Err("Check your account again.".into());
+        }
+        let db = Arc::new(profile::account(root, &user)?);
+        let (resume, commands) = tokio::sync::mpsc::unbounded_channel();
+        let worker =
+            tokio::spawn(auth::WORKSPACE.scope(user.clone(), transfers::run(db.clone(), commands)));
+        let monitored = user.clone();
+        let abort = worker.abort_handle();
+        let invites = db.clone();
+        let monitor = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                if !matches_user(&auth::Keychain, &monitored) {
+                    revoked.store(true, Ordering::Release);
+                    abort.abort();
+                    invites.invitations.clear();
+                    break;
+                }
+            }
+        });
+        let active = Self {
+            user,
+            db,
+            resume,
+            worker,
+            monitor,
+        };
+        // An unavailable transfer journal must not grant access or auto-resume.
+        if auth::WORKSPACE
+            .scope(
+                active.user.clone(),
+                transfers::dispatch(&active.db, &active.resume, Action::Session, None, answer),
+            )
+            .await
+            .is_err()
+        {
+            eprintln!("Transfer recovery suspended.");
+        }
+        Ok(active)
+    }
+
+    async fn execute(&self, job: Job) -> CmdResult<Value> {
+        let action = job.action;
+        let transfer =
+            matches!(action, Action::Resume | Action::Stop).then(|| job.fields[0].clone());
+        let answer = job.execute(&self.db).await?;
+        auth::checked_user(&auth::Keychain)?;
+        transfers::dispatch(&self.db, &self.resume, action, transfer, &answer).await?;
+        Ok(answer)
+    }
+}
+
+pub(super) fn serve(
+    requests: Receiver<Job>,
+    reply: &Sender<CmdResult<Value>>,
+    revoked: Arc<AtomicBool>,
+    smoke: bool,
+) -> CmdResult<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(err)?;
+    // Sign-in and smoke checks never touch the user's catalogue.
+    let scratch = Arc::new(profile::state(
+        PathBuf::new(),
+        Catalogue::open_in_memory("session").map_err(err)?,
+    ));
+    if smoke {
+        rt.block_on(info(&scratch))?;
+        let _ = reply.send(Ok(Value::Null));
+        return Ok(());
+    }
+    let root = profile::root()?;
+    if PRODUCTION {
+        let lock = root.join("update.lock");
+        rt.spawn(async move {
+            if let Err(e) = updates::check(lock).await {
+                eprintln!("Native update skipped: {e}");
+            }
+        });
+    }
+    let mut active: Option<Workspace> = None;
+    for job in requests {
+        use Action::*;
+        let action = job.action;
+        if revoked.load(Ordering::Acquire) {
+            break;
+        }
+        let result = match action {
+            Session | Verify | Logout => {
+                if let Some(old) = active.take() {
+                    if action == Logout {
+                        let _ = rt.block_on(transfers::dispatch(
+                            &old.db,
+                            &old.resume,
+                            Logout,
+                            None,
+                            &Value::Null,
+                        ));
+                    }
+                    drop(old);
+                }
+                rt.block_on(job.execute(&scratch)).and_then(|answer| {
+                    if answer["signed_in"] == true {
+                        active =
+                            Some(rt.block_on(Workspace::open(&root, &answer, revoked.clone()))?);
+                    }
+                    Ok(answer)
+                })
+            }
+            Send | Request if active.is_none() => rt.block_on(job.execute(&scratch)),
+            _ => {
+                let Some(space) = active.as_ref() else {
+                    revoked.store(true, Ordering::Release);
+                    break;
+                };
+                if !matches_user(&auth::Keychain, &space.user) {
+                    revoked.store(true, Ordering::Release);
+                    break;
+                }
+                rt.block_on(auth::WORKSPACE.scope(space.user.clone(), space.execute(job)))
+            }
+        };
+        if active
+            .as_ref()
+            .is_some_and(|space| !matches_user(&auth::Keychain, &space.user))
+        {
+            revoked.store(true, Ordering::Release);
+            break;
+        }
+        if revoked.load(Ordering::Acquire) || reply.send(result).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}

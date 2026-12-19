@@ -113,7 +113,7 @@ pub(super) fn initialize() -> CmdResult<()> {
                 user_id: phase.clone(),
                 access_token: uuid::Uuid::now_v7().to_string(),
                 refresh_token: uuid::Uuid::now_v7().to_string(),
-                expires_at: 1,
+                expires_at: crate::auth::now() + 55,
             };
             account.save(&session)?;
             std::fs::write(receipt, fingerprint(&session)).map_err(err)?;

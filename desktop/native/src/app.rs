@@ -16,6 +16,7 @@ mod sheet;
 compile_error!("The disposable rehearsal cannot be built for release.");
 mod transfers;
 mod updates;
+mod workspace;
 
 pub(crate) const PRODUCTION: bool = !cfg!(debug_assertions)
     && !cfg!(test)
@@ -28,6 +29,7 @@ pub(crate) const PRODUCTION: bool = !cfg!(debug_assertions)
     && (!cfg!(target_os = "macos") || option_env!("LABELKIT_NATIVE_TEAM").is_some());
 
 struct Screen {
+    revoked: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sheet: sheet::Panel,
     sender: Option<Sender<Job>>,
     replies: Option<Receiver<CmdResult<Value>>>,
@@ -56,6 +58,7 @@ struct Screen {
 impl Screen {
     fn new() -> Self {
         Self {
+            revoked: Default::default(),
             sheet: Default::default(),
             sender: None,
             replies: None,
@@ -238,6 +241,11 @@ impl Screen {
             Err(e) => {
                 if self.action == Verify {
                     self.fields[1] = Field::new("");
+                } else if matches!(self.action, Session | Logout) {
+                    self.clear_selection();
+                    self.signed_in = false;
+                    self.account.clear();
+                    self.select(Send);
                 }
                 self.message = e;
                 return;
@@ -250,7 +258,7 @@ impl Screen {
                 self.clear_selection();
                 self.signed_in = result["signed_in"] == true;
                 self.account = string(&result, "email");
-                if result["offline"] == true {
+                if self.signed_in && result["offline"] == true {
                     self.account.push_str(" · Offline");
                 }
                 if self.signed_in {
@@ -258,6 +266,9 @@ impl Screen {
                     self.submit(Search);
                 } else {
                     self.select(Send);
+                    if result["offline"] == true {
+                        self.message = "Session expired. Connect and sign in again.".into();
+                    }
                 }
                 return;
             }
@@ -827,7 +838,7 @@ fn view(s: &Screen) -> (usize, Form) {
     (list.0.len(), list.child(pane))
 }
 
-fn start(s: &mut Screen) {
+fn start(s: &mut Screen, check: bool) {
     #[cfg(not(feature = "rehearsal"))]
     if std::env::var_os("LABELKIT_TEST_ID").is_some() {
         panic!("Build with --features rehearsal for disposable automation");
@@ -841,6 +852,7 @@ fn start(s: &mut Screen) {
     s.sender = Some(send);
     s.replies = Some(replies);
     let smoke = s.smoke;
+    let revoked = s.revoked.clone();
     std::thread::spawn(move || {
         #[cfg(feature = "rehearsal")]
         if !smoke {
@@ -849,64 +861,13 @@ fn start(s: &mut Screen) {
             });
             return;
         }
-        let init = profile::open().and_then(|db| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .map(|rt| (db, rt))
-                .map_err(err)
-        });
-        let (db, rt) = match init {
-            Ok(pair) => pair,
-            Err(error) => {
-                let _ = reply.send(Err(error));
-
-                return;
-            }
-        };
-        if smoke {
-            let result = rt.block_on(info(&db)).map(|_| Value::Null);
-            let _ = reply.send(result);
-
-            return;
+        if let Err(message) = workspace::serve(requests, &reply, revoked, smoke) {
+            let _ = reply.send(Err(message));
         }
-        if PRODUCTION {
-            let lock_path = db.path.with_file_name("update.lock");
-            rt.spawn(async move {
-                if let Err(e) = updates::check(lock_path).await {
-                    eprintln!("Native update skipped: {e}");
-                }
-            });
-        }
-        let db = std::sync::Arc::new(db);
-        let (resume, commands) = tokio::sync::mpsc::unbounded_channel();
-        rt.spawn(transfers::run(db.clone(), commands));
-        for job in requests {
-            let action = job.action;
-            let transfer =
-                matches!(action, Action::Resume | Action::Stop).then(|| job.fields[0].clone());
-            let mut result = rt.block_on(job.execute(&db));
-            if let Ok(answer) = &result {
-                if let Err(message) =
-                    rt.block_on(transfers::dispatch(&db, &resume, action, transfer, answer))
-                {
-                    if matches!(action, Action::Session | Action::Logout | Action::Verify) {
-                        eprintln!("Transfer recovery suspended: {message}");
-                    } else {
-                        result = Err(message);
-                    }
-                }
-            }
-            if reply.send(result).is_err() {
-                break;
-            }
-        }
-        db.invitations.clear();
     });
     if smoke {
         s.busy = true;
-    } else {
+    } else if check {
         s.submit(Action::Session);
     }
 }
@@ -934,11 +895,9 @@ fn poll(s: &mut Screen) -> bool {
                 return true;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                s.sheet = Default::default();
-                s.result = Value::Null;
-                s.sender = None;
-                s.replies = None;
-                s.busy = false;
+                let message = std::mem::take(&mut s.message);
+                *s = Screen::new();
+                s.message = message;
                 if s.message.is_empty() {
                     s.message = "Catalogue service stopped.".into();
                 }

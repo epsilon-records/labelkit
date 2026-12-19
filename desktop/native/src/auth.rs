@@ -37,6 +37,7 @@ pub struct Session {
 /// What the screen needs to know.
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthState {
+    pub user_id: Option<String>,
     pub signed_in: bool,
     pub email: Option<String>,
     /// Signed in from the stored session without reaching Supabase.
@@ -87,7 +88,7 @@ impl Store for keyring::Entry {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -295,13 +296,15 @@ pub async fn current(store: &dyn Store, client: &Client) -> AuthState {
     let Some(s) = store.load() else {
         return AuthState {
             signed_in: false,
+            user_id: None,
             email: None,
             offline: false,
         };
     };
-    if s.expires_at > now() + 60 {
+    if s.expires_at > now() + 60 && !s.user_id.trim().is_empty() {
         return AuthState {
             signed_in: true,
+            user_id: Some(s.user_id.clone()),
             email: Some(s.email),
             offline: false,
         };
@@ -313,35 +316,74 @@ pub async fn current(store: &dyn Store, client: &Client) -> AuthState {
             } else {
                 fresh.email.clone()
             };
-            let _ = store.save(&Session {
-                email: email.clone(),
-                ..fresh
-            });
+            if fresh.user_id != s.user_id
+                || fresh.expires_at <= now()
+                || store.load().as_ref() != Some(&s)
+                || store
+                    .save(&Session {
+                        email: email.clone(),
+                        ..fresh
+                    })
+                    .is_err()
+            {
+                return AuthState {
+                    signed_in: false,
+                    user_id: None,
+                    email: None,
+                    offline: false,
+                };
+            }
             AuthState {
                 signed_in: true,
+                user_id: Some(s.user_id.clone()),
                 email: Some(email),
                 offline: false,
             }
         }
         Ok(None) => {
-            let _ = store.clear();
+            if store.load().as_ref() == Some(&s) {
+                let _ = store.clear();
+            }
             AuthState {
                 signed_in: false,
+                user_id: None,
                 email: None,
                 offline: false,
             }
         }
+        Err(_) if s.expires_at <= now() || s.user_id.trim().is_empty() => AuthState {
+            signed_in: false,
+            user_id: None,
+            email: None,
+            offline: true,
+        },
         Err(_) => AuthState {
             signed_in: true,
+            user_id: Some(s.user_id.clone()),
             email: Some(s.email),
             offline: true,
         },
     }
 }
 
+// All network and owner operations within a job must still belong to its workspace.
+tokio::task_local! {pub(crate) static WORKSPACE: String;}
+
+pub(crate) fn checked_user(store: &impl Store) -> CmdResult<String> {
+    let user = local_user(store, now())?;
+    if WORKSPACE
+        .try_with(|expected| expected != &user)
+        .unwrap_or(false)
+    {
+        return Err("Workspace changed. Check your session.".into());
+    }
+    Ok(user)
+}
+
 /// The signed-in session with a token good for the next minute, for calls made as the user.
 pub(crate) async fn session() -> Result<Session, String> {
     let _guard = SESSION_LOCK.lock().await;
+    let expected = checked_user(&Keychain)?;
     let state = current(&Keychain, &Client::default()).await;
     if !state.signed_in {
         return Err("Sign in to LabelKit again.".into());
@@ -351,13 +393,14 @@ pub(crate) async fn session() -> Result<Session, String> {
     }
     Keychain
         .load()
+        .filter(|s| s.user_id == expected && s.expires_at > now())
         .ok_or_else(|| "Sign in to LabelKit again.".to_string())
 }
 
 /// Serialize local owner operations with sign-out. Never refresh over the network here.
 pub(crate) async fn with_local_user<T>(f: impl FnOnce(&str) -> CmdResult<T>) -> CmdResult<T> {
     let _guard = SESSION_LOCK.lock().await;
-    f(&local_user(&Keychain, now())?)
+    f(&checked_user(&Keychain)?)
 }
 
 fn local_user(store: &impl Store, at: u64) -> CmdResult<String> {
@@ -365,7 +408,7 @@ fn local_user(store: &impl Store, at: u64) -> CmdResult<String> {
         .load()
         .filter(|s| s.expires_at > at && !s.user_id.trim().is_empty())
         .map(|s| s.user_id)
-        .ok_or_else(|| "Sign in again to open contract drafts.".to_string())
+        .ok_or_else(|| "Sign in again to open this workspace.".to_string())
 }
 
 // ---- commands
@@ -388,6 +431,7 @@ pub async fn auth_verify(email: String, code: String) -> CmdResult<AuthState> {
     Keychain.save(&s)?;
     Ok(AuthState {
         signed_in: true,
+        user_id: Some(s.user_id.clone()),
         email: Some(s.email),
         offline: false,
     })
@@ -521,13 +565,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_expired_session_stays_signed_in_offline() {
+    async fn an_expired_session_locks_offline() {
         // Port 9 (discard) refuses connections, as when the computer is offline.
         let client = Client::new("http://127.0.0.1:9");
         let store = Mem::default();
         store.save(&session(now() - 10)).unwrap();
         let st = current(&store, &client).await;
-        assert!(st.signed_in && st.offline);
+        assert!(!st.signed_in && st.offline && st.email.is_none());
         assert!(store.load().is_some(), "the session is kept");
     }
 
@@ -548,5 +592,20 @@ mod tests {
                 .unwrap_err()
                 .contains("email")
         );
+    }
+
+    #[tokio::test]
+    async fn job_cannot_borrow_replacement_session() {
+        let store = Mem::default();
+        let mut first = session(now() + 3600);
+        store.save(&first).unwrap();
+        WORKSPACE
+            .scope(first.user_id.clone(), async {
+                assert!(checked_user(&store).is_ok());
+                first.user_id = "other".into();
+                store.save(&first).unwrap();
+                assert!(checked_user(&store).is_err());
+            })
+            .await;
     }
 }
