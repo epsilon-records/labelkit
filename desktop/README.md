@@ -10,7 +10,7 @@ catalogue. Uploading attachments requires an explicit destination.
   overwritten. Anything LabelKit cannot hold (deals, rights, territories) is listed, not guessed.
 - **Edit** releases and tracks from the keyboard. `/` searches, `⌘L` goes to the list, `↑↓`
   moves, `⏎` edits. In the track list, `⌥↑↓` reorders and `⌫` removes a track (the recording
-  stays). Enter or leaving a field saves it; Escape puts the old value back. Dates are typed day
+  stays). Use the save action to commit an edit. Escape cancels it. Dates are typed day
   first (15-01-2027).
 - **Check masters and covers** locally. Drop WAV masters and the JPEG or PNG cover on a release.
   A master named with its track's ISRC goes to that track; a single master goes to the selected
@@ -26,11 +26,9 @@ catalogue. Uploading attachments requires an explicit destination.
 
 ## Local contracts
 
-On a release, choose **Open owner drafts**. Paste supplied Markdown, fill in the terms,
-preview and explicitly save. Each release has one draft history. Reopening starts from
-the latest saved template. Unsaved edits are discarded when leaving the release.
-Only plain text and heading levels 1–3 are supported. The editor lists the available
-double-brace fields. Catalogue values are inserted once as literal text.
+On a release, choose **Preview contract**. Paste supplied Markdown, fill in the terms,
+preview and explicitly save. Each release has one draft history. Use **Draft history** to review saved versions. Unsaved edits are discarded when leaving the release.
+Only plain text and heading levels 1–3 are supported. Catalogue values are inserted once as literal text.
 
 Rates are percentages with up to four decimal places. Advances use up to six decimal
 places in the entered currency. Use a decimal point or comma without grouping.
@@ -48,7 +46,7 @@ file with OS permissions. Anyone with direct file access can bypass application 
 
 On the release, choose **Review split sheet** under royalty splits. Check the manual
 shares and label remainder (integer parts per million, totalling 100%). Select the
-Mac’s private Wi-Fi address and open one named invitation at a time. Only this last
+computer’s private Wi-Fi address and open one named invitation at a time. Only this last
 step starts a listener. Allow local network access if macOS asks. On the same subnet,
 scan the QR code, check all shares and the sheet digest against the Mac, type the
 invited name exactly, check agreement and choose **Sign split sheet**.
@@ -76,7 +74,7 @@ The phone page has no external assets. HTTP is unencrypted and unauthenticated.
 Anyone who sees the QR can read the shares and submit a name. An interceptor could
 alter the phone display or relay a matching code. The comparison code identifies a
 submission and cannot prove identity or secure the channel. Names are self-declared,
-the Mac supplies the clock and local database integrity is trusted. Closing cannot
+the computer supplies the clock and local database integrity is trusted. Closing cannot
 erase copies already seen.
 
 ### Granting and revoking local access
@@ -99,7 +97,7 @@ If either is unknown, leave access disabled. There is no in-app grant command.
    ```
 
 3. Commit and verify with the same bindings. Expect one row after a grant and
-   zero after revocation. Reopen LabelKit and check **Open owner drafts**.
+   zero after revocation. Reopen LabelKit and check **Preview contract**.
    Revocation preserves saved versions and the audit history.
 
    ```sql
@@ -155,7 +153,7 @@ zero rates and shares above 100% are rejected.
 **Owner decisions for EPSILON-272.** A nonzero advance requires verified
 payment and recoupment history plus explicit owner approval. For a new
 advance choose the release when recording it in Royalties. For an existing
-advance use the ledger ID on the issued entry. Never re-enter an advance
+advance select the issued entry for that payee and release during approval. Never re-enter an advance
 to qualify for approval. Check the original payment and recoupment records,
 supply their references, and enter the paid, recouped and remaining amounts
 through the last close, including explicit zeros. Use up to six decimal places.
@@ -197,53 +195,19 @@ retry. Other sales can still be stated. A closed source report cannot be
 rewritten, and a genuine coverage conflict must remain unresolved until
 the terms support it.
 
-## Not in this version
+## Native desktop implementation
 
-Sync between computers (Turso), delivery to stores through the distribution partner and
-licence management come later. The Mac app is not signed with an Apple Developer ID yet, so macOS asks
-before opening it the first time: Control-click the app, choose **Open**, then **Open** again.
-
-## Where things are
-
-- `core/`: the catalogue in Rust: database, ERN import and export, master and cover checks, and the
-  "before stores" list. Its tests run the whole workflow on a fictional catalogue.
-- `src-tauri/`: the app shell. Each command calls the core.
-- `src/`: the Svelte interface, styled with the shared design canon (`src/tokens.css` is a
-  verbatim mirror of `knowledge/shared/design/tokens.css`).
-
-The catalogue file lives in the app's data folder: on a Mac,
-`~/Library/Application Support/co.labelkit.desktop/catalogue.db`.
-
-## Build and test
-
-```sh
-pnpm install                 # from the repo root
-cd desktop
-pnpm check                   # type-check the interface
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-pnpm tauri dev               # run the app
-pnpm tauri build             # build the app (on a Mac: LabelKit.app and a .dmg)
-```
-
-On Linux, Tauri needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`,
-`patchelf` and `libssl-dev`. CI (`.github/workflows/desktop.yml`) runs the checks on Linux and
-builds the Apple silicon `.dmg` on macOS; the ERN schema workflow validates the app's exports
-against the official XSDs.
-
-To seed a catalogue from ERN files without the interface:
-`cargo run -p labelkit-core --example import -- catalogue.db release.xml`.
+The Rust catalogue and migrations live under `core/`, transfer logic under `uploads/`, and platform controls, command handlers and disposable migration tests under `native/`. The standalone web and phone clients remain separate. See [native builds, verification and rollback](native/README.md). These development packages are unpublished. The release channel is disabled.
 
 ## Uploading release files
 
 Drop a WAV and a JPEG or PNG onto an open release, or choose them individually.
-Select **Upload masters and cover…**, choose the destination label, and confirm.
+Select **Queue selected assets**, choose the destination label, select the files and confirm.
 The selection applies to this release only. Local release and recording UUIDs are
 references within that label, independent of the retired web catalogue.
 
-Leave the app open to transfer in the background. Restarting resumes the signed-in
-account's queue from `transfers.db` beside the catalogue. It stores paths, hashes and
+Leave the app open to transfer in the background. Restarting resumes explicitly resumed transfers for the signed-in
+account from `transfers.db` beside the catalogue. It stores paths, hashes and
 part receipts. Each 8 MiB part gets a fresh 15-minute PUT URL. Cancel a changed
 file and attach it again. A cancellation during a request takes effect after the
 request returns. Only the server can mark files verified.

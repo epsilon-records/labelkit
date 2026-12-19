@@ -19,9 +19,8 @@ export default ts.config(
 			// A standalone fixture app for the metrics privacy test, outside this project's tsconfig.
 			'scripts/fixtures/',
 			// Desktop build output.
-			'desktop/dist/',
 			'desktop/target/',
-			'desktop/src-tauri/'
+			'desktop/native/target/'
 		]
 	},
 	js.configs.recommended,

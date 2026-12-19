@@ -1,0 +1,55 @@
+[workspace]
+members = ["update"]
+resolver = "3"
+
+[package]
+name = "labelkit-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+rehearsal = []
+
+[dependencies]
+labelkit-verify = { path = "update" }
+labelkit-core = { path = "../core" }
+labelkit-uploads = { path = "../uploads" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+hound = "3.5.1"
+httparse = "1"
+getrandom = "0.4.4"
+if-addrs = "0.14"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+image = { version = "0.25.10", default-features = false, features = ["png","jpeg"] }
+fontdue = "0.9"
+sha2 = "0.11.3"
+rusqlite = { version = "0.44", features = ["backup"] }
+dirs = "6"
+tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time"] }
+encoding_rs = "0.8.44"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+time = { version = "0.3.55", features = ["formatting", "parsing"] }
+uuid = { version = "1.29.3", features = ["v7"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = { version = "0.9", features = ["vendored"] }
+
+[dependencies.keyring]
+version = "3"
+features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"]
+
+[dependencies.tempfile]
+version = "3"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }

@@ -49,6 +49,7 @@ jobs:
         with:
           version: ${{ env.SUPABASE_CLI_VERSION }}
       - name: Start the Supabase stack
+        id: stack
         run: supabase start
       # DATABASE_URL is the stack's own database, which PostgREST serves; the Vitest database tests
       # copy a template they build next to it on the same server (src/lib/server/test-db.global.ts).
@@ -123,7 +124,7 @@ jobs:
         run: node scripts/cold-start-budget.mjs
 
       - name: Stop the stack
-        if: always()
+        if: always() && steps.stack.outcome != 'skipped' && steps.stack.outcome != ''
         run: supabase stop
 
   secrets:
