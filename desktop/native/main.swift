@@ -300,7 +300,9 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         let failed = state["failed"] as? Bool == true
         let sameForm = next == continuity.form
         if sameForm {
-            if !fields.isEmpty || window.firstResponder is NSButton || action == "Sheet" { rememberFocus() }
+            if !fields.isEmpty || action == "Sheet" || (!continuity.submitting && window.firstResponder is NSButton) {
+                rememberFocus()
+            }
         } else {
             window.makeFirstResponder(nil)
             window.undoManager?.removeAllActions()
@@ -389,7 +391,7 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
             }
         }
         window.contentView?.layoutSubtreeIfNeeded()
-        let requested = (state["effect"] as? Object)?["focus"] as? String
+        let requested = Continuity.focusRequest((state["effect"] as? Object)?["focus"] as? String)
         if !busy {
             let first = rows.first { row in
                 ["field", "secure", "multi"].contains(row["kind"] as? String ?? "")

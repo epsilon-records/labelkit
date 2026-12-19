@@ -6,6 +6,9 @@ import CoreGraphics
 @main
 struct ContinuityTests {
     static func main() {
+        precondition(Continuity.focusRequest("") == nil)
+        precondition(Continuity.focusRequest(nil) == nil)
+        precondition(Continuity.focusRequest("Create-2") == "Create-2")
         var state = Continuity()
         state.update(form: "one", busy: false, failed: false)
         state.dirty = true

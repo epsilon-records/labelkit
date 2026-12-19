@@ -33,6 +33,13 @@ struct Continuity {
         }
     }
 
+    // Rust serialises the absence of an explicit focus request as an empty
+    // string. It must not override a saved selection or default field.
+    static func focusRequest(_ key: String?) -> String? {
+        guard let key, !key.isEmpty else { return nil }
+        return key
+    }
+
     static func leavesForm(_ key: String) -> Bool {
         key.hasPrefix("nav-") || key.hasPrefix("choose-") || key == "no-advance"
             || key.hasPrefix("select-4-")
