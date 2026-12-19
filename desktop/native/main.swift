@@ -97,10 +97,9 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         alert.addButton(withTitle: "Discard Changes")
         #if REHEARSAL
         if testingFocus {
-            let click = Timer(timeInterval: 0.1, repeats: false) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 alert.buttons.first?.performClick(nil)
             }
-            RunLoop.main.add(click, forMode: .modalPanel)
         }
         #endif
         guard alert.runModal() == .alertSecondButtonReturn else {
@@ -175,12 +174,18 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
 
     // Uses the signed disposable process. The worker deliberately rejects Create.
     func checkEditor(_ failed: Bool) {
+        fputs("Editor rehearsal \(pass) \(action) failed=\(failed)\n", stderr)
         let compact = pass == 0
         if action == "Search" {
             window.appearance = NSAppearance(named: compact ? .aqua : .darkAqua)
             window.setContentSize(compact ? NSSize(width: 780, height: 560) : NSSize(width: 1120, height: 780))
             guard let command = menuCommands.first(where: { $0.keyEquivalent == "n" }),
                   command.isEnabled else { fatalError("Missing New Release shortcut") }
+            window.makeKeyAndOrderFront(nil)
+            guard NSApp.keyWindow === window else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.checkEditor(false) }
+                return
+            }
             routeCommand(command)
             precondition(action == "Create")
             return
