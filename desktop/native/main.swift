@@ -55,7 +55,7 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     var action = ""
     var picking = false
 
-var continuity = Continuity()
+    var continuity = Continuity()
     var menuCommands = [NSMenuItem]()
     var lastAnnouncement = ""
 
@@ -95,6 +95,14 @@ var continuity = Continuity()
         alert.informativeText = "The changes in this form haven’t been saved."
         alert.addButton(withTitle: "Keep Editing")
         alert.addButton(withTitle: "Discard Changes")
+        #if REHEARSAL
+        if testingFocus {
+            let click = Timer(timeInterval: 0.1, repeats: false) { _ in
+                alert.buttons.first?.performClick(nil)
+            }
+            RunLoop.main.add(click, forMode: .modalPanel)
+        }
+        #endif
         guard alert.runModal() == .alertSecondButtonReturn else {
             restoreFocus(nil)
             return false
@@ -158,6 +166,51 @@ var continuity = Continuity()
         guard allowDiscard() else { return }
         send(["key":sender.keyEquivalent, "cmd":true])
     }
+
+    #if REHEARSAL
+    var testingFocus: Bool {
+        ProcessInfo.processInfo.environment["LABELKIT_TEST_PHASE"] == "window"
+    }
+    var pass = 0
+
+    // Uses the signed disposable process. The worker deliberately rejects Create.
+    func checkEditor(_ failed: Bool) {
+        let compact = pass == 0
+        if action == "Search" {
+            window.appearance = NSAppearance(named: compact ? .aqua : .darkAqua)
+            window.setContentSize(compact ? NSSize(width: 780, height: 560) : NSSize(width: 1120, height: 780))
+            guard let command = menuCommands.first(where: { $0.keyEquivalent == "n" }),
+                  command.isEnabled else { fatalError("Missing New Release shortcut") }
+            routeCommand(command)
+            precondition(action == "Create")
+            return
+        }
+        guard let field = widgets["Create-2"] as? NSTextField,
+              field.accessibilityLabel() == "Title" else { fatalError("Unlabelled title") }
+        let range = NSRange(location: 1, length: 2)
+        if !failed {
+            precondition(window.makeFirstResponder(field))
+            guard let editor = field.currentEditor() as? NSTextView else { fatalError("No field editor") }
+            editor.insertText("Draft", replacementRange: NSRange(location: 0, length: 0))
+            editor.setSelectedRange(range)
+            precondition(continuity.dirty)
+            precondition(!windowShouldClose(window))
+            precondition(editor.selectedRange() == range)
+            (widgets["run-Create"] as? NSButton)?.performClick(nil)
+            return
+        }
+        precondition(continuity.dirty && field.stringValue == "Draft")
+        precondition((field.currentEditor() as? NSTextView)?.selectedRange() == range)
+        pass += 1
+        // Discard the test-only input after its failed submission and exercise
+        // the next appearance or the existing window-server check.
+        continuity.dirty = false
+        let key = pass == 1 ? "nav-Search" : "nav-About"
+        guard let button = widgets[key] as? NSButton else { fatalError("Missing destination") }
+        button.performClick(nil)
+        precondition(!continuity.dirty && continuity.bookmark == nil)
+    }
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bar = NSMenu()
@@ -344,6 +397,9 @@ var continuity = Continuity()
         }
         lastAnnouncement = announcement
         #if REHEARSAL
+        if testingFocus && !busy && (action == "Search" || action == "Create") {
+            DispatchQueue.main.async { self.checkEditor(failed) }
+        }
         if let key = state["testPress"] as? String {
             guard let button = widgets[key] as? NSButton else { fatalError("Missing rehearsal button") }
             DispatchQueue.main.async { button.performClick(nil) }

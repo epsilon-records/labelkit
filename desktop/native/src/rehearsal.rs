@@ -212,7 +212,7 @@ pub(super) fn next(s: &Screen) -> Option<&'static str> {
         ("signed-out", Send) => Some("nav-Request"),
         ("signed-out", Request) => Some("nav-Verify"),
         ("switch", Search) => Some("nav-Overview"),
-        ("window", Search) => Some("nav-About"),
+        ("window", Search | Create) => None,
         ("inspect", Search) => Some("nav-Logout"),
         ("inspect", Logout) => Some("run-Logout"),
         ("window", About) => None,

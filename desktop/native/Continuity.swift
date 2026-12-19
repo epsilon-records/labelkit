@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 // A bookmark contains no field text. Rust issues a fresh ID on every form
 // selection, including reselection of the same action for another record.
