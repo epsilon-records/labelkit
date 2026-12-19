@@ -1,8 +1,5 @@
 name: Desktop app
 
-# LabelKit for desktop (labelkit 0062): the Rust core's tests, the UI's type check, and an
-# unsigned Apple silicon build of the Mac app as a downloadable .dmg. Signing and notarization
-# wait on the Apple Developer account.
 on:
   pull_request:
     paths: ['desktop/**', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.github/workflows/desktop.yml']
@@ -30,50 +27,84 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - name: Tauri's Linux build libraries
+      - name: Install GTK and virtual display
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
-      - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm check
-      - run: node --experimental-strip-types --test campaign.unit.mjs
-      - run: pnpm build
+          sudo apt-get install --yes python3-gi gir1.2-gtk-3.0 xvfb xauth
+      - working-directory: .
+        run: pnpm install --frozen-lockfile
+      - working-directory: .
+        run: pnpm exec playwright install --with-deps chromium
+      - run: node --test wifi.test.mjs
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Build GTK archive and exercise disposable accounts
+        working-directory: desktop/native
+        run: |
+          python3 coverage.py
+          python3 release-check.py
+          cargo test --locked
+          ./linux-build.sh
+          mkdir target/unpacked
+          tar -xzf target/labelkit-linux.tar.gz -C target/unpacked
+          xvfb-run -a /usr/bin/python3 smoke.py target/unpacked/linux/labelkit-native
+          ./linux-build.sh --features rehearsal
+          xvfb-run -a /usr/bin/python3 rehearsal.py target/linux/labelkit-native
 
-  mac:
-    runs-on: macos-latest
+  windows:
+    name: Windows Forms package and launch
+    runs-on: windows-latest
     timeout-minutes: 45
-    needs: check
+    defaults:
+      run:
+        working-directory: desktop/native
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - run: cargo test --locked -p labelkit-native
+      - run: ./windows-build.ps1
+      - run: Expand-Archive target/LabelKit-windows.zip target/unpacked
+      - run: python smoke.py target/unpacked/LabelKit.exe
+      - run: ./windows-build.ps1 -Rehearsal
+      - run: python rehearsal.py target/windows/LabelKit.exe
+
+  native-mac:
+    name: AppKit macOS build, migration and launch
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop/native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          node-version: 22
-          cache: pnpm
-      - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: pnpm install --frozen-lockfile
-      - name: Build the app and the disk image (Apple silicon, ad-hoc signed)
-        working-directory: desktop
-        run: pnpm tauri build --bundles app,dmg -- --locked
-      - name: The app starts and reports its version
-        working-directory: desktop
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
+      - run: python3 coverage.py
+      - name: Check preview isolation and release manifests without credentials
         run: |
-          app="target/release/bundle/macos/LabelKit.app"
-          test -x "$app/Contents/MacOS/labelkit-desktop"
-          codesign --verify --verbose "$app"
-          plutil -p "$app/Contents/Info.plist" | grep -E 'CFBundleShortVersionString|CFBundleIdentifier'
-          ls -la target/release/bundle/dmg/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: LabelKit-mac-apple-silicon
-          path: desktop/target/release/bundle/dmg/*.dmg
-          if-no-files-found: error
-          retention-days: 30
+          python3 release-check.py
+          cargo check --release --locked
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: ./mac-build.sh
+      - name: Verify ad hoc signature and launch without account access
+        run: |
+          binary=target/debug/labelkit-native
+          codesign --verify --verbose "$binary"
+          LABELKIT_NATIVE_SMOKE=1 "$binary" >launch.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat launch.log' EXIT
+          swift window.swift "$pid"
+          kill -0 "$pid"
+          grep -F 'LabelKit native catalogue ready' launch.log
+      - name: Check campaign encoding and disposable distribution files
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew install minisign ffmpeg
+          cargo test --locked render_local_media_without_a_catalogue_or_network -- --ignored
+          ./package-test.sh
