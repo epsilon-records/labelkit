@@ -61,8 +61,12 @@ describe('isolated provisioning', () => {
 				const http: typeof fetch = async (input, init) => {
 					const path = new URL(String(input)).pathname;
 					const local = 'http://127.0.0.1:' + address.port;
-					const swapped = path.startsWith('/v1/') ? '/v2/' : '/v1/';
-					expect((await fetch(local + swapped + path.slice(4), init)).status).toBe(401);
+					expect(String(input)).toBe(origin + '/operations');
+					const body = String(init?.body);
+					const swapped = body.startsWith('v1/') ? 'v2/' : 'v1/';
+					expect(
+						(await fetch(local + path, { ...init, body: swapped + body.slice(3) })).status
+					).toBe(401);
 					return fetch(local + path, init);
 				};
 				const wrong = remoteProvisioner(origin, key, http, !labelSessions);
@@ -110,6 +114,15 @@ describe('isolated provisioning', () => {
 				const url = local + new URL(String(input)).pathname;
 				expect((await fetch(url, { method: 'POST' })).status).toBe(401);
 				expect((await fetch(url + 'x', init)).status).toBe(401);
+				expect(String(input)).toBe(origin + '/operations');
+				const body = String(init?.body);
+				for (const changed of [
+					body.replace(domain, 'other.example.com'),
+					body.replace(/add|remove/, (a) => (a === 'add' ? 'remove' : 'add'))
+				]) {
+					expect((await fetch(url, { ...init, body: changed })).status).toBe(401);
+				}
+				expect((await fetch(url, { ...init, body: 'x'.repeat(264) })).status).toBe(413);
 				const response = await fetch(url, init);
 				expect((await fetch(url, init)).status).toBe(401);
 				expect(await response.clone().text()).toBe('');
@@ -123,5 +136,38 @@ describe('isolated provisioning', () => {
 		} finally {
 			server.close();
 		}
+	});
+
+	it('limits requests across spoofed client addresses and refills the bucket', async () => {
+		const provider = vi.fn();
+		const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+		const server = domainServer(key, { ...config, fetch: provider });
+		server.listen(0, '127.0.0.1');
+		await once(server, 'listening');
+		try {
+			const address = server.address();
+			if (!address || typeof address === 'string') throw new Error('Expected TCP');
+			const send = (i: number) =>
+				fetch('http://127.0.0.1:' + address.port + '/operations', {
+					method: 'POST',
+					headers: { 'x-forwarded-for': '192.0.2.' + i }
+				});
+			for (let i = 0; i < 60; i++) expect((await send(i)).status).toBe(401);
+			const limited = await send(60);
+			expect(limited.status).toBe(429);
+			expect(limited.headers.get('retry-after')).toBe('1');
+			clock.mockReturnValue(1000);
+			expect((await send(61)).status).toBe(401);
+			expect((await send(62)).status).toBe(429);
+			expect(provider).not.toHaveBeenCalled();
+		} finally {
+			clock.mockRestore();
+			server.close();
+		}
+	});
+	it('surfaces throttling as retryable', async () => {
+		await expect(
+			remoteProvisioner(origin, key, async () => new Response(null, { status: 429 })).remove(domain)
+		).rejects.toMatchObject({ status: 503 });
 	});
 });

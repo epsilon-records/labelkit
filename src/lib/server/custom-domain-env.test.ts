@@ -27,13 +27,14 @@ it('keeps existing sites working but never falls back once cutover starts', asyn
 			status: 502
 		});
 		expect(http).toHaveBeenCalledTimes(1);
-		expect(http.mock.calls[0][0]).toBe('https://service.example/v1/add/tenant.example.com');
+		expect(http.mock.calls[0][0]).toBe('https://service.example/operations');
+		expect(http.mock.calls[0][1].body).toBe('v1/add/tenant.example.com');
 	} finally {
 		vi.unstubAllGlobals();
 	}
 });
 
-it('uses the same session flag for local credentials and the signed service path', async () => {
+it('uses the same session flag for local credentials and the signed service body', async () => {
 	const saved = { ...env };
 	const http = vi.fn().mockResolvedValue(Response.json({ domain_aliases: ['tenant.example.com'] }));
 	vi.stubGlobal('fetch', http);
@@ -53,7 +54,8 @@ it('uses the same session flag for local credentials and the signed service path
 			status: 502
 		});
 		expect(http).toHaveBeenCalledTimes(2);
-		expect(http.mock.calls[1][0]).toBe('https://service.example/v2/add/tenant.example.com');
+		expect(http.mock.calls[1][0]).toBe('https://service.example/operations');
+		expect(http.mock.calls[1][1].body).toBe('v2/add/tenant.example.com');
 	} finally {
 		Object.assign(env, saved);
 		vi.unstubAllGlobals();

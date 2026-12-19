@@ -38,6 +38,7 @@ export type ProvisionConfig = {
 };
 
 // The path is covered by the HMAC. Old services only understand v1.
+export const operationPath = '/operations';
 export const operationVersion = (labelSessions = false) => (labelSessions ? 'v2' : 'v1');
 
 const callbackUrl = (domain: string) => `https://${domain}/auth/callback`;

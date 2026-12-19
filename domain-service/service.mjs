@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
 	DomainError,
+	operationPath,
 	operationVersion,
 	parseDomain,
 	provisioner
@@ -14,28 +15,50 @@ export function domainServer(key, config) {
 	if (!key || !provider.configured || !/^[a-f0-9]{64}$/.test(key))
 		throw new Error('Missing domain service configuration');
 	const seen = new Map();
+	// One bucket for the single replica. Never trust a forwarded address as an identity.
+	const burst = 60;
+	let tokens = burst;
+	let last = performance.now();
 	let busy = false;
 	/** @param {import("node:http").IncomingMessage} req
 	 * @param {import("node:http").ServerResponse} res */
 	async function handle(req, res) {
 		/** @param {number} status */
 		const respond = (status) => res.writeHead(status, { 'cache-control': 'no-store' }).end();
+		const tick = performance.now();
+		tokens = Math.min(burst, tokens + (tick - last) / 1000);
+		last = tick;
+		if (tokens < 1) {
+			res.setHeader('retry-after', '1');
+			return respond(429);
+		}
+		tokens--;
 		const auth = /^Domain (\d{13}\.[a-f0-9-]{36})\.([a-f0-9]{64})$/.exec(
 			req.headers.authorization ?? ''
 		);
-		if (req.method !== 'POST' || !auth) return respond(401);
+		if (req.method !== 'POST' || req.url !== operationPath || !auth) return respond(401);
 		const [, stamp, signature] = auth;
+		// Bound streamed requests too. The wire format is ASCII, so latin1 preserves each byte.
+		if (req.headers['content-type'] !== 'text/plain') return respond(415);
+		const maxBytes = 263; // v2/remove/ plus a 253-byte hostname
+		if (Number(req.headers['content-length']) > maxBytes) return respond(413);
+		let body = '';
+		for await (const chunk of req) {
+			if (body.length + chunk.length > maxBytes) return respond(413);
+			body += chunk.toString('latin1');
+		}
 		const now = Date.now();
 		const time = Number(stamp.split('.')[0]);
 		const digest = createHmac('sha256', key)
-			.update(stamp + ' ' + req.url)
+			.update(stamp + ' POST ' + operationPath + '\n')
+			.update(body, 'latin1')
 			.digest();
 		if (Math.abs(time - now) > 30000 || !timingSafeEqual(digest, Buffer.from(signature, 'hex')))
 			return respond(401);
 		for (const [id, expires] of seen) if (expires < now) seen.delete(id);
 		if (seen.has(stamp)) return respond(401);
 		seen.set(stamp, time + 30000);
-		const match = /^\/(v1|v2)\/(add|remove)\/([a-z0-9.-]{1,253})$/.exec(req.url ?? '');
+		const match = /^(v1|v2)\/(add|remove)\/([a-z0-9.-]{1,253})$/.exec(body);
 		if (!match) return respond(400);
 		const [, version, action, domain] = match;
 		if (version !== operationVersion(config.labelSessions)) return respond(503);
