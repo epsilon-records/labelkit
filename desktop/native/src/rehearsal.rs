@@ -75,13 +75,17 @@ pub(super) fn initialize() -> CmdResult<()> {
     let account = store();
     let receipt = dir.join("session.sha256");
     if matches!(phase.as_str(), "restore" | "switch" | "inspect" | "window") {
-        let previous = account
+        let mut previous = account
             .load()
             .ok_or("Missing disposable session on relaunch")?;
         assert_eq!(
             fingerprint(&previous),
             std::fs::read(&receipt).map_err(err)?
         );
+        // Each separate launch must exercise offline refresh even on slow runners.
+        previous.expires_at = crate::auth::now() + 55;
+        account.save(&previous)?;
+        std::fs::write(&receipt, fingerprint(&previous)).map_err(err)?;
     }
     match phase.as_str() {
         "cleanup" => {
@@ -113,7 +117,7 @@ pub(super) fn initialize() -> CmdResult<()> {
                 user_id: phase.clone(),
                 access_token: uuid::Uuid::now_v7().to_string(),
                 refresh_token: uuid::Uuid::now_v7().to_string(),
-                expires_at: 1,
+                expires_at: crate::auth::now() + 55,
             };
             account.save(&session)?;
             std::fs::write(receipt, fingerprint(&session)).map_err(err)?;
@@ -217,6 +221,12 @@ pub(super) fn next(s: &Screen) -> Option<&'static str> {
         ("inspect", Logout) => Some("run-Logout"),
         ("window", About) => None,
         ("restore", Create) | ("switch", Overview) | ("inspect", Send) | ("signed-out", Verify) => {
+            if phase == "inspect" {
+                assert!(
+                    store().load().is_none(),
+                    "Logout did not clear the disposable session"
+                );
+            }
             if matches!(s.action, Send | Verify) {
                 assert!(!s.signed_in && s.account.is_empty());
             }

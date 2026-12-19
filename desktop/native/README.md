@@ -38,7 +38,13 @@ The Mac packaging exercise verifies the archive, launches the updated and rollba
 
 Preview data and account sessions are isolated under `co.labelkit.desktop.preview`. Do not test with a live account. The production path is disabled in these builds. For disposable tests, set up a temporary OS user and place only test data under its application data directory. On Windows this is roaming AppData, on macOS Application Support and on Linux the XDG data directory.
 
-The upgrade path takes SQLite backups of `catalogue.db` and optional `transfers.db` from `co.labelkit.desktop`, copies the installation ID, checks integrity and opens both staged databases before promoting the sibling `co.labelkit.desktop.native` directory. Existing data stays in place. Subsequent launches check the original snapshot fingerprint and stop on divergent edits. The production service name and account remain `co.labelkit.desktop` and `session`. No credentials are exported or written to the migration directory. A missing or inaccessible item requires sign-in. Only explicitly resumed transfers belonging to the current account restart.
+Each new local workspace belongs to one authenticated account UUID on this OS profile. Only that account may open its catalogue, payees, transfer journal and rendered media. Labels inside that personal workspace are catalogue metadata. Connected organisations are explicit remote destinations subject to service membership, never local ownership claims. There is no label switcher. A current cached credential permits offline work until expiry. Clock expiry, missing credentials or identity changes lock access. Sign in again to recover access. OS permissions remain necessary for files outside the app.
+
+Legacy catalogues have no proven account owner. Keep both versions and their original directories intact. An administrator must establish ownership before any separate recovery. The normal host refuses unbound catalogues and explicit snapshots. Never assign them to the first person who signs in.
+
+The migration rehearsal uses a UUID-scoped temporary directory with `legacy` and `native` subdirectories. It verifies copies of both databases, the installation identifier, integrity and the original fingerprint. Its disposable Keychain service on macOS and temporary session file on other platforms are separate from production. Inspect only the temporary paths. Production identifiers are `co.labelkit.desktop.native` for the root and `co.labelkit.desktop` / `session` for the credential.
+
+Binary-only rollback cannot make account-scoped data readable by the former native build. It requires a separately retained original data root and prior binary. A fresh account-only installation has no such rollback target. Never create a legacy completion marker by hand.
 
 For rollback quit the new app, preserve both directories and reopen the separately retained prior installation with its original directory. Do not copy an upgraded database over an older schema. Database rollback cannot undo remote effects, refresh-token rotation or edits made after migration. Keep both versions for reconciliation if either changed. The new packages contain no older application runtime.
 
@@ -60,3 +66,5 @@ The remaining checks require separate environments.
 - **Installed identities** — Verify OS credential access across signed upgrades, including Keychain access controls, Windows Credential Manager and Linux Secret Service. A disposable credential test cannot prove access to a prior signed installation.
 - **Providers** — Verify token rotation, upload storage, account linking and post scheduling with authorised test accounts.
 - **Distribution** — Validate Developer ID, notarisation, Windows signing, production update channels, launcher replacement and trust-root rotation separately. Release remains disabled.
+
+Credential writes by these native builds use an OS file lock around the final comparison and Keychain mutation. That lock coordinates cooperating LabelKit processes only. Older builds, Keychain tools and external writers do not take it. Quit other versions before account changes.

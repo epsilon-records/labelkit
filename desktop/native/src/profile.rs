@@ -2,13 +2,16 @@ use super::*;
 use rusqlite::{Connection, OpenFlags};
 
 pub(super) fn private_dir(path: &Path) -> CmdResult<()> {
+    create_dir(path).map_err(err)
+}
+fn create_dir(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(path).map_err(err)
+    builder.create(path)
 }
 
 /// Never migrate the shipping profile in place. Copy SQLite through the backup API
@@ -161,36 +164,74 @@ pub(super) fn prepare(
     }
 }
 
-pub(super) fn open() -> CmdResult<AppState> {
+pub(super) fn root() -> CmdResult<PathBuf> {
     let base = dirs::data_dir().ok_or("Missing application data directory.")?;
     let dir = base.join(if PRODUCTION {
         "co.labelkit.desktop.native"
     } else {
         "co.labelkit.desktop.preview"
     });
-    let smoke = std::env::var_os("LABELKIT_NATIVE_SMOKE").is_some();
-    let path = dir.join("catalogue.db");
-    let author = std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_else(|_| "this computer".into());
-    let catalogue = if smoke {
-        Catalogue::open_in_memory(&author)
-    } else {
-        #[cfg(target_os = "macos")]
-        if PRODUCTION {
-            updates::restore(&dir).map_err(err)?;
-        }
-        std::fs::create_dir_all(&base).map_err(err)?;
-        prepare(
-            &base.join("co.labelkit.desktop"),
-            &dir,
-            &author,
-            PRODUCTION,
-            std::env::args_os().any(|a| a == "--snapshot"),
-        )?;
-        Catalogue::open(&path, &author)
+    std::fs::create_dir_all(&base).map_err(err)?;
+    ensure_directory(&dir)?;
+    #[cfg(target_os = "macos")]
+    if PRODUCTION {
+        updates::restore(&dir).map_err(err)?;
     }
-    .map_err(err)?;
+    Ok(dir)
+}
+
+fn ensure_directory(path: &Path) -> CmdResult<()> {
+    match create_dir(path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(err(e)),
+    }
+    if !path.symlink_metadata().map_err(err)?.is_dir() {
+        return Err("Cannot verify the workspace directory.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn account(root: &Path, user: &str) -> CmdResult<AppState> {
+    let id = uuid::Uuid::parse_str(user).map_err(|_| "Sign in again to verify your account.")?;
+    if id.is_nil() || id.to_string() != user {
+        return Err("Invalid account identifier.".into());
+    }
+    // Older catalogues have no trustworthy account binding. Never award them
+    // to the first user who authenticates, even when only one label is present.
+    if root.join("catalogue.db").try_exists().map_err(err)?
+        || root.join("transfers.db").try_exists().map_err(err)?
+        || (PRODUCTION
+            && root
+                .with_file_name("co.labelkit.desktop")
+                .try_exists()
+                .map_err(err)?)
+        || std::env::args_os().any(|a| a == "--snapshot")
+    {
+        return Err("Legacy workspace locked. Preserve the original and ask an administrator to verify ownership before recovery.".into());
+    }
+    let accounts = root.join("accounts");
+    ensure_directory(&accounts)?;
+    let dir = accounts.join(id.to_string());
+    if dir.try_exists().map_err(err)? {
+        ensure_directory(&dir)?;
+        for name in [
+            "catalogue.db",
+            "transfers.db",
+            "native-resume.db",
+            "contract-installation",
+            "snapshot.complete",
+        ] {
+            match dir.join(name).symlink_metadata() {
+                Ok(meta) if meta.is_file() => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != "catalogue.db" => (),
+                _ => return Err("Incomplete workspace. Preserve it for recovery.".into()),
+            }
+        }
+    }
+    prepare(&dir, &dir, user, false, false)?;
+    let path = dir.join("catalogue.db");
+    let catalogue = Catalogue::open(&path, user).map_err(err)?;
     Ok(state(path, catalogue))
 }
 
@@ -347,6 +388,61 @@ mod continuity {
         }
     }
 
+    #[test]
+    fn expired_or_replaced_after_enqueue_never_reaches_screen() {
+        for (user, expires_at) in [("a", auth::now() - 1), ("b", auth::now() + 3600)] {
+            let store = Account::default();
+            let (tx, rx) = mpsc::channel();
+            let mut screen = Screen::new();
+            screen.replies = Some(rx);
+            screen.identity = Some("a".into());
+            screen.signed_in = true;
+            screen.select(Action::Overview);
+            tx.send((
+                Some("a".into()),
+                Ok(serde_json::json!({"payees":["private"]})),
+            ))
+            .unwrap();
+            store
+                .save(&Session {
+                    email: "a@example.invalid".into(),
+                    user_id: user.into(),
+                    expires_at,
+                    access_token: String::new(),
+                    refresh_token: String::new(),
+                })
+                .unwrap();
+            assert!(poll_from(&mut screen, &store));
+            assert!(!screen.signed_in && screen.result.is_null());
+            assert_eq!(
+                screen.action,
+                if user == "a" {
+                    Action::Logout
+                } else {
+                    Action::Send
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn locked_profile_allows_only_account_recovery() {
+        let (sender, jobs) = mpsc::channel();
+        let mut screen = Screen::new();
+        screen.sender = Some(sender);
+        screen.receive(Ok(
+            serde_json::json!({"signed_in":false,"locked":"Recovery required"}),
+        ));
+        assert_eq!(screen.action, Action::Logout);
+        assert!(screen.locked && !screen.signed_in);
+        screen.submit(Action::Overview);
+        assert!(jobs.try_recv().is_err());
+        screen.submit(Action::Logout);
+        assert_eq!(jobs.try_recv().unwrap().action, Action::Logout);
+        screen.receive(Ok(Value::Null));
+        assert!(!screen.locked);
+    }
+
     #[tokio::test]
     async fn offline_restart_and_logout_use_only_the_disposable_profile() {
         let root = tempfile::tempdir().unwrap();
@@ -361,7 +457,7 @@ mod continuity {
                 user_id: "offline".into(),
                 access_token: String::new(),
                 refresh_token: String::new(),
-                expires_at: 1,
+                expires_at: crate::auth::now() + 55,
             })
             .unwrap();
         let client = Client::new("http://127.0.0.1:9");
@@ -393,4 +489,44 @@ mod continuity {
         .unwrap();
         assert!(prepare(&legacy, &target, "restart", true, false).is_err());
     }
+}
+
+#[tokio::test]
+async fn disjoint_profiles_survive_relaunch_and_never_adopt_unbound_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = uuid::Uuid::now_v7().to_string();
+    let b = uuid::Uuid::now_v7().to_string();
+    let root = dir.path();
+    assert!(account(root, "../bad").is_err());
+    for id in [&a, &b] {
+        let db = account(root, id).unwrap();
+        assert!(list_releases(&db, String::new()).await.unwrap().is_empty());
+        assert!(
+            serde_json::to_value(royalty_overview(&db).await.unwrap()).unwrap()["payees"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        payee_add(&db, id.to_string()).await.unwrap();
+        with(&db, |c| c.ensure_label(id)).unwrap();
+        std::fs::write(db.path.with_file_name("contract-installation"), id).unwrap();
+    }
+    for (id, other) in [(&a, &b), (&b, &a)] {
+        let db = account(root, id).unwrap();
+        let data = serde_json::to_string(&(
+            info(&db).await.unwrap(),
+            royalty_overview(&db).await.unwrap(),
+        ))
+        .unwrap();
+        assert!(data.contains(id.as_str()) && !data.contains(other.as_str()));
+        assert_eq!(
+            std::fs::read_to_string(db.path.with_file_name("contract-installation")).unwrap(),
+            *id
+        );
+        assert!(db.pending_import.lock().unwrap().is_none());
+    }
+    let old = root.join("catalogue.db");
+    std::fs::write(&old, b"unverified").unwrap();
+    assert!(account(root, &a).is_err() && account(root, &b).is_err());
+    assert_eq!(std::fs::read(old).unwrap(), b"unverified");
 }

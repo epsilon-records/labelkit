@@ -1,4 +1,4 @@
-use crate::auth::{Keychain, PUBLISHABLE_KEY, SUPABASE_URL, Store, session};
+use crate::auth::{Keychain, PUBLISHABLE_KEY, SUPABASE_URL, session};
 use crate::{AppState, CmdResult, with};
 use labelkit_uploads::{Client, Progress, Queue, Source};
 use std::path::PathBuf;
@@ -7,10 +7,7 @@ fn queue(state: &AppState) -> PathBuf {
     state.path.with_file_name("transfers.db")
 }
 fn account() -> CmdResult<String> {
-    Keychain
-        .load()
-        .map(|s| s.user_id)
-        .ok_or_else(|| "Sign in again.".into())
+    crate::auth::checked_user(&Keychain)
 }
 
 pub async fn upload_release(
