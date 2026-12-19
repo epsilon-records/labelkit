@@ -131,6 +131,24 @@ describe('AudioKit rate-limit responses', () => {
 });
 
 it.each([
+	'files_unavailable',
+	'file_too_large',
+	'storage_quota_exceeded',
+	'file_not_ready',
+	'file_in_use',
+	'file_hash_mismatch',
+	'unknown_future_code'
+])('handles %s without forwarding the provider message', async (code) => {
+	const client = new AudioKitClient('https://api.example', 'test-key', 'test-secret', async () =>
+		Response.json({ error: { code, message: 'test-secret' } }, { status: 409 })
+	);
+	await expect(client.status('job')).rejects.toMatchObject({
+		code: code === 'unknown_future_code' ? 'internal' : code,
+		message: 'AudioKit returned 409'
+	});
+});
+
+it.each([
 	new Response('Bearer test-key', { status: 502 }),
 	Response.json({ error: { code: 'test-key', message: 'test-secret' } }, { status: 401 }),
 	Response.json({ error: { code: 'internal', message: 'test-key' } })
