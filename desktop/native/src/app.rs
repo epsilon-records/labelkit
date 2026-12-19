@@ -15,7 +15,6 @@ mod sheet;
 #[cfg(all(feature = "rehearsal", not(debug_assertions)))]
 compile_error!("The disposable rehearsal cannot be built for release.");
 mod transfers;
-#[cfg(target_os = "macos")]
 mod updates;
 
 pub(crate) const PRODUCTION: bool = !cfg!(debug_assertions)
@@ -24,10 +23,9 @@ pub(crate) const PRODUCTION: bool = !cfg!(debug_assertions)
         Some(v) => matches!(v.as_bytes(), b"1"),
         None => false,
     }
-    && (!cfg!(target_os = "macos")
-        || (option_env!("LABELKIT_NATIVE_UPDATE_PUBLIC_KEY").is_some()
-            && option_env!("LABELKIT_NATIVE_TEAM").is_some()
-            && option_env!("LABELKIT_NATIVE_CHANNEL").is_some()));
+    && option_env!("LABELKIT_NATIVE_UPDATE_PUBLIC_KEY").is_some()
+    && option_env!("LABELKIT_NATIVE_CHANNEL").is_some()
+    && (!cfg!(target_os = "macos") || option_env!("LABELKIT_NATIVE_TEAM").is_some());
 
 struct Screen {
     sheet: sheet::Panel,
@@ -627,7 +625,7 @@ fn results(s: &Screen, mut pane: Form) -> Form {
                     )));
                 }
             }
-            pane=pane.child(button("terms-consent",format!("{} I verified the payee, signatures, dates, net rate and any advance evidence against the signed agreement.",if s.consent {"[x]"}else{"[ ]"}),s.consent,|s,_|s.consent=!s.consent));
+            pane=pane.child(button("terms-consent","I verified the payee, signatures, dates, net rate and any advance evidence against the signed agreement.",s.consent,|s,_|s.consent=!s.consent));
             if s.consent {
                 pane = pane.child(submit(ConfirmTerms));
             }
@@ -635,8 +633,7 @@ fn results(s: &Screen, mut pane: Form) -> Form {
         }
         Review => {
             let statement = format!(
-                "{} I have reviewed version {} and choose to sign it electronically as {}.",
-                if s.consent { "[x]" } else { "[ ]" },
+                "I have reviewed version {} and choose to sign it electronically as {}.",
                 s.result["version"]["preview"]["version"],
                 string(&s.result, "declared_name")
             );
@@ -771,7 +768,6 @@ fn start(s: &mut Screen) {
 
             return;
         }
-        #[cfg(target_os = "macos")]
         if PRODUCTION {
             let lock_path = db.path.with_file_name("update.lock");
             rt.spawn(async move {
@@ -821,7 +817,10 @@ fn poll(s: &mut Screen) -> bool {
                     s.busy = false;
                     s.message = match reply {
                         Ok(_) => {
-                            eprintln!("LabelKit native catalogue ready");
+                            eprintln!(
+                                "LabelKit native catalogue ready {}",
+                                env!("CARGO_PKG_VERSION")
+                            );
                             "Catalogue ready".into()
                         }
                         Err(e) => e,

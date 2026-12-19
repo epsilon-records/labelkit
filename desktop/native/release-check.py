@@ -24,3 +24,12 @@ assert "cdylib" in (native / "Cargo.toml").read_text()
 for host in ("main.swift", "linux.py", "windows/Program.cs"):
     assert "labelkit_event" in (native / host).read_text()
 print("Three native hosts, private packages and no release workflow")
+
+forbidden = re.compile(r"(?<![a-z0-9_])(electron|rune|tauri|wry)(?![a-z0-9_])", re.I)
+repo = desktop.parent
+for file in [*workflows.glob("*.y*ml"), repo / "pnpm-lock.yaml", repo / "pnpm-workspace.yaml",
+             repo / "package.json", *repo.glob("packages/*/package.json"),
+             *native.glob("*.sh"), *native.glob("*.ps1"), *native.glob("*.plist"),
+             *native.glob("windows/*.csproj"), desktop / "Cargo.toml", *desktop.glob("*/Cargo.toml"), native / "update/Cargo.toml"]:
+    assert not forbidden.search(file.read_text()), f"Retired framework in {file}"
+print("Checked active workflows, package manifests, web lock and desktop build scripts")

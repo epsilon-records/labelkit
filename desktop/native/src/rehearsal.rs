@@ -14,7 +14,14 @@ fn store() -> keyring::Entry {
         "co.labelkit.test.{}",
         root().file_name().unwrap().to_string_lossy()
     );
-    keyring::Entry::new(&service, "session").unwrap()
+    let entry = keyring::Entry::new(&service, "session").unwrap();
+    let credential = entry
+        .get_credential()
+        .downcast_ref::<keyring::macos::MacCredential>()
+        .expect("Expected the Apple Keychain backend");
+    assert_eq!(credential.service, service);
+    assert_eq!(credential.account, "session");
+    entry
 }
 
 // Non-Apple hosts can exercise the process and SQLite paths without a secret service.
@@ -51,7 +58,15 @@ pub(super) fn initialize() -> CmdResult<()> {
     if phase == "seed" {
         profile::private_dir(&dir)?;
         profile::private_dir(&dir.join("legacy"))?;
-        drop(Catalogue::open(&dir.join("legacy/catalogue.db"), "migration").map_err(err)?);
+        let original = rusqlite::Connection::open(dir.join("legacy/catalogue.db")).map_err(err)?;
+        original
+            .execute_batch("PRAGMA journal_mode=WAL; PRAGMA application_id=17;")
+            .map_err(err)?;
+        std::fs::write(
+            dir.join("legacy/contract-installation"),
+            uuid::Uuid::now_v7().to_string(),
+        )
+        .map_err(err)?;
         std::fs::write(dir.join("legacy/transfers.db"), b"interrupted").map_err(err)?;
     }
     if !dir.is_dir() || dir.is_symlink() {
@@ -112,12 +127,38 @@ pub(super) fn initialize() -> CmdResult<()> {
     let prepared = profile::prepare(&source, &target, "rehearsal", true, false);
     if phase == "seed" {
         assert!(prepared.is_err() && !target.exists());
-        drop(Catalogue::open(&source.join("catalogue.db"), "fallback").map_err(err)?);
+        let reopened = rusqlite::Connection::open_with_flags(
+            source.join("catalogue.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(err)?;
+        assert_eq!(
+            reopened
+                .query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))
+                .map_err(err)?,
+            17
+        );
         std::fs::remove_file(source.join("transfers.db")).map_err(err)?;
+        drop(labelkit_uploads::Queue::open(&source.join("transfers.db")).map_err(err)?);
         println!("Legacy profile reopened after failed migration");
         std::process::exit(0)
     }
     prepared?;
+    let version = |folder: &Path| -> CmdResult<i64> {
+        rusqlite::Connection::open_with_flags(
+            folder.join("catalogue.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .and_then(|db| db.query_row("PRAGMA user_version", [], |row| row.get(0)))
+        .map_err(err)
+    };
+    assert_eq!(version(&source)?, 0);
+    assert!(version(&target)? > 0);
+    assert!(target.join("transfers.db").is_file());
+    assert_eq!(
+        std::fs::read(target.join("contract-installation")).map_err(err)?,
+        std::fs::read(source.join("contract-installation")).map_err(err)?
+    );
     Ok(())
 }
 
@@ -157,7 +198,7 @@ pub(super) fn next(s: &Screen) -> Option<&'static str> {
         return None;
     }
     let phase = std::env::var("LABELKIT_TEST_PHASE").unwrap();
-    if s.action != Send {
+    if !matches!(s.action, Send | Request | Verify) {
         assert!(s.account.contains("Offline"));
         let expected = if phase == "restore" { "seed" } else { "switch" };
         assert!(
@@ -166,14 +207,17 @@ pub(super) fn next(s: &Screen) -> Option<&'static str> {
         );
     }
     match (phase.as_str(), s.action) {
-        ("restore", Search) => Some("nav-Create"),
+        ("restore", Search) => Some("nav-Import"),
+        ("restore", Import) => Some("nav-Create"),
+        ("signed-out", Send) => Some("nav-Request"),
+        ("signed-out", Request) => Some("nav-Verify"),
         ("switch", Search) => Some("nav-Overview"),
         ("window", Search) => Some("nav-About"),
         ("inspect", Search) => Some("nav-Logout"),
         ("inspect", Logout) => Some("run-Logout"),
         ("window", About) => None,
-        ("restore", Create) | ("switch", Overview) | ("inspect" | "signed-out", Send) => {
-            if s.action == Send {
+        ("restore", Create) | ("switch", Overview) | ("inspect", Send) | ("signed-out", Verify) => {
+            if matches!(s.action, Send | Verify) {
                 assert!(!s.signed_in && s.account.is_empty());
             }
             if s.action == Overview {

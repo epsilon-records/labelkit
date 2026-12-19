@@ -49,8 +49,9 @@ jobs:
           mkdir target/unpacked
           tar -xzf target/labelkit-linux.tar.gz -C target/unpacked
           xvfb-run -a /usr/bin/python3 smoke.py target/unpacked/linux/labelkit-native
+          xvfb-run -a /usr/bin/python3 portable-test.py target/unpacked/linux
           ./linux-build.sh --features rehearsal
-          xvfb-run -a /usr/bin/python3 rehearsal.py target/linux/labelkit-native
+          xvfb-run -a /usr/bin/python3 rehearsal.py target/linux/labelkit-launch
 
   windows:
     name: Windows Forms package and launch
@@ -67,8 +68,9 @@ jobs:
       - run: ./windows-build.ps1
       - run: Expand-Archive target/LabelKit-windows.zip target/unpacked
       - run: python smoke.py target/unpacked/LabelKit.exe
+      - run: python portable-test.py target/unpacked
       - run: ./windows-build.ps1 -Rehearsal
-      - run: python rehearsal.py target/windows/LabelKit.exe
+      - run: python rehearsal.py target/windows/labelkit-launch.exe
 
   native-mac:
     name: AppKit macOS build, migration and launch

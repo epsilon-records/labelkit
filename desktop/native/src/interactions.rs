@@ -469,11 +469,26 @@ pub(super) fn related(s: &Screen, mut pane: Form) -> Form {
         }
         Labels => {
             for label in rows(v) {
-                pane = pane.child(choose(
-                    Posts,
-                    string(label, "name"),
-                    vec![string(label, "org_id")],
-                ));
+                let id = string(label, "org_id");
+                let name = string(label, "name");
+                if id.is_empty() {
+                    continue;
+                }
+                pane = pane.child(choose(Posts, name.clone(), vec![id.clone()]));
+                if !s.release.is_empty() && !s.label.is_empty() {
+                    pane = pane.child(choose(
+                        Upload,
+                        format!("Choose files for {name}"),
+                        vec![id.clone()],
+                    ));
+                }
+                for platform in ["instagram", "tiktok"] {
+                    pane = pane.child(choose(
+                        Connect,
+                        format!("Connect {platform} · {name}"),
+                        vec![id.clone(), platform.into()],
+                    ));
+                }
             }
         }
         Posts => {
@@ -894,4 +909,25 @@ fn position_navigation_stays_on_the_same_disc_and_preserves_selection() {
     assert_eq!(s.selected, 1);
     s.receive(Ok(serde_json::json!({"tracks":[]})));
     assert_eq!(s.selected, 0);
+}
+
+#[test]
+fn destination_selection_requires_a_release_and_explicit_submission() {
+    let (sender, jobs) = mpsc::channel();
+    let mut s = Screen::new();
+    s.smoke = false;
+    s.signed_in = true;
+    s.sender = Some(sender);
+    s.select(Labels);
+    s.result = serde_json::json!([{"org_id":"destination","name":"Selected"}]);
+    let key = "choose-Upload-destination-Choose files for Selected";
+    let mut host = Harness(s);
+    assert!(host.find(key).is_none());
+    host.0.release = "release".into();
+    host.0.label = "local".into();
+    host.click(key);
+    assert_eq!(host.0.action, Upload);
+    assert_eq!(host.0.fields[0].text, "destination");
+    assert!(host.0.fields[1].text.is_empty());
+    assert!(jobs.try_recv().is_err());
 }

@@ -22,7 +22,10 @@ pub fn verify(data: &[u8], encoded: &str) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(windows, target_os = "linux"))]
+pub mod portable;
+
+#[cfg(all(unix, any(target_os = "macos", test)))]
 mod install {
     use super::*;
     use rustix::fs::{CWD, RenameFlags, renameat_with};

@@ -17,8 +17,9 @@ async fn download(client: &Client, url: Url, max: u64) -> Result<Vec<u8>, Error>
     Ok(bytes)
 }
 
-// This channel serves only native macOS bundles. No auth, feed-specified hosts or redirects.
+// Each OS and architecture has a separate channel. No auth, feed-specified hosts or redirects.
 pub(super) async fn check(lock_path: std::path::PathBuf) -> Result<(), Error> {
+    #[cfg(target_os = "macos")]
     let team = option_env!("LABELKIT_NATIVE_TEAM").ok_or("Missing Team ID")?;
     let base = Url::parse(option_env!("LABELKIT_NATIVE_CHANNEL").ok_or("No native channel")?)?;
     if base.scheme() != "https"
@@ -30,16 +31,21 @@ pub(super) async fn check(lock_path: std::path::PathBuf) -> Result<(), Error> {
     {
         return Err("Invalid native channel".into());
     }
+    #[cfg(target_os = "macos")]
     let active = installation()?;
     let client = Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(180))
         .build()?;
-    let url = base.join(&format!("darwin-{}/", std::env::consts::ARCH))?;
+    #[cfg(target_os = "macos")]
+    let (platform, file) = ("darwin", "LabelKit.app.tar.gz");
+    #[cfg(not(target_os = "macos"))]
+    let (platform, file) = (std::env::consts::OS, "LabelKit.tar.gz");
+    let url = base.join(&format!("{platform}-{}/", std::env::consts::ARCH))?;
     let signature =
-        String::from_utf8(download(&client, url.join("LabelKit.app.tar.gz.sig")?, 8192).await?)?;
-    let archive = download(&client, url.join("LabelKit.app.tar.gz")?, LIMIT).await?;
+        String::from_utf8(download(&client, url.join(&format!("{file}.sig"))?, 8192).await?)?;
+    let archive = download(&client, url.join(file)?, LIMIT).await?;
     tokio::task::spawn_blocking(move || {
         let lock = std::fs::OpenOptions::new()
             .create(true)
@@ -47,6 +53,13 @@ pub(super) async fn check(lock_path: std::path::PathBuf) -> Result<(), Error> {
             .write(true)
             .open(&lock_path)?;
         lock.try_lock()?;
+        #[cfg(not(target_os = "macos"))]
+        return labelkit_verify::portable::stage(
+            &labelkit_verify::portable::directory()?,
+            &archive,
+            &signature,
+        );
+        #[cfg(target_os = "macos")]
         labelkit_verify::apply(
             &active,
             &lock_path.with_file_name("update.pending"),
@@ -59,6 +72,7 @@ pub(super) async fn check(lock_path: std::path::PathBuf) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn installation() -> Result<std::path::PathBuf, Error> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let active = exe.ancestors().nth(3).ok_or("Missing bundle")?.to_owned();
@@ -72,6 +86,7 @@ fn installation() -> Result<std::path::PathBuf, Error> {
     Ok(active)
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn restore(profile: &std::path::Path) -> Result<(), Error> {
     let journal = profile.join("update.pending");
     if !journal.try_exists()? {
