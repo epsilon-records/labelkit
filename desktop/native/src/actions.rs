@@ -44,6 +44,7 @@ actions! {
     "Contracts" {
         Sheet: "Review split sheet" [], History: "Draft history" [],
         Terms: "Royalty approvals" [],
+        Issued: "Check issued advances" ["Version digest","PDF digest","Payee ID"],
         ReviewTerms: "Review royalty changes" ["Version digest","PDF digest","Payee ID","Start","Issued advance entry","Payment reference","History reference","Paid","Recouped","Remaining","History through"],
         ConfirmTerms: "Approve for future statements" [], CancelTerms: "Discard review" [],
         Preview: "Preview contract" ["Template","Rate (%)","Advance","Currency","Months","Territory"],
@@ -57,7 +58,7 @@ actions! {
         RemoveReport: "Remove report" ["Report ID"], Rematch: "Rematch sales" [],
         Splits: "Release splits" [], Split: "Set split" ["Payee","Percentage"], RemoveSplit: "Remove split" ["Payee ID"],
         Payee: "Add payee" ["Name"], UpdatePayee: "Update payee" ["Payee ID","Email","IBAN"],
-        Ledger: "Payee ledger" ["Payee ID"], Entry: "Add ledger entry" ["Payee ID","Release ID (optional)","Kind","Amount","Currency","Date","Note"],
+        Ledger: "Payee ledger" ["Payee ID"], Entry: "Record advance" ["Payee ID","Release ID","Kind","Amount","Currency","Date","Note"],
         RemoveEntry: "Remove ledger entry" ["Entry ID"], Close: "Close period" ["Start","End"],
         Statement: "Statement breakdown" ["Statement ID"], StatementPdf: "Save statement PDF" ["Statement ID","Save file"],
         Prepare: "Prepare payout" ["Currency","Minimum"], Discard: "Discard payout" ["Run ID"],
@@ -69,9 +70,10 @@ actions! {
     }
     "Promote" {
         Campaign: "Render campaign" ["Master asset","Excerpt length (s)","Waveform JSON (optional)","Voice","Pre-save link"],
+        Destinations: "Choose connected campaign account" [],
         SaveCampaign: "Upload and save draft" ["Organisation ID","Account ID","Format (image or video)","Caption","Scheduled time (RFC 3339)"],
         Labels: "Connected labels" [], Posts: "Posts and accounts" ["Organisation ID"],
-        Connect: "Connect account" ["Organisation ID","Platform"], Media: "Upload media" ["Organisation ID","Open file"],
+        Connect: "Connect account" ["Organisation ID","Platform"], Media: "Upload media" ["Organisation ID","Open file","Account ID","Platform"],
         Draft: "Save post draft" ["Post ID (blank for new)","Organisation ID","Account ID","Kind","Caption","Media path","Scheduled time (RFC 3339)","Release reference"],
         Publish: "Approve reviewed post" [], CancelPost: "Cancel post" ["Post ID"],
     }
@@ -169,6 +171,23 @@ impl Job {
                 "history":approval_history(db,label.clone(),id.clone()).await?,
                 "payees":approval_payees(db,label,id).await?,
             })),
+            Issued => {
+                let allowed = approval_payees(db, label, id.clone()).await?;
+                if !allowed.iter().any(|(payee, _)| payee == &self.fields[2]) {
+                    return Err("Choose a payee from the latest approval list.".into());
+                }
+                output(
+                    payee_entries(db, s(2))
+                        .await?
+                        .into_iter()
+                        .filter(|e| {
+                            e.kind == "advance"
+                                && e.release_id.as_deref() == Some(id.as_str())
+                                && e.statement_id.is_some()
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
             ReviewTerms => {
                 let document = contract_history(db, label.clone(), id.clone())
                     .await?
@@ -365,6 +384,20 @@ impl Job {
             }
             Campaign => {
                 campaign::render(db, id, s(0), s(2), s(1).parse().map_err(err)?, s(3), s(4)).await
+            }
+            Destinations => {
+                let mut targets = Vec::new();
+                for label in promote_labels()
+                    .await?
+                    .into_iter()
+                    .filter(|l| self.render["label"] == l.name)
+                {
+                    let state = promote_state(label.org_id.clone()).await?;
+                    for account in state.accounts.into_iter().filter(|a| a.connected) {
+                        targets.push(serde_json::json!({"org":label.org_id,"label":label.name,"account":account}));
+                    }
+                }
+                output(targets)
             }
             SaveCampaign => campaign::save(db, &self.render, &self.fields).await,
             Labels => output(promote_labels().await?),

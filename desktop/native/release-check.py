@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 native = Path(__file__).resolve().parent
 desktop = native.parent
@@ -33,3 +34,13 @@ for file in [*workflows.glob("*.y*ml"), repo / "pnpm-lock.yaml", repo / "pnpm-wo
              *native.glob("windows/*.csproj"), desktop / "Cargo.toml", *desktop.glob("*/Cargo.toml"), native / "update/Cargo.toml"]:
     assert not forbidden.search(file.read_text()), f"Retired framework in {file}"
 print("Checked active workflows, package manifests, web lock and desktop build scripts")
+
+if len(sys.argv) > 1:
+    app, libraries = map(Path, sys.argv[1:])
+    assert app.is_dir() and libraries.is_file()
+    for entry in app.rglob("*"):
+        assert not forbidden.search(str(entry.relative_to(app))), entry
+    for line in libraries.read_text().splitlines()[1:]:
+        assert not forbidden.search(line), line
+        assert "WebKit.framework" not in line, line
+    print("Inspected signed app paths and linked libraries")

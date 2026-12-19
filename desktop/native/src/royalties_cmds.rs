@@ -43,7 +43,7 @@ pub struct Overview {
     reports: Vec<r::ReportRow>,
     statements: Vec<r::Statement>,
     payouts: Vec<r::PayoutRun>,
-    recoupment_releases: Vec<String>,
+    recoupment_releases: Vec<(String, String)>,
 }
 
 pub async fn royalty_overview(state: &AppState) -> CmdResult<Overview> {
@@ -53,7 +53,13 @@ pub async fn royalty_overview(state: &AppState) -> CmdResult<Overview> {
             reports: r::reports(c)?,
             statements: r::statements(c, None)?,
             payouts: r::payout_runs(c)?,
-            recoupment_releases: r::recoupment_releases(c)?,
+            recoupment_releases: r::recoupment_releases(c)?
+                .into_iter()
+                .map(|id| {
+                    let release = c.release(&id)?;
+                    Ok((id, format!("{} · {}", release.title, release.upc)))
+                })
+                .collect::<labelkit_core::Result<Vec<_>>>()?,
         })
     })
 }

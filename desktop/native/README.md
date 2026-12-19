@@ -22,6 +22,18 @@ Run `python3 coverage.py`, `python3 release-check.py`, `cargo fmt --check` and `
 - The rehearsal starts with a damaged transfer copy, reopens the original catalogue, retries migration and checks offline identity on relaunch. The rehearsal checks that only the copied schema advances and the transfer database and installation identifier survive. Platform buttons open import, creation, royalty overview, sign-out, access request and code entry. macOS asserts the Apple Keychain backend, checks the UUID-scoped service and account and verifies deletion. Other systems use a temporary session file in the test profile. The normal host uses the platform credential store.
 - Run `cargo test --locked render_local_media_without_a_catalogue_or_network -- --ignored` with FFmpeg and `./verify-test.sh` with Minisign. Test phone consent using `node --test desktop/wifi.test.mjs` from the repository root with Playwright Chromium installed.
 
+### Record selection
+
+Select a release or track before working on its credits, files, splits and contracts. Use draft history for signature and PDF actions. In royalty approvals, select the version and payee to load issued advances for that payee and release. Changing the advance clears previous evidence. Approval still requires a separate review and explicit consent. The royalty overview links payees to their ledgers and eligible releases, reports to removal review, statements to their breakdown and PDF, and payouts to approval or export.
+
+Choose the destination label before selecting attachments. The transfer queue offers resume and cancellation for unfinished jobs. For promotion, choose a connected account from the label’s posts and accounts, upload media, then review and save the draft. Preparing a campaign proposal loads connected accounts for matching labels and offers supported formats. Posting requires separate approval. Internal record IDs and digests stay bound to the selection. External identifiers such as the recipient DPID still come from the user.
+
+### Dependency and package checks
+
+`release-check.py` rejects Electron, Rune, Tauri and Wry references in desktop Cargo manifests and locks, web package manifests and lock, workflow definitions, and the platform build scripts and project manifests. On macOS the packaging script also checks signed bundle paths and the main executable’s linked libraries from `otool -L`. On Windows and Linux `portable-test.py` checks unpacked names and JSON dependency manifests before testing the extracted host. These checks cover known dependency and packaging paths. They cannot establish complete provenance of embedded binary code.
+
+The Mac packaging exercise verifies the archive, launches the updated and rollback copies, then runs the signed migration rehearsal before creating and verifying the disk image. Each stage reports its name and failure status without tracing environment variables or keys.
+
 ## Upgrade and rollback
 
 Preview data and account sessions are isolated under `co.labelkit.desktop.preview`. Do not test with a live account. The production path is disabled in these builds. For disposable tests, set up a temporary OS user and place only test data under its application data directory. On Windows this is roaming AppData, on macOS Application Support and on Linux the XDG data directory.
@@ -42,4 +54,9 @@ On x86-64 run `python3 portable-test.py target/linux` or `python portable-test.p
 
 No production trust root or distribution identity is provided. The macOS update path requires an explicitly enabled production build, HTTPS channel, public key and team identity. It checks the archive signature, version, bundle identity and system trust before a reversible swap. No platform has a configured production channel. No production publishing, installer registration or signed upgrade from an installed release has been verified.
 
-Before distribution verify Developer ID, notarisation, Keychain continuity across signing identities, real refresh rotation, Windows Credential Manager and Linux Secret Service policies, file dialogs, input methods, wake and recovery, QR scanning over physical Wi-Fi, local network prompts, FFmpeg and provider integrations on supported machines. Some forms still accept manual identifiers. Compare complete workflows against the last supported installation using disposable data.
+The remaining checks require separate environments.
+
+- **Devices** — Check file panels, keyboard input, display scaling, sleep and wake, FFmpeg availability, QR scanning on physical Wi-Fi, and local network access prompts.
+- **Installed identities** — Verify OS credential access across signed upgrades, including Keychain access controls, Windows Credential Manager and Linux Secret Service. A disposable credential test cannot prove access to a prior signed installation.
+- **Providers** — Verify token rotation, upload storage, account linking and post scheduling with authorised test accounts.
+- **Distribution** — Validate Developer ID, notarisation, Windows signing, production update channels, launcher replacement and trust-root rotation separately. Release remains disabled.

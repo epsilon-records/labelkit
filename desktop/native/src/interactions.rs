@@ -391,21 +391,121 @@ fn multi_file_drop_is_preview_only_and_cannot_replace_pending_review() {
 fn choose(action: Action, label: String, values: Vec<String>) -> Form {
     button(
         format!("choose-{action:?}-{}-{label}", values[0]),
-        label,
+        label.clone(),
         false,
         move |s, _| {
             if s.busy {
                 return;
             }
+            let options = if action == Entry {
+                rows(&s.result["recoupment_releases"])
+                    .iter()
+                    .filter_map(|row| {
+                        Some((row[0].as_str()?.to_owned(), row[1].as_str()?.to_owned()))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             s.select(action);
+            s.choices = options;
+            s.selection = label.clone();
             for (field, value) in s.fields.iter_mut().zip(&values) {
                 field.replace_text(value.clone());
             }
-            if matches!(action, Ledger | Statement | Posts) {
+            if matches!(action, Ledger | Statement | Posts | Issued) {
                 s.submit(action);
             }
         },
     )
+}
+
+// Bound IDs and digests can only come from native record selections.
+pub(super) fn bound(action: Action, i: usize) -> bool {
+    matches!(
+        (action, i),
+        (
+            Recording
+                | Credit
+                | Attach
+                | Uncredit
+                | Review
+                | Pdf
+                | CheckPdf
+                | RemoveReport
+                | RemoveSplit
+                | UpdatePayee
+                | Ledger
+                | RemoveEntry
+                | Statement
+                | StatementPdf
+                | Discard
+                | Approve
+                | Payment
+                | Resume
+                | Stop
+                | Posts
+                | CancelPost
+                | Campaign,
+            0
+        ) | (Move | Remove | Upload | Connect, _)
+            | (Issued | Entry | SaveCampaign, 0..=2)
+            | (ReviewTerms, 0..=2 | 4)
+            | (Media, 0 | 2 | 3)
+            | (Draft, 0..=2 | 5)
+    )
+}
+
+pub(super) fn selectors(s: &Screen, mut pane: Form) -> Form {
+    let index = match s.action {
+        Draft => return pane.child(body(format!("Selected media · {}", s.fields[5].text))),
+        Remove | Move => {
+            return pane.child(body(format!(
+                "Track {}.{}",
+                s.fields[0].text, s.fields[1].text
+            )));
+        }
+        Entry => 1,
+        ReviewTerms => 4,
+        _ => return pane,
+    };
+    if s.action == Entry && s.choices.is_empty() {
+        return pane.child(body("No release has recoupment enabled."));
+    }
+    pane = pane.child(body(if s.action == Entry {
+        "Choose a release for this advance."
+    } else {
+        "For a nonzero advance, choose the issued entry and verify its payment history. Leave the evidence blank for zero advances."
+    }));
+    if s.action == ReviewTerms {
+        pane = pane.child(button(
+            "no-advance",
+            "No new advance",
+            s.fields[index].text.is_empty(),
+            |s, _| {
+                for field in &mut s.fields[4..] {
+                    field.text.clear();
+                }
+            },
+        ));
+    }
+    for (id, label) in &s.choices {
+        let id = id.clone();
+        pane = pane.child(button(
+            format!("select-{index}-{id}"),
+            label,
+            s.fields[index].text == id,
+            move |s, _| {
+                if index == 4 && s.fields[index].text != id {
+                    for field in &mut s.fields[5..] {
+                        field.text.clear();
+                    }
+                }
+                s.fields[index].replace_text(id.clone());
+            },
+        ));
+    }
+    pane
 }
 
 fn rows(value: &Value) -> &[Value] {
@@ -415,6 +515,52 @@ fn rows(value: &Value) -> &[Value] {
 pub(super) fn related(s: &Screen, mut pane: Form) -> Form {
     let v = &s.result;
     match s.action {
+        Destinations => {
+            let Some(proposal) = rows(&s.render["proposals"])
+                .iter()
+                .find(|r| r["stage"] == s.stage)
+            else {
+                return pane.child(body("Render the campaign again before preparing a draft."));
+            };
+            let mut found = false;
+            for target in rows(v) {
+                let account = &target["account"];
+                if account["connected"] != true || target["label"] != s.render["label"] {
+                    continue;
+                }
+                let formats: &[&str] = match account["platform"].as_str() {
+                    Some("instagram") => &["image", "video"],
+                    Some("tiktok") => &["video"],
+                    _ => continue,
+                };
+                for format in formats {
+                    let caption = format!(
+                        "{}\n\n{}",
+                        string(proposal, "caption"),
+                        string(proposal, "hashtags")
+                    );
+                    pane = pane.child(choose(
+                        SaveCampaign,
+                        format!(
+                            "{} · @{} · {} · {format}",
+                            string(target, "label"),
+                            string(account, "handle"),
+                            string(account, "platform")
+                        ),
+                        vec![
+                            string(target, "org"),
+                            string(account, "id"),
+                            format.to_string(),
+                            caption,
+                        ],
+                    ));
+                    found = true;
+                }
+            }
+            if !found {
+                pane = pane.child(body("Connect an account for this release’s label first."));
+            }
+        }
         Terms => {
             pane=pane.child(body("Choose an existing payee independently of the signer names. Review the signed agreement before approving."));
             for version in rows(&v["versions"]) {
@@ -434,7 +580,7 @@ pub(super) fn related(s: &Screen, mut pane: Form) -> Form {
                         continue;
                     };
                     pane = pane.child(choose(
-                        ReviewTerms,
+                        Issued,
                         format!("Version {} · {name} · {id}", version["preview"]["version"]),
                         vec![digest.clone(), pdf.clone(), id.into()],
                     ));
@@ -530,16 +676,17 @@ pub(super) fn related(s: &Screen, mut pane: Form) -> Form {
             for account in rows(&v["accounts"]) {
                 if account["connected"] == true {
                     pane = pane.child(choose(
-                        Draft,
+                        Media,
                         format!(
-                            "Draft for @{} · {}",
+                            "Upload media for @{} · {}",
                             string(account, "handle"),
                             string(account, "platform")
                         ),
                         vec![
-                            String::new(),
                             s.fields[0].text.clone(),
+                            String::new(),
                             string(account, "id"),
+                            string(account, "platform"),
                         ],
                     ));
                 }
@@ -631,8 +778,8 @@ pub(super) fn related(s: &Screen, mut pane: Form) -> Form {
                     .child(choose(Ledger, format!("Ledger · {name}"), vec![id.clone()]))
                     .child(choose(
                         Entry,
-                        format!("New entry · {name}"),
-                        vec![id.clone()],
+                        format!("Record advance · {name}"),
+                        vec![id.clone(), String::new(), "advance".into()],
                     ))
                     .child(choose(
                         UpdatePayee,
@@ -930,4 +1077,167 @@ fn destination_selection_requires_a_release_and_explicit_submission() {
     assert_eq!(host.0.fields[0].text, "destination");
     assert!(host.0.fields[1].text.is_empty());
     assert!(jobs.try_recv().is_err());
+}
+
+#[cfg(test)]
+mod native_selections {
+    use super::*;
+    use serde_json::json;
+
+    fn start(action: Action, result: Value) -> (Harness, Receiver<Job>) {
+        let (sender, jobs) = mpsc::channel();
+        let mut s = Screen::new();
+        s.smoke = false;
+        s.signed_in = true;
+        s.sender = Some(sender);
+        s.select(action);
+        s.result = result;
+        (Harness(s), jobs)
+    }
+
+    #[test]
+    fn internal_identifiers_are_never_editable() {
+        for (_, group) in Action::GROUPS {
+            for &action in *group {
+                for (i, name) in action.fields().iter().enumerate() {
+                    if name
+                        .split_whitespace()
+                        .any(|w| matches!(w, "ID" | "IDs" | "digest"))
+                        || *name == "Issued advance entry"
+                    {
+                        assert!(bound(action, i), "{action:?} exposes {name}");
+                    }
+                }
+            }
+        }
+        let (mut ui, _) = start(Search, Value::Null);
+        ui.0.label = "selected".into();
+        for action in [
+            Entry,
+            ReviewTerms,
+            Issued,
+            SaveCampaign,
+            Media,
+            Draft,
+            UpdatePayee,
+            Posts,
+            Payment,
+            Recording,
+            Move,
+            Remove,
+        ] {
+            assert!(ui.find(&format!("nav-{action:?}")).is_none());
+        }
+    }
+
+    #[test]
+    fn advance_requires_explicit_enabled_release_and_keeps_payee_bound() {
+        let (mut ui, jobs) = start(
+            Overview,
+            json!({
+                "payees":[{"payee":{"id":"p","name":"Selected"}}],
+                "recoupment_releases":[["r","Eligible"]]
+            }),
+        );
+        ui.click("choose-Entry-p-Record advance · Selected");
+        assert!(ui.find("run-Entry").is_none());
+        ui.click("select-1-r");
+        assert!(jobs.try_recv().is_err());
+        ui.click("run-Entry");
+        let job = jobs.try_recv().unwrap();
+        assert_eq!(&job.fields[..3], ["p", "r", "advance"]);
+        ui.0.receive(Ok(json!("saved")));
+        assert_eq!(jobs.try_recv().unwrap().action, Overview);
+        assert!(ui.find("run-Entry").is_none());
+    }
+
+    #[test]
+    fn issued_entry_is_scoped_to_the_chosen_payee_and_changes_reset_evidence() {
+        let (mut ui, jobs) = start(
+            Terms,
+            json!({
+                "versions":[{"preview":{"version":1,"digest":"doc"},"signatures":[{"pdf_digest":"pdf"}]}],
+                "payees":[["payee","Selected"]]
+            }),
+        );
+        ui.click("choose-Issued-doc-Version 1 · Selected · payee");
+        let read = jobs.try_recv().unwrap();
+        assert_eq!(read.action, Issued);
+        assert_eq!(read.fields, ["doc", "pdf", "payee"]);
+        ui.0.receive(Ok(json!([{"id":"one"},{"id":"two"}])));
+        ui.click("select-4-one");
+        ui.0.fields[5].insert("old payment");
+        ui.click("select-4-two");
+        assert!(ui.0.fields[5].text.is_empty());
+        assert_eq!(ui.0.fields[4].text, "two");
+        ui.click("no-advance");
+        assert!(ui.0.fields[4].text.is_empty());
+        assert!(jobs.try_recv().is_err());
+        ui.click("run-ReviewTerms");
+        let review = jobs.try_recv().unwrap();
+        assert_eq!(&review.fields[..3], ["doc", "pdf", "payee"]);
+        assert!(!review.consent);
+    }
+
+    #[test]
+    fn campaign_selects_only_connected_matching_accounts_and_supported_formats() {
+        let (mut ui, jobs) = start(
+            Campaign,
+            json!({
+                "label":"Selected","proposals":[{"stage":"Release day","caption":"Caption","hashtags":"#tag"}]
+            }),
+        );
+        ui.0.render = ui.0.result.clone();
+        ui.click("Release day");
+        assert_eq!(jobs.try_recv().unwrap().action, Destinations);
+        ui.0.receive(Ok(json!([
+            {"org":"o","label":"Selected","account":{"id":"a","platform":"tiktok","handle":"ok","connected":true}},
+            {"org":"x","label":"Other","account":{"id":"b","platform":"instagram","handle":"wrong","connected":true}},
+            {"org":"o","label":"Selected","account":{"id":"c","platform":"instagram","handle":"offline","connected":false}}
+        ])));
+        let keys = view(&ui.0)
+            .1
+            .0
+            .into_iter()
+            .filter(|c| c.key.starts_with("choose-SaveCampaign"))
+            .map(|c| c.key)
+            .collect::<Vec<_>>();
+        assert_eq!(keys.len(), 1);
+        ui.click(&keys[0]);
+        assert!(jobs.try_recv().is_err());
+        ui.click("run-SaveCampaign");
+        assert_eq!(
+            &jobs.try_recv().unwrap().fields[..4],
+            ["o", "a", "video", "Caption\n\n#tag"]
+        );
+    }
+
+    #[test]
+    fn account_and_uploaded_media_follow_draft_without_publishing() {
+        let (mut ui, jobs) = start(
+            Posts,
+            json!({"accounts":[{"id":"a","handle":"chosen","platform":"instagram","connected":true}]}),
+        );
+        ui.0.fields[0] = Field::new("org");
+        ui.click("choose-Media-org-Upload media for @chosen · instagram");
+        ui.0.fields[1] = Field::new("local.jpg");
+        assert!(jobs.try_recv().is_err());
+        ui.click("run-Media");
+        assert_eq!(jobs.try_recv().unwrap().action, Media);
+        ui.0.receive(Ok(json!("uploaded.jpg")));
+        assert!(jobs.try_recv().is_err());
+        ui.click("run-Draft");
+        let draft = jobs.try_recv().unwrap();
+        assert_eq!(draft.action, Draft);
+        assert_eq!(
+            &draft.fields[..6],
+            ["", "org", "a", "image", "", "uploaded.jpg"]
+        );
+        assert!(draft.post.is_none());
+        ui.0.receive(Ok(json!("saved")));
+        let refresh = jobs.try_recv().unwrap();
+        assert_eq!(refresh.action, Posts);
+        assert_eq!(refresh.fields, ["org"]);
+        assert!(ui.find("run-Draft").is_none());
+    }
 }

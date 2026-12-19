@@ -27,11 +27,22 @@ verify() {
 }
 verify
 printf 'modified' >>"$dir/archive"
-if verify; then echo "Tampering went undetected" >&2; exit 1; fi
+expect_rejection() {
+    if verify 2>"$dir/rejection"; then
+        echo "Expected signature rejection" >&2
+        exit 1
+    fi
+    if ! grep -Fxq "Error: $1" "$dir/rejection"; then
+        echo "Unexpected verifier failure while checking $1" >&2
+        exit 1
+    fi
+    printf 'Rejected update as expected (%s)\n' "$1"
+}
+expect_rejection InvalidSignature
 generate_ed25519 -G -W -p "$dir/other.pub" -s "$dir/other" >/dev/null
 minisign -S -W -s "$dir/other" -m "$dir/archive" -x "$dir/other.sig"
 base64 <"$dir/other.sig" | tr -d '\r\n' >"$dir/encoded"
-if verify; then echo "Foreign key accepted" >&2; exit 1; fi
+expect_rejection UnexpectedKeyId
 
 bundle="$dir/LabelKit.app/Contents"
 mkdir -p "$bundle/MacOS"

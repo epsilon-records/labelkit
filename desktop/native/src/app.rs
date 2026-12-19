@@ -49,6 +49,8 @@ struct Screen {
     detail: Value,
     saved_stages: Vec<String>,
     stage: String,
+    selection: String,
+    choices: Vec<(String, String)>,
 }
 
 impl Screen {
@@ -74,6 +76,8 @@ impl Screen {
             detail: Value::Null,
             saved_stages: vec![],
             stage: String::new(),
+            selection: String::new(),
+            choices: Vec::new(),
             smoke: std::env::var_os("LABELKIT_NATIVE_SMOKE").is_some(),
         }
     }
@@ -82,6 +86,8 @@ impl Screen {
         if self.busy || !self.sheet.invite.is_empty() {
             return;
         }
+        self.selection.clear();
+        self.choices.clear();
         self.sheet = Default::default();
         self.paths.clear();
         if !matches!(
@@ -178,7 +184,7 @@ impl Screen {
             label: self.label.clone(),
             draft,
             paths: self.paths.clone(),
-            render: if action == SaveCampaign {
+            render: if matches!(action, SaveCampaign | Destinations) {
                 self.render.clone()
             } else {
                 Value::Null
@@ -277,6 +283,62 @@ impl Screen {
                 self.submit(Detail);
                 return;
             }
+            Entry => {
+                // A second advance requires choosing the payee and release again.
+                self.select(Overview);
+                self.submit(Overview);
+                return;
+            }
+            Draft => {
+                let org = std::mem::take(&mut self.fields[1]);
+                self.select(Posts);
+                self.fields[0] = org;
+                self.submit(Posts);
+                return;
+            }
+            Issued => {
+                let bound = std::mem::take(&mut self.fields);
+                let label = std::mem::take(&mut self.selection);
+                self.select(ReviewTerms);
+                self.selection = label;
+                for (field, value) in self.fields.iter_mut().zip(bound) {
+                    *field = value;
+                }
+                for entry in result.as_array().into_iter().flatten() {
+                    let mut summary = String::new();
+                    describe(entry, 0, &mut summary);
+                    self.choices.push((
+                        string(entry, "id"),
+                        summary
+                            .lines()
+                            .map(str::trim)
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    ));
+                }
+                return;
+            }
+            Media => {
+                let path = result.as_str().unwrap_or_default().to_owned();
+                let mut values = std::mem::take(&mut self.fields);
+                let label = std::mem::take(&mut self.selection);
+                self.select(Draft);
+                self.selection = label;
+                let image = values[1].text.to_ascii_lowercase();
+                self.fields[3] =
+                    Field::new(if image.ends_with(".jpg") || image.ends_with(".jpeg") {
+                        "image"
+                    } else if values[3].text == "instagram" {
+                        "reel"
+                    } else {
+                        "video"
+                    });
+                self.fields[1] = std::mem::take(&mut values[0]);
+                self.fields[2] = std::mem::take(&mut values[2]);
+                self.fields[5] = Field::new(path);
+                self.message = "Media uploaded. Review the draft before saving.".into();
+                return;
+            }
             Campaign => {
                 self.render = result.clone();
                 self.saved_stages.clear();
@@ -365,7 +427,40 @@ fn menu(s: &Screen) -> Form {
             ) {
                 continue;
             }
-            if matches!(action, SaveCampaign | ReviewTerms) {
+            // These forms require a record chosen from the parent view.
+            if matches!(
+                action,
+                SaveCampaign
+                    | Destinations
+                    | Issued
+                    | ReviewTerms
+                    | Recording
+                    | Remove
+                    | Move
+                    | Uncredit
+                    | Review
+                    | Pdf
+                    | CheckPdf
+                    | RemoveReport
+                    | ImportReport
+                    | RemoveSplit
+                    | UpdatePayee
+                    | Ledger
+                    | Entry
+                    | RemoveEntry
+                    | Statement
+                    | StatementPdf
+                    | Discard
+                    | Approve
+                    | Payment
+                    | Resume
+                    | Stop
+                    | Posts
+                    | Connect
+                    | Media
+                    | Draft
+                    | CancelPost
+            ) {
                 continue;
             }
             if matches!(action, Send | Verify | Request) && s.signed_in {
@@ -387,6 +482,7 @@ fn menu(s: &Screen) -> Form {
                     if s.busy {
                         return;
                     }
+                    let action = if action == Upload { Labels } else { action };
                     s.select(action);
                     if matches!(
                         action,
@@ -569,13 +665,12 @@ fn results(s: &Screen, mut pane: Form) -> Form {
                     if s.saved_stages.contains(&stage) {
                         continue;
                     }
-                    let caption =
-                        format!("{}\n\n{}", string(row, "caption"), string(row, "hashtags"));
+
                     let title = format!("Prepare {} · {} 18:00", stage, string(row, "date"));
                     pane = pane.child(button(stage.clone(), title, false, move |s, _| {
                         s.stage = stage.clone();
-                        s.select(SaveCampaign);
-                        s.fields[3] = Field::new(caption.clone());
+                        s.select(Destinations);
+                        s.submit(Destinations);
                     }));
                 }
             }
@@ -662,6 +757,9 @@ fn view(s: &Screen) -> (usize, Form) {
         pane = pane.child(body(&s.title));
     }
     pane = pane.child(item("heading", s.action.title()));
+    if !s.selection.is_empty() {
+        pane = pane.child(body(&s.selection));
+    }
     if s.action == Sheet && !s.result.is_null() {
         pane = sheet::panel(s, pane);
     } else if s.busy {
@@ -700,16 +798,21 @@ fn view(s: &Screen) -> (usize, Form) {
                     ));
                 }
             }
-            if s.action == ReviewTerms {
-                pane = pane.child(body(format!("Selected payee ID · {}. Fill all advance fields only for issued advances. Dates use DD-MM-YYYY.", s.fields[2].text)));
-            }
+            pane = interactions::selectors(s, pane);
             for (i, &name) in s.action.fields().iter().enumerate() {
-                if s.action == ReviewTerms && i < 3 {
+                if interactions::bound(s.action, i) {
                     continue;
                 }
                 pane = pane.child(field(s, i, name));
             }
-            pane = pane.child(submit(s.action));
+            let ready = match s.action {
+                Entry | Upload => !s.fields[1].text.is_empty(),
+                Campaign => !s.fields[0].text.is_empty(),
+                _ => true,
+            };
+            if ready {
+                pane = pane.child(submit(s.action));
+            }
         }
         if s.action == Preview && reviewing {
             pane = pane.child(button("revise", "Revise draft", false, |s, _| {

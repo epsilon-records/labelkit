@@ -153,7 +153,7 @@ zero rates and shares above 100% are rejected.
 **Owner decisions for EPSILON-272.** A nonzero advance requires verified
 payment and recoupment history plus explicit owner approval. For a new
 advance choose the release when recording it in Royalties. For an existing
-advance use the ledger ID on the issued entry. Never re-enter an advance
+advance select the issued entry for that payee and release during approval. Never re-enter an advance
 to qualify for approval. Check the original payment and recoupment records,
 supply their references, and enter the paid, recouped and remaining amounts
 through the last close, including explicit zeros. Use up to six decimal places.
@@ -202,7 +202,7 @@ The Rust catalogue and migrations live under `core/`, transfer logic under `uplo
 ## Uploading release files
 
 Drop a WAV and a JPEG or PNG onto an open release, or choose them individually.
-Select **Queue selected assets**, choose the destination label, and confirm.
+Select **Queue selected assets**, choose the destination label, select the files and confirm.
 The selection applies to this release only. Local release and recording UUIDs are
 references within that label, independent of the retired web catalogue.
 
